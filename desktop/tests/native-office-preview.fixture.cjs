@@ -8,7 +8,10 @@ app.whenReady().then(async()=>{
   protocol.handle('cowork-editor',request=>net.fetch(pathToFileURL(path.join(root,'web/editors/dist',new URL(request.url).pathname.slice(1))).href));
   protocol.handle('cowork-local',request=>host.response(request,net.fetch));
   const external=[];session.defaultSession.webRequest.onBeforeRequest((details,callback)=>{if(/^https?:/.test(details.url)){external.push(details.url);callback({cancel:true});}else callback({});});
-  const window=new BrowserWindow({width:1200,height:850,show:false,webPreferences:{offscreen:true,backgroundThrottling:false}}),read=code=>window.webContents.executeJavaScript(code);
+  // Test normal compositing as well: offscreen mode runs animation frames in
+  // visibility:hidden iframes and masks the pending-preview readiness deadlock.
+  const offscreen=process.env.COWORK_NATIVE_OFFSCREEN==='1';
+  const window=new BrowserWindow({width:1200,height:850,show:false,webPreferences:{offscreen,backgroundThrottling:false}}),read=code=>window.webContents.executeJavaScript(code);
   window.webContents.on('console-message',(_event,...args)=>{if(String(args).includes('native_preview_ready'))console.log(String(args));});
   await window.loadFile(path.join(data,'dist/index.html'));
   const inputs=JSON.parse(await fs.readFile(path.join(data,'inputs.json'),'utf8')).map(file=>host.register(file));
@@ -16,6 +19,22 @@ app.whenReady().then(async()=>{
   async function frameFor(index){const id=inputs[index].id;const frames=window.webContents.mainFrame.frames.filter(frame=>frame.url.includes('cowork-editor://'));for(const frame of frames){if(await frame.executeJavaScript(`window.coworkEditor.getViewState().session===${JSON.stringify(id)}`))return frame;}throw Error('frame missing '+index);}
   async function ready(index){await until(`events.some(e=>['previewLoaded','editorLoaded'].includes(e.method)&&e.args[0]===${JSON.stringify(inputs[index].id)})`);await until(`[...document.querySelectorAll('.native-office-surface:not([hidden])>.file-preview iframe[data-pending=false]')].some(frame=>frame.title===${JSON.stringify('预览 '+inputs[index].name)})`);}
   async function snapshot(name){await delay(80);await fs.writeFile(path.join(data,name+'.png'),(await window.webContents.capturePage()).toPNG());}
+  if(!offscreen){
+    // A normal hidden window supplies no paints. All format engines must still
+    // acknowledge initialized content so the parent can reveal the ready frame.
+    const timings=[];
+    await read('window.loadFiles('+JSON.stringify(inputs)+')');
+    for(let i=0;i<inputs.length;i++){
+      const started=performance.now();if(i)await read('window.selectFile('+i+')');await ready(i);
+      const frame=await frameFor(i);
+      if(['docx','pptx'].includes(inputs[i].payload.native_format))assert((await frame.executeJavaScript('document.getElementById("document").textContent')).trim().length>20);
+      else assert(await frame.executeJavaScript('Boolean(window.coworkEditor.getViewState().session)'));
+      timings.push({format:inputs[i].payload.native_format,total_ms:performance.now()-started});
+    }
+    assert.equal(await read('calls.some(c=>c.method==="file.renderers")'),false);assert.deepEqual(external,[]);
+    await fs.writeFile(path.join(data,'metrics-normal.json'),JSON.stringify(timings,null,2));
+    clearTimeout(deadline);window.destroy();console.log('NATIVE_OFFICE_PREVIEW_OK '+JSON.stringify({offscreen,data,timings}));app.exit(0);return;
+  }
   await read('window.loadFiles('+JSON.stringify(inputs)+')');await ready(0);
   assert.equal(await read('calls.some(c=>c.method==="file.renderers")'),false);
   let word=await frameFor(0);assert.match(await word.executeJavaScript('document.body.textContent'),/正文验证/);
@@ -71,6 +90,6 @@ app.whenReady().then(async()=>{
   const beforeLate=await releases();
   await read('window.closeReview();window.resolveReviewOpen()');
   await until(`calls.filter(c=>c.method==='file.release_preview'&&c.params.url===${JSON.stringify(inputs[0].payload.url)}).length===${beforeLate+1}`);
-  await fs.writeFile(path.join(data,'metrics.json'),JSON.stringify({warm_ms:warm,events:await read('events.filter(e=>e.method==="previewLoaded")'),network_requests:external.length},null,2));
-  clearTimeout(deadline);window.destroy();console.log('NATIVE_OFFICE_PREVIEW_OK '+JSON.stringify({warm_ms:warm,data}));app.exit(0);
+  await fs.writeFile(path.join(data,'metrics.json'),JSON.stringify({offscreen,warm_ms:warm,events:await read('events.filter(e=>e.method==="previewLoaded")'),network_requests:external.length},null,2));
+  clearTimeout(deadline);window.destroy();console.log('NATIVE_OFFICE_PREVIEW_OK '+JSON.stringify({offscreen,warm_ms:warm,data}));app.exit(0);
 }).catch(error=>{console.error(error?.stack||error);clearTimeout(deadline);app.exit(1);});

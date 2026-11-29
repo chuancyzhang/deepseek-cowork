@@ -352,12 +352,16 @@ async function run(){
     await click('返回聊天');const tree=await rpc('workspace.list',{conversation_id:cid});
     const docPath=path.join(tree.root,source.name),deckPath=path.join(tree.root,deck.name);
     await fs.copyFile(source.path,docPath);await fs.copyFile(deck.path,deckPath);
+    const openTimings=[];
     for(const name of [source.name,deck.name]){
       await click('工作区文件');await until(`[...document.querySelectorAll('.file-row')].some(row=>row.textContent===${JSON.stringify(name)})`);
+      const started=performance.now();
       await read(`[...document.querySelectorAll('.file-row')].find(row=>row.textContent===${JSON.stringify(name)}).click()`);
       await until(`[...document.querySelectorAll('.workspace-tabs [role=tab]')].some(tab=>tab.getAttribute('aria-selected')==='true'&&tab.textContent.includes(${JSON.stringify(name)}))`);
       await until(`Boolean([...document.querySelectorAll('.native-office-frame[data-pending=false]')].find(frame=>!frame.closest('[hidden]')&&frame.title===${JSON.stringify('预览 '+name)}))`);
+      openTimings.push({format:path.extname(name).slice(1),click_to_ready_ms:performance.now()-started});
     }
+    await fs.writeFile(path.join(process.env.COWORK_NATIVE_TEST_DATA,'native-open-metrics.json'),JSON.stringify(openTimings,null,2));
     assert.equal(await read('document.querySelectorAll(".workspace-tabs").length'),1,'native preview must reuse workspace tabs');
     assert.equal(await read(`Boolean([...document.querySelectorAll('button')].find(button=>!button.closest('[hidden]')&&button.textContent==='打开应用编辑'))`),true);
     await read('document.querySelector(".workspace-bar [title=展开工作区]").click()');

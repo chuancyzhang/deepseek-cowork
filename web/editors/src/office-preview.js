@@ -175,7 +175,9 @@ async function load(id, payload, view={}) {
       if(deck.warnings.length)warn('部分对象可能未完整显示，可通过打印版式或本机应用核对。');
     } else throw Error('此文件类型暂不支持原生预览。');
     if(ticket!==generation)return;
-    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    // The host keeps a new frame hidden until this acknowledgement. Chromium
+    // pauses animation frames there, so readiness must follow completed layout,
+    // not wait for a paint that only becomes possible after previewLoaded.
     resize();if(format==='docx')viewport.scrollTop=(Number(view.scrollY)||0)*scale;
     reportState(); bridge.previewLoaded(session,{elapsed_ms:performance.now()-started});
   } catch(error) {if(ticket===generation&&error.name!=='AbortError')bridge.reportError(String(error.message || error));}

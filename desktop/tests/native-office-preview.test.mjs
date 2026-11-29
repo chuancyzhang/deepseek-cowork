@@ -53,10 +53,12 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   await writeFile(path.join(data,'index.html'),'<meta charset="utf-8"><div id="root"></div><script type="module" src="./entry.tsx"></script>');
   await build({configFile:false,root:data,base:'./',logLevel:'silent',resolve:{alias:{react:path.join(desktop,'node_modules/react'),'react-dom':path.join(desktop,'node_modules/react-dom')}},esbuild:{jsx:'automatic'},build:{outDir:path.join(data,'dist')}});
   const env={...process.env,COWORK_NATIVE_TEST_DATA:data,TEMP:data,TMP:data};delete env.ELECTRON_RUN_AS_NODE;
-  const child=spawn(require('electron'),[path.join(directory,'native-office-preview.fixture.cjs')],{env,windowsHide:true,stdio:['ignore','pipe','pipe']});
-  let output='';child.stdout.on('data',chunk=>output+=chunk);child.stderr.on('data',chunk=>output+=chunk);
-  const code=await new Promise((resolve,reject)=>{child.on('exit',resolve);child.on('error',reject);});
-  assert.equal(code,0,output);assert.match(output,/NATIVE_OFFICE_PREVIEW_OK/);console.log(output.trim());
+  for(const offscreen of ['0','1']){
+    const child=spawn(require('electron'),[path.join(directory,'native-office-preview.fixture.cjs')],{env:{...env,COWORK_NATIVE_OFFSCREEN:offscreen},windowsHide:true,stdio:['ignore','pipe','pipe']});
+    let output='';child.stdout.on('data',chunk=>output+=chunk);child.stderr.on('data',chunk=>output+=chunk);
+    const code=await new Promise((resolve,reject)=>{child.on('exit',resolve);child.on('error',reject);});
+    assert.equal(code,0,output);assert.match(output,/NATIVE_OFFICE_PREVIEW_OK/);console.log(output.trim());
+  }
   await build({root:desktop,logLevel:'silent'});
   const fullEnv={...env,COWORK_APP_DATA_DIR:path.join(data,'shell-data'),APPDATA:path.join(data,'roaming'),LOCALAPPDATA:path.join(data,'local'),COWORK_FIX_SCREENSHOTS:path.join(data,'shell-screens')};
   const full=spawn(require('electron'),[path.join(directory,'document-library.fixture.cjs')],{env:fullEnv,windowsHide:true,stdio:['ignore','pipe','pipe']});

@@ -116,7 +116,9 @@ function loadWorkbook(snapshot) {
       const rendered = () => {
         if (univerAPI.getCurrentLifecycleStage() < LifecycleStages.Rendered) return;
         loadListener?.dispose(); loadListener = null;
-        requestAnimationFrame(() => requestAnimationFrame(ready));
+        // Finish lifecycle subscribers before enabling commands. A pending
+        // preview iframe is hidden and cannot supply animation frames yet.
+        window.setTimeout(ready, 0);
       };
       loadListener = univerAPI.addEvent(univerAPI.Event.LifeCycleChanged, rendered);
       rendered();

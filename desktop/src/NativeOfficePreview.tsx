@@ -18,7 +18,9 @@ function ReaderFrame({file,frameKey,shown,view,onLoad,onState,onError,onFind,onW
   const callbacks=useRef({onLoad,onState,onError,onFind,onWarning,view});callbacks.current={onLoad,onState,onError,onFind,onWarning,view};
   const sheet=['xlsx','xls'].includes(file.payload.native_format);
   useEffect(()=>{
-    let alive=true,loaded=false;const started=performance.now();
+    let alive=true,loaded=false,lastMessage='none';const started=performance.now();
+    const diagnostic={format:file.payload.native_format,version:file.fingerprint.slice(0,12)};
+    console.info('native_preview_started',JSON.stringify(diagnostic));
     const send=(method:string,...args:any[])=>frame.current?.contentWindow?.postMessage({channel:'cowork-editor-host-v1',method,args},'*');
     commands.set(frameKey,value=>send('command',value));
     const theme=()=>{
@@ -30,6 +32,7 @@ function ReaderFrame({file,frameKey,shown,view,onLoad,onState,onError,onFind,onW
     const listener=(event:MessageEvent)=>{
       if(event.source!==frame.current?.contentWindow||event.data?.channel!=='cowork-editor-v1'||!alive)return;
       const {method,args=[]}=event.data;
+      lastMessage=method;
       if(method==='ready'){
         theme();
         if(sheet){send('setReadOnly',true);send('load',file.id,file.payload.snapshot);}
@@ -44,7 +47,7 @@ function ReaderFrame({file,frameKey,shown,view,onLoad,onState,onError,onFind,onW
       if(method==='previewWarning'&&args[0]===file.id)callbacks.current.onWarning(args[1]);
       if(method==='reportError'){clearTimeout(timeout);console.warn('native_preview_failed',file.payload.native_format,String(args[0]));callbacks.current.onError(String(args[0]));}
     };
-    const timeout=setTimeout(()=>{if(!loaded)callbacks.current.onError('预览耗时过长，可以重试或在本机应用中打开。');},30000);
+    const timeout=setTimeout(()=>{if(!loaded){console.warn('native_preview_failed',JSON.stringify({...diagnostic,reason:'timeout',last_message:lastMessage,elapsed_ms:performance.now()-started}));callbacks.current.onError('预览耗时过长，可以重试或在本机应用中打开。');}},30000);
     window.addEventListener('message',listener);
     const observer=new MutationObserver(theme);
     for(let element:HTMLElement|null=frame.current;element;element=element.parentElement)observer.observe(element,{attributes:true,attributeFilter:['style','class','data-theme']});

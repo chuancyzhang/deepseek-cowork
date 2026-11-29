@@ -43,7 +43,7 @@ def weknora_preview(provider, scope, item, data_dir, cancelled, progress):
         return {"html": text} if kind == "html" else {"text": text, "format": kind}
     # Content-addressed copies are private to the connected identity. Job results
     # contain only paths; FileHost grants a URL after a fresh identity check.
-    identity = hashlib.sha256(str((scope.get("connection_id"), scope.get("user_id"), scope.get("tenant_id"))).encode()).hexdigest()
+    identity = hashlib.sha256(str((scope.get("connection_id"), scope.get("user_id"), scope.get("tenant_id"))).encode()).hexdigest()[:24]
     digest = hashlib.sha256(raw).hexdigest()
     root = Path(data_dir) / "library-previews" / identity
     root.mkdir(parents=True, exist_ok=True)
@@ -59,7 +59,7 @@ def weknora_preview(provider, scope, item, data_dir, cancelled, progress):
     if extension in {".docx", ".pptx", ".xls", ".xlsx"}:
         from core.native_office_preview import prepare_native_preview
         progress("正在准备预览…")
-        prepared = prepare_native_preview(path, "library-weknora:" + identity, root=root / "native")
+        prepared = prepare_native_preview(path, "library-weknora:" + identity, root=root / "native", include_snapshot=False)
         payload = prepared["payload"]
     elif extension in {".doc", ".ppt"}:
         payload.update(preview_kind="external")

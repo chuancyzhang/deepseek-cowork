@@ -137,7 +137,8 @@ async function createWindow() {
   window.webContents.on('will-navigate', (event, url) => { if (url !== entry) event.preventDefault(); });
   window.webContents.on('will-frame-navigate', event => {
     const current = event.frame?.url;
-    if (current?.startsWith('cowork-plugin:') && !event.url.startsWith('cowork-plugin://'+new URL(current).host+'/')) {
+    if (current && ['cowork-plugin:', 'cowork-editor:'].includes(new URL(current).protocol)
+        && !event.url.startsWith(new URL(current).protocol+'//'+new URL(current).host+'/')) {
       event.preventDefault();
     }
   });
@@ -160,11 +161,18 @@ else {
   });
   app.whenReady().then(async () => {
     protocol.handle('cowork-local', request => fileHost.response(request, net.fetch));
-    protocol.handle('cowork-editor', request => {
+    protocol.handle('cowork-editor', async request => {
       const url = new URL(request.url);
       const filename = decodeURIComponent(url.pathname.slice(1));
       if (url.host !== 'builtin' || !/^[a-zA-Z0-9_.-]+$/.test(filename)) return new Response('Not found', { status: 404 });
-      return net.fetch(pathToFileURL(path.join(root, 'web/editors/dist', filename)).href);
+      const response = await net.fetch(pathToFileURL(path.join(root, 'web/editors/dist', filename)).href);
+      const headers = new Headers(response.headers);
+      // HTML editing retains its existing linked styles/images and srcdoc canvas.
+      // Office readers and the other built-ins remain entirely offline.
+      const linked = filename === 'html.html' ? ' cowork-local: https:' : '';
+      headers.set('Content-Security-Policy', `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'${linked}; img-src 'self' data: blob:${linked}; font-src 'self' data: blob:${linked}; media-src data: blob:; connect-src 'self' cowork-local:; worker-src 'self' data: blob:; frame-src ${filename === 'html.html' ? "'self' about:" : "'none'"}; object-src 'none'; base-uri 'none'; form-action 'none'`);
+      headers.set('X-Content-Type-Options', 'nosniff');
+      return new Response(response.body, {status:response.status, headers});
     });
     protocol.handle('cowork-plugin', request => {
       const url = new URL(request.url);
@@ -218,7 +226,7 @@ else {
         return file.missing ? file : fileHost.register(file, true);
       }
       if (method === 'media.release_preview' || method === 'file.release_preview') return fileHost.release(params.url);
-      if (method === 'file.open' || method === 'file.review_image') {
+      if (['file.open', 'file.review_image', 'reviews.open'].includes(method)) {
         const generation = filePreviewGeneration, transient = Boolean(params.transient);
         const file = await backend.call(method, params);
         if ((transient || file.payload.native_snapshot) && generation !== filePreviewGeneration) {
@@ -227,7 +235,7 @@ else {
         }
         return fileHost.register(file, transient);
       }
-      if (['file.save_copy', 'workspace.create', 'file.render_result', 'file.preview', 'reviews.open'].includes(method)) return fileHost.register(await backend.call(method, params));
+      if (['file.save_copy', 'workspace.create', 'file.render_result', 'file.preview'].includes(method)) return fileHost.register(await backend.call(method, params));
       if (method === 'library.read_result' || (['library.read', 'library.edit_open'].includes(method) && params.source === 'local')) {
         const generation = filePreviewGeneration;
         const file = await backend.call(method, params);

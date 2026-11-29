@@ -423,12 +423,13 @@ class DesktopFiles:
                         "fingerprint": sha256_file(path), "payload": payload}
             try:
                 session, report = create_edit_session(str(path))
-            except DeliverableEditError:
-                if path.suffix.lower() != ".xlsx" or p.get("recover_draft"):
+            except DeliverableEditError as exc:
+                if (path.suffix.lower() != '.xlsx' or p.get('recover_draft')
+                        or not exc.codes <= {'xlsx_macro', 'xlsx_protected', 'xlsx_unsupported_part'}):
                     raise
                 from core.native_office_preview import prepare_native_preview
                 result = prepare_native_preview(path, cid)
-                result["payload"]["warnings"].insert(0, "此工作簿包含暂不支持编辑的内容，已用只读方式打开。")
+                result["payload"]["warnings"].insert(0, '已用只读方式打开。' + exc.message)
                 return result
             if not report.allowed:
                 raise ValueError(report.message)

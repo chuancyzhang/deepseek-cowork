@@ -9,9 +9,16 @@ app.commandLine.appendSwitch('disable-gpu');
 const {Backend}=require('../electron/backend.cjs'),backendCall=Backend.prototype.call;
 let holdRead=false,readSequence=0,createDelay=0;const libraryRequests=[];const jobs=new Map(),cancelled=[],errors=[],officeDetections=[];
 let tencentAccount='fixture';
+let pendingReviewPath='',pendingReviewResult,finishReview;
+const nativeReleases=[];
 const pdfPath=path.join(process.env.COWORK_APP_DATA_DIR,'remote.pdf');
 Backend.prototype.call=async function(method,p={}){
   if(method==='file.renderers')officeDetections.push(p);
+  if(method==='file.release_native')nativeReleases.push(p.lease);
+  if(method==='reviews.open'&&pendingReviewPath){
+    pendingReviewResult=await backendCall.call(this,'file.open',{conversation_id:p.conversation_id,path:pendingReviewPath});
+    await new Promise(resolve=>finishReview=resolve);return pendingReviewResult;
+  }
   if(method==='workspace.create'&&createDelay){const result=await backendCall.call(this,method,p);await delay(createDelay);return result;}
   if(method==='library.status')return {active:'weknora',sources:Object.fromEntries(['weknora','tencent-docs','lexiang'].map(source=>[source,{source,user_id:source==='tencent-docs'?tencentAccount:'fixture'}]))};
   if(method==='library.catalog'&&p.source==='weknora')return {mine:[{id:'own',name:'个人资料'}],shared:[{id:'own',name:'个人资料',organization_name:'产品团队'},{id:'shared',name:'团队资料',organization_name:'产品团队'},{id:'shared',name:'团队资料',organization_name:'研究团队'}]};
@@ -335,7 +342,13 @@ async function run(){
   assert.equal(errors.filter(error=>/workbench_render_failed|Uncaught|Maximum update|same key/.test(error)).length,0,errors.join('\n'));
   if(process.env.COWORK_NATIVE_TEST_DATA){
     const inputs=JSON.parse(await fs.readFile(path.join(process.env.COWORK_NATIVE_TEST_DATA,'inputs.json'),'utf8'));
-    const source=inputs.find(file=>file.name.includes('初学者'))||inputs[0],deck=inputs.find(file=>file.name.includes('企业版'))||inputs[1];
+    const source=inputs.findLast(file=>file.payload.native_format==='docx'),deck=inputs.findLast(file=>file.payload.native_format==='pptx');
+    for(const page of ['office-preview.html','sheet.html','html.html']){
+      const response=await electron.net.fetch('cowork-editor://builtin/'+page);
+      const csp=response.headers.get('content-security-policy');
+      assert.match(csp,/default-src 'none'/);assert.match(csp,/object-src 'none'/);
+      assert.equal(csp.includes('https:'),page==='html.html','only the HTML editor permits remote page assets');
+    }
     await click('返回聊天');const tree=await rpc('workspace.list',{conversation_id:cid});
     const docPath=path.join(tree.root,source.name),deckPath=path.join(tree.root,deck.name);
     await fs.copyFile(source.path,docPath);await fs.copyFile(deck.path,deckPath);
@@ -360,7 +373,21 @@ async function run(){
     await click('刷新资料');await open(source.name);
     await until('Boolean(document.querySelector(".library-document-content .native-office-frame[data-pending=false]"))');
     await snapshot('native-office-library');
+    const reader=window.webContents.mainFrame.frames.find(frame=>frame.url.includes('office-preview.html'));
+    const readerUrl=reader.url;let blocked=false;
+    window.webContents.on('will-frame-navigate',event=>{if(event.url==='cowork-local://file/navigation-probe/probe.html')blocked=event.defaultPrevented;});
+    await reader.executeJavaScript("location.href='cowork-local://file/navigation-probe/probe.html';true");
+    for(let i=0;i<100&&!blocked;i++)await delay(20);
+    assert.equal(blocked,true,'native reader cross-origin navigation must be blocked');assert.equal(reader.url,readerUrl);
     await click('返回列表');assert.equal(officeDetections.length,0,'normal workspace/library preview must not detect Office');
+    pendingReviewPath=docPath;
+    await read(`window.lateReview=window.cowork.call('reviews.open',{conversation_id:${JSON.stringify(cid)},id:'late-review'}).catch(()=>{});true`);
+    for(let i=0;i<300&&!finishReview;i++)await delay(20);
+    assert.equal(typeof finishReview,'function','review open must reach the backend');
+    const loaded=new Promise(resolve=>window.webContents.once('did-finish-load',resolve));window.webContents.reload();await loaded;
+    finishReview();
+    for(let i=0;i<300&&!nativeReleases.includes(pendingReviewResult.payload.native_lease);i++)await delay(20);
+    assert(nativeReleases.includes(pendingReviewResult.payload.native_lease),'a review result arriving after reload must release its native lease');
     console.log('NATIVE_OFFICE_WORKSPACE_LIBRARY_OK');
   }
   clearTimeout(deadline);console.log('DOCUMENT_LIBRARY_OK');await rpc('app.quit');

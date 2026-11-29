@@ -22,6 +22,8 @@ export default function ReviewWorkspace(props: Props) {
   const [file, setFile] = useState<FileSession | null>(null);
   const alive = useRef(true), sequence = useRef(0), fileSequence = useRef(0), flush = useRef<(() => Promise<string>) | undefined>(undefined);
   const latest = useRef({props, entry, file}); latest.current = {props, entry, file};
+  const previewUrls = useRef(new Set<string>());
+  const releasePreview = (url:string) => void call('file.release_preview',{url}).catch(error=>console.warn('native_preview_release_failed',error.message));
   const dirty = Boolean(edit && (Object.keys(edit.patch).length || edit.officeText));
   const conflict = dirty && entry && edit!.revision !== entry.revision;
   const data = entry ? {...entry, ...edit?.patch} : null;
@@ -45,7 +47,7 @@ export default function ReviewWorkspace(props: Props) {
         if (events.some(event=>event.event !== 'runtime' || event.run && !active(event.run))) void refresh().catch(error=>{if(alive.current)setFailure(error.message);});
       }
     });
-    return ()=>{alive.current=false;sequence.current++;fileSequence.current++;off();};
+    return ()=>{alive.current=false;sequence.current++;fileSequence.current++;off();previewUrls.current.forEach(releasePreview);previewUrls.current.clear();};
   }, [cid,id]);
   useEffect(()=>{
     if (entry?.kind === 'skill') {
@@ -72,7 +74,11 @@ export default function ReviewWorkspace(props: Props) {
     const token=++fileSequence.current, local=latest.current.props.edit;
     if (discard && ask && local?.officeText && await confirm('重新载入草稿文件？','将用文件中的内容替换表格编辑。可以取消并先保存草稿。',['取消','重新载入']) !== 1) return;
     const value=await call<FileSession>('reviews.open',{conversation_id:cid,id,...(!discard && local?.officeText ? {fingerprint:local.fingerprint} : {})});
-    if (!alive.current || token!==fileSequence.current) return;
+    if (!alive.current || token!==fileSequence.current) {
+      if(value.payload.native_snapshot)releasePreview(value.payload.url);
+      return;
+    }
+    if(value.payload.native_snapshot)previewUrls.current.add(value.payload.url);
     setFile(value);
     const current = latest.current.props.edit;
     change({revision:current?.revision ?? latest.current.entry.revision,patch:current?.patch || {},officeText:discard?'':current?.officeText,filePath:value.path,fingerprint:value.fingerprint});

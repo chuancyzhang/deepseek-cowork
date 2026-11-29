@@ -1,1 +1,0 @@
-function o(n,e){let t=n;for(;t&&t!==e;)t=t.parentNode??t.host;return t===e}function i(n){let e=n.activeElement;for(;e?.shadowRoot?.activeElement;)e=e.shadowRoot.activeElement;return e}export{o as a,i as b};

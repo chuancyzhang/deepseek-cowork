@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import os
-import re
-import zipfile
 
 from .deliverable_editing import (xlsx_to_univer_snapshot, rows_to_univer_snapshot,
                                  MAX_POPULATED_CELLS, MAX_WORKSHEETS)
@@ -12,16 +10,11 @@ from .workbench import WorkbenchError
 
 def load_sheet_preview(path):
     if os.path.getsize(path) > 25 * 1024 * 1024:
-        raise WorkbenchError("preview_too_large", "工作簿超过 25 MiB，请使用打印预览或系统应用打开。")
+        raise WorkbenchError("preview_too_large", "工作簿超过 25 MiB，请使用打印版式或系统应用打开。")
     warnings = []
     if os.path.splitext(path)[1].lower() == ".xlsx":
-        with zipfile.ZipFile(path) as archive:
-            if sum(item.file_size for item in archive.infolist()) > 150 * 1024 * 1024:
-                raise WorkbenchError("preview_too_large", "工作簿解压后规模过大，请使用系统应用打开。")
-            if any(name.startswith(("xl/drawings/", "xl/charts/", "xl/pivotTables/")) for name in archive.namelist()):
-                warnings.append("图表、图片和数据透视表的完整外观请查看打印版式。")
-            if any(re.search(rb'<(?:\w+:)?f(?:\s|>)',archive.read(name)) for name in archive.namelist() if name.startswith('xl/worksheets/') and name.endswith('.xml')):
-                warnings.append("公式显示文件上次保存的计算结果；未缓存的结果可能为空。")
+        # Package limits and formula diagnostics were checked on these same bytes
+        # by native_office_preview. Only materialize the styled workbook here.
         snapshot = xlsx_to_univer_snapshot(path, preview=True)
     else:
         import xlrd
@@ -82,7 +75,7 @@ def load_sheet_preview(path):
             if snapshot is None:
                 raise WorkbenchError("empty_workbook", "工作簿没有工作表。")
             snapshot["styles"] = styles
-            warnings.append("旧版 XLS 的图表及完整版式请查看打印预览。")
+            warnings.append("旧版 XLS 的图表及完整版式请查看打印版式。")
         finally:
             workbook.release_resources()
     return {"snapshot": snapshot, "warning": " ".join(warnings)}

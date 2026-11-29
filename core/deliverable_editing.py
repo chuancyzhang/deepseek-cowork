@@ -67,10 +67,11 @@ EDITABLE_EXTENSIONS = editable_extensions()
 class DeliverableEditError(RuntimeError):
     """A user-actionable editing failure with a stable diagnostic code."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, codes: tuple[str, ...] = ()):
         super().__init__(message)
         self.code = str(code or "edit_failed")
         self.message = str(message or "文件编辑失败。")
+        self.codes = frozenset(codes or (self.code,))
 
 
 class ExternalModificationError(DeliverableEditError):
@@ -729,17 +730,8 @@ def _preflight_xlsx(path: str, descriptor: EditorDescriptor) -> CompatibilityRep
             )
             if protection is not None and protection.attrib:
                 issues.append(_issue("xlsx_protected", "工作簿已启用结构保护，不能在应用内编辑。"))
-            populated = _xlsx_populated_cell_count(archive, names)
-            metadata["populated_cells"] = populated
             uncompressed_bytes = sum(item.file_size for item in archive.infolist())
             metadata["uncompressed_bytes"] = uncompressed_bytes
-            if populated > MAX_POPULATED_CELLS:
-                issues.append(
-                    _issue(
-                        "too_many_cells",
-                        f"工作簿包含超过 {MAX_POPULATED_CELLS:,} 个有效单元格，超出内嵌编辑预算。",
-                    )
-                )
             if uncompressed_bytes > MAX_OFFICE_UNCOMPRESSED_BYTES:
                 issues.append(
                     _issue(
@@ -747,6 +739,14 @@ def _preflight_xlsx(path: str, descriptor: EditorDescriptor) -> CompatibilityRep
                         "XLSX 解压后内容超过 200 MiB，超出安全内存预算。",
                     )
                 )
+            # Once editing is blocked, native preview owns worksheet validation.
+            # Do not parse every sheet here and then repeat that work for reading.
+            if issues:
+                return CompatibilityReport(path=path, descriptor=descriptor, allowed=False, issues=issues, metadata=metadata)
+            populated = _xlsx_populated_cell_count(archive, names)
+            metadata['populated_cells'] = populated
+            if populated > MAX_POPULATED_CELLS:
+                issues.append(_issue('too_many_cells', f'工作簿包含超过 {MAX_POPULATED_CELLS:,} 个有效单元格，超出内嵌编辑预算。'))
     except zipfile.BadZipFile as exc:
         raise DeliverableEditError("invalid_xlsx", "文件不是有效的 XLSX 压缩包。") from exc
 
@@ -826,6 +826,7 @@ def create_edit_session(path: str, selected_encoding: str = "", editor_mode: str
         raise DeliverableEditError(
             report.blocking_issues[0].code if report.blocking_issues else "preflight_failed",
             report.message or "文件未通过兼容性预检。",
+            codes=tuple(issue.code for issue in report.blocking_issues),
         )
     normalized = report.path
     session = EditSession(
@@ -1127,7 +1128,7 @@ def xlsx_to_univer_snapshot(path: str, *, preview: bool = False) -> dict[str, An
     try:
         for sheet_index, worksheet in enumerate(workbook.worksheets):
             if preview and (sheet_index >= MAX_WORKSHEETS or len(worksheet._cells) > MAX_POPULATED_CELLS):
-                raise DeliverableEditError("preview_too_large", "工作表规模超过内置阅读上限，请使用打印预览或系统应用打开。")
+                raise DeliverableEditError("preview_too_large", "工作表规模超过内置阅读上限，请使用打印版式或系统应用打开。")
             sheet_id = _safe_sheet_id(sheet_index, worksheet.title)
             order.append(sheet_id)
             frozen_row = 0

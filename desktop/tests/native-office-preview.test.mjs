@@ -30,9 +30,8 @@ book=Workbook();book.active.append(['项目','金额']);book.active.append(['预
 paths=[folder/'guide.docx',folder/'slides.pptx',folder/'budget.xlsx']
 if os.environ.get('COWORK_NATIVE_XLS_FILE'):
     legacy=folder/'历史台账.xls';shutil.copyfile(os.environ['COWORK_NATIVE_XLS_FILE'],legacy);paths.append(legacy)
-if os.environ.get('COWORK_NATIVE_REAL_FILES'):
-    for name in ['DeepSeek_Cowork_5.2.3_初学者用户使用指南.docx','DeepSeek_Cowork_5.4.3_企业版产品宣讲_国企风.pptx']:
-        target=folder/name;shutil.copyfile(Path('local_development_notes')/name,target);paths.append(target)
+for value in json.loads(os.environ.get('COWORK_NATIVE_TEST_FILES','[]')):
+    source=Path(value);target=folder/source.name;shutil.copyfile(source,target);paths.append(target)
 print(json.dumps([prepare_native_preview(p,'native-ui') for p in paths],ensure_ascii=False))
 `,data],{cwd:root,encoding:'utf8',windowsHide:true,env:{...process.env,TEMP:data,TMP:data}});
   assert.equal(generated.status,0,generated.stderr);await writeFile(path.join(data,'inputs.json'),generated.stdout);
@@ -40,13 +39,15 @@ print(json.dumps([prepare_native_preview(p,'native-ui') for p in paths],ensure_a
   await writeFile(path.join(data,'entry.tsx'),`
 import React,{useState} from 'react';import {createRoot} from 'react-dom/client';
 import {NativePreviewCache} from ${modulePath('FilePreview.tsx')};
+import ReviewWorkspace from ${modulePath('ReviewWorkspace.tsx')};
 import {FileToolbarProvider,FileToolbarControls} from ${modulePath('FileToolbar.tsx')};
 import {StoreContext} from ${modulePath('host/context.tsx')};import {HostStore} from ${modulePath('host/store.ts')};
 import ${modulePath('styles.css')};import ${modulePath('workspace.css')};import ${modulePath('management.css')};
 const store=new HostStore();window.events=[];window.calls=[];window.fileInputs=[];
 window.addEventListener('message',e=>{if(e.data?.channel==='cowork-editor-v1')window.events.push(e.data);});
-window.cowork={call:async(method,params)=>{window.calls.push({method,params});if(method==='file.renderers')return {candidates:[]};if(method==='file.release_preview')return;throw Error('Unexpected RPC '+method);}};
-function Fixture(){const [files,setFiles]=useState([]),[selected,setSelected]=useState('');window.loadFiles=value=>{window.fileInputs=value;setFiles(value);setSelected(value[0].path);};window.selectFile=index=>setSelected(files[index].path);window.replaceFile=file=>setFiles(rows=>rows.map(row=>row.path===file.path?file:row));
+window.cowork={onEvents:()=>()=>{},call:async(method,params)=>{window.calls.push({method,params});if(method==='file.renderers')return {candidates:[]};if(method==='file.release_preview')return;if(method==='reviews.get')return {id:'review',kind:'office',status:'ready',format:'docx',title:'审阅文档',revision:1,content:{},file_path:window.fileInputs[0].path};if(method==='reviews.open'){if(window.holdReviewOpen)await new Promise(resolve=>window.resolveReviewOpen=resolve);return window.fileInputs[0];}throw Error('Unexpected RPC '+method);}};
+function Fixture(){const [files,setFiles]=useState([]),[selected,setSelected]=useState(''),[review,setReview]=useState(false);window.loadFiles=value=>{window.fileInputs=value;setFiles(value);setSelected(value[0].path);};window.selectFile=index=>setSelected(files[index].path);window.replaceFile=file=>setFiles(rows=>rows.map(row=>row.path===file.path?file:row));window.showReview=()=>setReview(true);window.closeReview=()=>setReview(false);
+if(review)return <StoreContext.Provider value={store}><ReviewWorkspace cid="native-ui" id="review" conversation={{}} change={()=>{}} confirm={async()=>1} register={()=>{}} saved={()=>{}} openReview={()=>{}} openFile={async()=>{}}/></StoreContext.Provider>;
 return <StoreContext.Provider value={store}><main style={{height:'100vh',display:'flex',flexDirection:'column',background:'var(--bg)'}}><nav style={{display:'flex',background:'var(--soft)',padding:'10px 14px',gap:12,flexWrap:'wrap'}}>{files.map(file=><button key={file.path} onClick={()=>setSelected(file.path)} aria-current={selected===file.path} style={{padding:'8px 12px',background:selected===file.path?'var(--bg)':'transparent',borderRadius:6,maxWidth:260,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{file.name}</button>)}</nav><FileToolbarProvider><NativePreviewCache files={files} selected={selected} cid="native-ui" register={()=>{}} toolbar={<><FileToolbarControls/><button className="secondary">打开应用编辑</button></>}/></FileToolbarProvider></main></StoreContext.Provider>;}
 createRoot(document.getElementById('root')).render(<Fixture/>);`);
   await writeFile(path.join(data,'index.html'),'<meta charset="utf-8"><div id="root"></div><script type="module" src="./entry.tsx"></script>');

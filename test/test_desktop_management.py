@@ -672,11 +672,16 @@ def test_library_binary_preview_identity_and_content_types(tmp_path):
     with pytest.raises(ValueError, match="账号"):
         adapter.dispatch("library.read_result", {"source":"weknora","job_id":"job"})
     provider.request.return_value = {"data":{"title":"培训办法.docx", "file_type":"docx"}}
-    provider.preview_html.return_value = b"PK-office"
+    from docx import Document
+    from io import BytesIO
+    buffer = BytesIO(); document = Document(); document.add_paragraph('原生资料预览'); document.save(buffer)
+    provider.preview_html.return_value = buffer.getvalue()
     with patch("core.document_preview.render_office_pdf", return_value=(result["path"], "fingerprint")) as render:
         office = weknora_preview(provider, scope, "doc", tmp_path, threading.Event(), Mock())
-    assert office["payload"]["preview_kind"] == "pdf"
-    assert render.call_args.kwargs["renderer"] == "libreoffice"
+    assert office["payload"]["preview_kind"] == "office_native"
+    render.assert_not_called()
+    from core.native_office_preview import release_native_preview
+    release_native_preview(office['payload']['native_lease'])
     assert document_content({"data":{"content":[{"type":"text", "text":"腾讯正文"}]}}) == "腾讯正文"
     assert document_content({"parsed_content":{"markdown":"乐享正文"}}) == "乐享正文"
     cancelled=threading.Event();cancelled.set()

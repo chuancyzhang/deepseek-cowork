@@ -1,5 +1,6 @@
 """Native preview bytes, session leases, and the unchanged editing boundary."""
 import hashlib
+import json
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,7 +40,7 @@ def test_snapshot_diagnostic_and_display_share_bytes_during_source_changes(sourc
     native.release_native_preview(first['id'])
     assert snapshot.exists()
     native.release_native_preview(held['id'])
-    assert not snapshot.exists() and not snapshot.with_suffix('.docx.preview.json').exists()
+    assert not snapshot.exists() and not snapshot.with_suffix(snapshot.suffix + '.json').exists()
 
 
 def test_cache_isolated_by_session_and_reused_without_reinspection(source, monkeypatch):
@@ -106,6 +107,7 @@ def test_weknora_office_bytes_use_native_snapshot_without_office(source, monkeyp
     assert value['kind']=='library_preview' and value['name']=='指南.docx'
     assert value['payload']['preview_kind']=='office_native'
     snapshot=Path(value['payload']['preview_path'])
+    assert len(str(snapshot.with_suffix(snapshot.suffix + '.json'))) < 260
     assert snapshot.read_bytes()==source.read_bytes()
     native.release_native_preview(value['payload']['native_lease'])
     assert not snapshot.exists()
@@ -122,3 +124,72 @@ def test_weknora_office_bytes_use_native_snapshot_without_office(source, monkeyp
     with pytest.raises(JobCancelled):
         weknora_preview(provider, scope, 'document', source.parent, cancelled, Mock())
     assert not snapshot.exists()
+
+
+def test_weknora_sheet_job_stays_small_and_expands_only_after_identity_check(source, monkeypatch):
+    import threading
+    from core.library_preview import weknora_preview
+    from core.desktop_connections import Connections
+    scope = {'source':'weknora','connection_id':'a','user_id':'u','tenant_id':'t','generation':1}
+    book = Workbook()
+    for row in range(2000):
+        book.active.append([f'项目 {row}', row])
+    path = source.with_suffix('.xlsx'); book.save(path)
+    provider = Mock()
+    provider.snapshot.return_value = scope
+    provider.request.return_value = {'data':{'file_name':'预算.xlsx','file_type':'xlsx'}}
+    provider.preview_html.return_value = path.read_bytes()
+    result = weknora_preview(provider, scope, 'sheet', source.parent, threading.Event(), Mock())
+    assert 'snapshot' not in result['payload']
+    assert len(json.dumps(result).encode()) < 4096
+    adapter = Connections.__new__(Connections)
+    adapter.library = SimpleNamespace(source='weknora', provider=lambda _:provider)
+    adapter.s = SimpleNamespace(jobs=SimpleNamespace(get=lambda _:{'status':'completed','result':result}))
+    opened = adapter.dispatch('library.read_result', {'source':'weknora','job_id':'job'})
+    sheet = next(iter(opened['payload']['snapshot']['sheets'].values()))
+    assert sheet['cellData']['1999']['1']['v'] == 1999
+    assert 'snapshot' not in result['payload'], 'expanding a response must not mutate the durable result'
+    provider.snapshot.return_value = {**scope, 'user_id':'other'}
+    monkeypatch.setattr(native, 'read_native_sheet_snapshot', Mock(side_effect=AssertionError('unauthorized read')))
+    with pytest.raises(ValueError, match='账号'):
+        adapter.dispatch('library.read_result', {'source':'weknora','job_id':'job'})
+    native.release_native_preview(result['payload']['native_lease'])
+
+
+@pytest.mark.parametrize('codes', [('invalid_xlsx',), ('file_too_large',), ('xlsx_xml_invalid',), ('too_many_cells',), ('xlsx_macro','office_uncompressed_too_large')])
+def test_xlsx_fatal_preflight_errors_are_not_retried_as_preview(source, monkeypatch, codes):
+    from core import deliverable_editing
+    path=source.with_suffix('.xlsx');path.write_bytes(b'fixture')
+    failure=deliverable_editing.DeliverableEditError(codes[0], '保留原始精确原因', codes=codes)
+    monkeypatch.setattr(deliverable_editing, 'create_edit_session', Mock(side_effect=failure))
+    monkeypatch.setattr(native, 'prepare_native_preview', Mock(side_effect=AssertionError('must not retry fatal errors')))
+    files=DesktopFiles(SimpleNamespace(get_conversation_record=lambda _:{'meta':{'workspace_dir':str(source.parent)}}),None)
+    with pytest.raises(deliverable_editing.DeliverableEditError) as raised:
+        files.dispatch('file.open', {'conversation_id':'a','path':str(path)})
+    assert raised.value is failure
+
+
+def test_read_only_xlsx_preserves_reason_and_only_warns_for_missing_formula_results(source, monkeypatch):
+    from core import deliverable_editing
+    book=Workbook();sheet=book.active;sheet['A1']='=1+1';book.security.lockStructure=True
+    path=source.with_suffix('.xlsx');book.save(path)
+    original=path.read_bytes()
+    monkeypatch.setattr(deliverable_editing, '_xlsx_populated_cell_count', Mock(side_effect=AssertionError('known read-only files should not scan worksheets twice')))
+    files=DesktopFiles(SimpleNamespace(get_conversation_record=lambda _:{'meta':{'workspace_dir':str(source.parent)}}),None)
+    for cached in [False, True]:
+        buffer=BytesIO()
+        with zipfile.ZipFile(BytesIO(original)) as incoming, zipfile.ZipFile(buffer,'w') as outgoing:
+            for item in incoming.infolist():
+                data=incoming.read(item)
+                if cached and item.filename=='xl/worksheets/sheet1.xml':
+                    data=data.replace(b'<v></v>', b'<v>2</v>').replace(b'<v/>', b'<v>2</v>')
+                outgoing.writestr(item,data)
+        path.write_bytes(buffer.getvalue())
+        result=files.dispatch('file.open', {'conversation_id':'a','path':str(path)})
+        warnings=' '.join(result['payload']['warnings'])
+        assert '结构保护' in warnings
+        assert ('没有保存计算结果' in warnings) is not cached
+        if cached:
+            visible=next(iter(result['payload']['snapshot']['sheets'].values()))
+            assert visible['cellData']['0']['0']['v']==2
+        native.release_native_preview(result['payload']['native_lease'])

@@ -22,7 +22,7 @@ MAX_BYTES = 25 * 1024 * 1024
 MAX_EXPANDED_BYTES = 150 * 1024 * 1024
 MAX_ENTRIES = 5000
 MAX_SLIDES = 500
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _lock = threading.RLock()
 _leases: dict[str, Path] = {}
 
@@ -56,6 +56,8 @@ def inspect_package(data: bytes, extension: str) -> list[str]:
                     warnings.add("嵌入对象和宏不在预览中运行。")
                 if "/diagrams/" in name:
                     warnings.add("SmartArt 的外观可能与原文件不同。")
+                if extension == '.xlsx' and name.startswith(('xl/drawings/', 'xl/charts/', 'xl/pivottables/')):
+                    warnings.add('图表、图片和数据透视表的完整外观请查看打印版式。')
                 if not name.endswith((".xml", ".rels")):
                     continue
                 if item.file_size > 16 * 1024 * 1024:
@@ -66,7 +68,14 @@ def inspect_package(data: bytes, extension: str) -> list[str]:
                 tree = ET.fromstring(xml)
                 if name.startswith('xl/worksheets/sheet') and name.endswith('.xml'):
                     sheets += 1
-                    cells += sum(1 for element in tree.iter() if element.tag.endswith('}c'))
+                    for element in tree.iter():
+                        if element.tag.rsplit('}', 1)[-1] != 'c':
+                            continue
+                        cells += 1
+                        children = {child.tag.rsplit('}', 1)[-1]: child for child in element}
+                        value = children.get('v')
+                        if 'f' in children and (value is None or not value.text and element.get('t') != 'str'):
+                            warnings.add('部分公式没有保存计算结果，对应单元格显示为空；请在本机应用重新计算并保存。')
                     if sheets > 50 or cells > 250000:
                         raise WorkbenchError('preview_too_large', '工作表或单元格过多，请使用打印版式或本机应用。')
                 if name.endswith(".rels"):
@@ -88,12 +97,12 @@ def inspect_package(data: bytes, extension: str) -> list[str]:
     return sorted(warnings)
 
 
-def prepare_native_preview(path, scope: str, *, root=None):
+def prepare_native_preview(path, scope: str, *, root=None, include_snapshot=True):
     # A returned grant already holds a lease, including the gap before FileHost
     # registers it. Releasing an older view cannot delete a newly prepared one.
     with _lock:
         try:
-            result = _prepare_native_preview(path, scope, root=root)
+            result = _prepare_native_preview(path, scope, root=root, include_snapshot=include_snapshot)
         except Exception as exc:
             log.warning('native_preview_failed scope=%s format=%s reason=%s', scope, Path(path).suffix.lower(), getattr(exc,'code',type(exc).__name__))
             raise
@@ -107,14 +116,23 @@ def release_native_preview(lease: str):
         snapshot = _leases.pop(lease, None)
         if snapshot is None or snapshot in _leases.values():
             return
-        for path in (snapshot, snapshot.with_suffix(snapshot.suffix + '.preview.json')):
+        for path in (snapshot, snapshot.with_suffix(snapshot.suffix + '.json')):
             try:
                 path.unlink(missing_ok=True)
             except OSError:
                 log.warning('native_preview_cleanup_failed version=%s', snapshot.stem[:12], exc_info=True)
 
 
-def _prepare_native_preview(path, scope: str, *, root=None):
+def read_native_sheet_snapshot(path):
+    """Expand the sheet payload only after the library result is authorized."""
+    try:
+        snapshot = Path(path)
+        return json.loads(snapshot.with_suffix(snapshot.suffix + '.json').read_text(encoding='utf-8'))['snapshot']
+    except FileNotFoundError as exc:
+        raise WorkbenchError('preview_missing', '预览快照已清理，请重新打开文件。') from exc
+
+
+def _prepare_native_preview(path, scope: str, *, root=None, include_snapshot=True):
     started = time.perf_counter()
     path = Path(path)
     extension = path.suffix.lower()
@@ -129,7 +147,7 @@ def _prepare_native_preview(path, scope: str, *, root=None):
     directory = Path(root) if root else session_preview_root(scope) / "native"
     directory.mkdir(parents=True, exist_ok=True)
     snapshot = directory / (fingerprint + extension)
-    metadata = snapshot.with_suffix(extension + ".preview.json")
+    metadata = snapshot.with_suffix(extension + '.json')
     cached = None
     if snapshot.exists() and metadata.exists():
         try:
@@ -164,7 +182,7 @@ def _prepare_native_preview(path, scope: str, *, root=None):
     payload = {"kind": "preview", "preview_kind": "office_native", "native_format": extension[1:],
                "office_family": family, "read_only": True, "preview_path": str(snapshot),
                "native_snapshot": True, "warnings": cached["warnings"]}
-    if "snapshot" in cached:
+    if include_snapshot and "snapshot" in cached:
         payload["snapshot"] = cached["snapshot"]
     log.info("native_preview_prepared scope=%s format=%s version=%s bytes=%s elapsed_ms=%.1f",
              scope, extension, fingerprint[:12], len(data), (time.perf_counter() - started) * 1000)

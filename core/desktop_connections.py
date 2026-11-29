@@ -105,7 +105,12 @@ class Connections:
                         or not same_identity(result.get("scope", {}), scope)
                         or result.get("scope", {}).get("generation") != scope.get("generation")):
                     raise ValueError("预览尚未完成或资料库账号已改变，请重新打开文件。")
-                return {key: result[key] for key in ("path", "name", "fingerprint", "payload")}
+                opened = {key: result[key] for key in ("path", "name", "fingerprint", "payload")}
+                payload = dict(opened['payload'])
+                if payload.get('native_snapshot') and payload.get('native_format') in {'xlsx', 'xls'}:
+                    from core.native_office_preview import read_native_sheet_snapshot
+                    payload['snapshot'] = read_native_sheet_snapshot(payload['preview_path'])
+                return {**opened, 'payload': payload}
             if action in {"reference", "references"}:
                 refs = [provider.reference(scope, entry["collection"], entry["title"], entry.get("item", "")) for entry in entries]
                 for ref in refs:

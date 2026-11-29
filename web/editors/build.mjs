@@ -37,13 +37,46 @@ const buildResult = await build({
   }
 });
 
+// ooxml-ui 2.6.0 registers its entire editor even through the DOM reader entry.
+// This app owns the reader UI; the two factories below only create definitions.
+const readonlyPptx = {
+  name:'readonly-pptx',
+  setup(build) {
+    build.onLoad({filter:/ooxml-ui[\\/]dist[\\/]pptx[\\/].*\.mjs$/},async({path})=>({
+      contents:(await readFile(path,'utf8'))
+        .replace(/^registerPptxWebControls\(\);$/m,'')
+        .replace(/= (definer|defineBuildingBlockActionGroup)\(/g,'= /* @__PURE__ */ $1('),
+      loader:'js'
+    }));
+  }
+};
+
 // Readers load only the selected format. ESM chunks stay flat for cowork-editor.
-const previewResult = await build({
+const previewOptions = {
   entryPoints:{'office-preview':join(root,'src','office-preview.js')},
   outdir:output,bundle:true,minify:true,sourcemap:false,metafile:true,
   legalComments:'none',platform:'browser',format:'esm',splitting:true,target:['chrome120'],
   entryNames:'[name]',chunkNames:'preview-[name]-[hash]',assetNames:'preview-[name]-[hash]',
   loader:{'.woff':'dataurl','.woff2':'dataurl','.ttf':'dataurl','.svg':'dataurl','.png':'dataurl','.wasm':'file'}
+};
+const previewResult = await build({...previewOptions,write:false,plugins:[readonlyPptx]});
+// esbuild emits dynamic-import chunks even when their caller was removed.
+// Rebundle from the surviving entry to discard these orphan chunks and exports.
+// Keep the intermediate graph in memory, outside the shipped assets.
+const compiled = new Map(previewResult.outputFiles.map(file=>[file.path,file]));
+await build({...previewOptions,entryPoints:{'office-preview':join(output,'office-preview.js')},plugins:[{
+  name:'compiled-reader',
+  setup(build) {
+    build.onResolve({filter:/.*/},args=>{
+      const path=resolve(args.resolveDir||root,args.path);
+      if(compiled.has(path))return {path,namespace:'compiled-reader'};
+    });
+    build.onLoad({filter:/.*/,namespace:'compiled-reader'},({path})=>({
+      contents:compiled.get(path).contents,resolveDir:dirname(path),
+      loader:path.endsWith('.js')?'js':path.endsWith('.css')?'css':'file'
+    }));
+  }
+}]
 });
 
 for (const name of [

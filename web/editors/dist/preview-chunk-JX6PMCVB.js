@@ -1,1 +1,0 @@
-var a=9525,e=12700;var l=a,t=6e4,v=1e5;var E=12;var o={dk1:"#000000",lt1:"#FFFFFF",dk2:"#1F497D",lt2:"#EEECE1",accent1:"#4472C4",accent2:"#ED7D31",accent3:"#A5A5A5",accent4:"#FFC000",accent5:"#5B9BD5",accent6:"#70AD47",hlink:"#0563C1",folHlink:"#954F72",tx1:"#000000",tx2:"#44546A",bg1:"#FFFFFF",bg2:"#E7E6E6",phclr:"#4472C4"};export{a,e as b,l as c,t as d,v as e,E as f,o as g};

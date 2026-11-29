@@ -257,6 +257,9 @@ example-skill/
 
 ### 2. Office/PDF 页面渲染与独立模型审稿
 
+- **离线原生预览**：工作区、审阅工作区、本地资料库与 WeKnora 的 DOCX/PPTX/XLSX/XLS 复用 `core/native_office_preview.py` 和 `NativeOfficePreview`。DOCX 使用 `docx-preview` 连续 DOM，PPTX 使用 `ooxml-ui/pptx/dom` 的解析与只读渲染接口，表格复用既有 Univer。格式引擎按需加载，PPT 缩略图在可见区附近绘制，当前工作区最多保留三份已挂载原生预览。普通 XLSX 的编辑与保存仍走原有事务，复杂 XLSX 明确转为只读。
+- **预检与展示的一致性**：后端稳定读取原件，按 SHA-256 在会话 / 资料库身份范围内保存不可变快照；指纹、诊断和 iframe 展示使用同一份字节。快照预检上限为 25 MiB、展开 150 MiB、5000 个 ZIP 部件、500 张幻灯片；表格限制 50 个工作表和 250000 个单元格。返回预览前取得引用，FileHost 撤销 URL 时释放引用，最后一个引用释放才清理快照与诊断缓存，避免刷新交接时删除仍被使用的版本。新 iframe 首屏完成才替换旧 iframe，失败保留旧画面。预览 iframe 无 Node / 宿主 RPC，CSP 禁止外部图片、网络及嵌入页面；不运行宏。
+- **打印版式是显式入口**：`file.open` 不调用 `renderer_catalog`，正常预览也不调用 `file.renderers`。用户点击“打印版式”后才挂载原有 PDF 转换界面；AI 的 `document_render`、独立审稿、历史证据、Excel 区域阅读及 PDF 总览保持原流程与请求协议。原生 Word 不伪造打印页码，检查记录保留在聊天结果及打印版式 / PDF 阅读器。
 - **快照渲染与进程安全**：`document_render` 读取一次源文件生成不可变快照，按“文件指纹 + 渲染器版本 + 阅读参数”隔离缓存转换出的 PDF 与页面图片（由独立进程 PDFium 转图，阅读端采用离线 PDF.js 与随包字体，用户手动点击刷新前不打断当前阅读位置）。`core/office_renderers.py` 在 Windows 下按注册表与位数发现本机 Microsoft Office / WPS（不在应用启动时预激活 COM；转换只关闭本次临时文档副本，绝不强杀用户已打开的办公软件进程；WPS 按套件串行且不篡改用户共享配置），缺少本机办公套件时支持一键校验安装提取版 LibreOffice。Excel 额外提供 `excel_options` 区分**区域阅读**（按实际列宽智能分片、保留合并单元格组并重复指定标识列/标题行）与**打印预览**。
 - **独立视觉审稿预算与证据链**：`core/document_review.py` 复用当前会话所选模型与授权发起独立的看图审稿请求（每批细节最多 4 页、长边 `2000 px`，跨页总览最多将 24 页合成为 4 张图且不替代细节页计数；Responses 协议等待匹配的 `response.completed` 完整正文解析页码与问题）。单轮任务跨文件共享 **24 次请求、80 页次、6 分钟及累计像素/Token 上限**（用量未知时停止继续追加请求）。送审原图摘要、覆盖页码与结论保存在 `browser_previews/sessions/` 下供阅读器底部“检查记录”核查；AI 修改办公文档默认通过 `document_copy` 在 `.cowork/office-drafts/` 创建任务副本（此设计为防误改原件的工作流保护，并非操作系统级文件沙箱）。
 

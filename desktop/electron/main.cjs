@@ -8,7 +8,7 @@ const { PluginHost } = require('./plugins.cjs');
 const { CreationPreview } = require('./creation-preview.cjs');
 const { BrowserHost } = require('./browser.cjs');
 const { FileHost } = require('./files.cjs');
-const fileHost = new FileHost();
+const fileHost = new FileHost({releaseNative: lease => backend.call('file.release_native', {lease})});
 const { resolveDataDirectory } = require('./data-path.cjs');
 const {prepareInstall,commitInstall,startupRequest,UpdateStartup} = require('./updates.cjs');
 protocol.registerSchemesAsPrivileged([{ scheme: 'cowork-local', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }, require('./plugins.cjs').PLUGIN_SCHEME, { scheme: 'cowork-editor', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
@@ -221,11 +221,22 @@ else {
       if (method === 'file.open' || method === 'file.review_image') {
         const generation = filePreviewGeneration, transient = Boolean(params.transient);
         const file = await backend.call(method, params);
-        if (transient && generation !== filePreviewGeneration) throw new Error('页面已重新载入，请重新打开预览。');
+        if ((transient || file.payload.native_snapshot) && generation !== filePreviewGeneration) {
+          if(file.payload.native_lease)await backend.call('file.release_native',{lease:file.payload.native_lease});
+          throw new Error('页面已重新载入，请重新打开预览。');
+        }
         return fileHost.register(file, transient);
       }
       if (['file.save_copy', 'workspace.create', 'file.render_result', 'file.preview', 'reviews.open'].includes(method)) return fileHost.register(await backend.call(method, params));
-      if (method === 'library.read_result' || (['library.read', 'library.edit_open'].includes(method) && params.source === 'local')) return fileHost.register(await backend.call(method, params));
+      if (method === 'library.read_result' || (['library.read', 'library.edit_open'].includes(method) && params.source === 'local')) {
+        const generation = filePreviewGeneration;
+        const file = await backend.call(method, params);
+        if (file.payload?.native_snapshot && generation !== filePreviewGeneration) {
+          await backend.call('file.release_native', {lease:file.payload.native_lease});
+          throw new Error('页面已重新载入，请重新打开预览。');
+        }
+        return fileHost.register(file);
+      }
       if (method === 'project.open_folder') {
         const folder = await backend.call('project.folder', params);
         try {

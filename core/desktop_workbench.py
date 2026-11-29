@@ -192,7 +192,7 @@ class DesktopWorkbench:
 
 class DesktopFiles:
     methods = frozenset(['workspace.list', 'workspace.changes', 'workspace.diff', 'workspace.file_history', 'workspace.attach', 'workspace.attach_data', 'workspace.create', 'file.describe', 'file.open', 'file.save', 'file.save_copy',
-                         'file.render', 'file.render_result', 'file.renderers', 'file.review_records', 'file.review_batch', 'file.review_image', 'file.install_renderer', 'file.preview'])
+                         'file.render', 'file.render_result', 'file.renderers', 'file.review_records', 'file.review_batch', 'file.review_image', 'file.install_renderer', 'file.preview', 'file.release_native'])
 
     def __init__(self, storage, config, jobs=None):
         self.storage, self.config = storage, config
@@ -210,6 +210,10 @@ class DesktopFiles:
 
     def dispatch(self, method, p):
         cid = str(p.get("conversation_id") or "")
+        if method == 'file.release_native':
+            from core.native_office_preview import release_native_preview
+            release_native_preview(str(p.get('lease') or ''))
+            return {'released': True}
         if method == "workspace.file_history":
             self.workspace(cid)
             return self.history_store().read(cid, str(p.get("id") or ""))
@@ -374,7 +378,7 @@ class DesktopFiles:
             path = self.preview_file(cid, p["path"])
             return {"path": str(path), "fingerprint": sha256_file(path)}
         if method == "file.open":
-            from core.deliverable_editing import create_edit_session, load_editor_payload
+            from core.deliverable_editing import create_edit_session, load_editor_payload, DeliverableEditError
             from core.deliverable_editing import sha256_file
             snapshot = Path(p["path"]).resolve()
             history_dir = self.config.get_chat_history_dir() if self.config else None
@@ -389,7 +393,6 @@ class DesktopFiles:
             from core.file_capabilities import file_capability
             capability = file_capability(str(path))
             if capability and capability.office_family in {"word", "powerpoint"}:
-                from core.office_renderers import renderer_catalog
                 from core.deliverable_editing import sha256_file
                 session_id = uuid.uuid4().hex
                 recovery = bool(p.get("recover_draft") and capability.editable)
@@ -401,15 +404,32 @@ class DesktopFiles:
                     load_editor_payload(session)
                     session.metadata["recovery_only"] = True
                     self.file_sessions[session_id] = (cid, session)
+                if path.suffix.lower() in {".docx", ".pptx"}:
+                    from core.native_office_preview import prepare_native_preview
+                    result = prepare_native_preview(path, cid)
+                    result["id"] = session_id
+                    result["payload"]["recovery_available"] = recovery
+                    return result
                 return {"id": session_id, "path": str(path), "name": path.name, "fingerprint": sha256_file(path),
                         "payload": {"kind": "preview", "preview_kind": "office", "office_family": capability.office_family,
-                                    "read_only": True, "recovery_available": recovery, "renderer": renderer_catalog(capability.office_family)}}
+                                    "read_only": True, "recovery_available": recovery}}
+            if path.suffix.lower() == ".xls":
+                from core.native_office_preview import prepare_native_preview
+                return prepare_native_preview(path, cid)
             if capability and not capability.editable:
                 from core.deliverable_editing import sha256_file
                 payload = {"kind": "preview", "preview_kind": capability.preview_kind, "read_only": True}
                 return {"id": uuid.uuid4().hex, "path": str(path), "name": path.name,
                         "fingerprint": sha256_file(path), "payload": payload}
-            session, report = create_edit_session(str(path))
+            try:
+                session, report = create_edit_session(str(path))
+            except DeliverableEditError:
+                if path.suffix.lower() != ".xlsx" or p.get("recover_draft"):
+                    raise
+                from core.native_office_preview import prepare_native_preview
+                result = prepare_native_preview(path, cid)
+                result["payload"]["warnings"].insert(0, "此工作簿包含暂不支持编辑的内容，已用只读方式打开。")
+                return result
             if not report.allowed:
                 raise ValueError(report.message)
             payload = load_editor_payload(session)

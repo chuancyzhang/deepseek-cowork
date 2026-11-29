@@ -1,14 +1,15 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode, type ComponentProps } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode, type ComponentProps } from 'react';
 import type { FileSession } from './types';
 import {useHostField} from './host/context';
 import {operation, rpc} from './managementApi';
 const JobProgress = lazy(() => import('./Management').then(module => ({default:module.JobProgress})));
 import OfficeEditor from './OfficeEditor';
+import NativeOfficePreview from './NativeOfficePreview';
 import './pdf-reader.css';
 const PdfReader = lazy(() => import('./PdfReader'));
 const DocumentReviewRecords = lazy(() => import('./DocumentReviewRecords'));
 
-export default function FilePreview({file, text, change, toolbar, cid, register}: {file: FileSession; text: string; change: (text: string) => void; toolbar?: ReactNode; cid: string; register: (path: string, flush?: () => Promise<string>) => void}) {
+export default function FilePreview({file, text, change, toolbar, cid, register,active=true}: {file: FileSession; text: string; change: (text: string) => void; toolbar?: ReactNode; cid: string; active?:boolean; register: (path: string, flush?: () => Promise<string>) => void}) {
   const [source, setSource] = useHostField('file-source:' + file.id, false);
   const [url, setUrl] = useHostField('file-preview-url:' + file.id, file.payload.url);
   const [failure, setFailure] = useState('');
@@ -28,7 +29,7 @@ export default function FilePreview({file, text, change, toolbar, cid, register}
       finally {setSwitching(false);}
     }}>{source ? '预览' : '编辑'}</button>}</div>
     {failure && <p role="alert" className="error-text">{failure}</p>}
-    {kind === 'office' ? <OfficePreview file={file} cid={cid}/> : html && source ? <Suspense fallback={<p role="status">正在打开编辑器…</p>}><OfficeEditor file={file} text={text} onChange={change} error={setFailure} register={(path, callback) => {flush.current=callback; register(path, callback);}}/></Suspense>
+    {kind === 'office' || kind === 'office_native' ? <OfficePreview file={file} cid={cid} active={active}/> : html && source ? <Suspense fallback={<p role="status">正在打开编辑器…</p>}><OfficeEditor file={file} text={text} onChange={change} error={setFailure} register={(path, callback) => {flush.current=callback; register(path, callback);}}/></Suspense>
       : kind === 'image' ? <div className="image-preview"><img src={file.payload.url} alt={file.name}/></div>
       : kind === 'video' || kind === 'audio' ? <div className="file-media-preview">{kind === 'video' ? <video src={file.payload.url} controls preload="metadata" aria-label={file.name} onError={() => setFailure('无法在应用内播放此格式，可以用本机应用打开。')}/> : <audio src={file.payload.url} controls preload="metadata" aria-label={file.name} onError={() => setFailure('无法在应用内播放此格式，可以用本机应用打开。')}/>}</div>
       : kind && ['doc','ppt','xls'].includes(kind) ? <div className="empty-workspace">此格式需要使用本机应用打开，或转换为 DOCX、PPTX、XLSX。</div>
@@ -37,7 +38,18 @@ export default function FilePreview({file, text, change, toolbar, cid, register}
   </div>;
 }
 
-export function OfficePreview({file, cid}: {file: FileSession; cid: string}) {
+export function OfficePreview({file,cid,active=true}:{file:FileSession;cid:string;active?:boolean}) {
+  const [printing,setPrinting]=useState(false);
+  const openPrint=useCallback(()=>setPrinting(true),[]);
+  const native=file.payload.preview_kind==='office_native';
+  return <div className="office-preview">
+    {native&&<div className="native-office-surface" hidden={printing}><NativeOfficePreview file={file} scope={cid} onPrint={openPrint} active={active&&!printing}/></div>}
+    {!native&&!printing&&<div className="empty-workspace"><p>此格式可在本机应用中打开，或查看打印版式。</p><button className="secondary" onClick={openPrint}>打印版式</button></div>}
+    {printing&&<><div className="file-toolbar"><button className="text-link" onClick={()=>setPrinting(false)}>返回文档</button></div><PrintOfficePreview file={file} cid={cid}/></>}
+  </div>;
+}
+
+export function PrintOfficePreview({file, cid}: {file: FileSession; cid: string}) {
   const excel=/\.xlsx?$/i.test(file.path);
   const [excelOptions,setExcelOptions]=useHostField('excel-reading:'+cid+':'+file.path,{mode:'region',sheet:'',range:'',identity_columns:'',header_rows:''});
   const [areaOptions,setAreaOptions]=useState(false);
@@ -109,9 +121,22 @@ export function OfficePreview({file, cid}: {file: FileSession; cid: string}) {
 }
 
 export function SpreadsheetWorkspace({cid,...props}:ComponentProps<typeof OfficeEditor>&{cid:string}){
-  const [reading,setReading]=useHostField('spreadsheet-reading:'+cid+':'+props.file.path,false);
-  return <div className="office-preview"><div className="file-toolbar"><button className="text-link" aria-pressed={!reading} onClick={()=>setReading(false)}>表格</button><button className="text-link" aria-pressed={reading} onClick={()=>setReading(true)}>页面阅读</button>{reading&&<span className="muted">显示已保存的文件</span>}</div>
+  const [reading,setReading]=useState(false);
+  return <div className="office-preview"><div className="file-toolbar"><button className="text-link" aria-pressed={!reading} onClick={()=>setReading(false)}>表格</button><button className="text-link" aria-pressed={reading} onClick={()=>setReading(true)}>打印版式</button>{reading&&<span className="muted">显示已保存的文件</span>}</div>
     <div className="spreadsheet-editor-surface" style={{display:reading?'none':'flex'}}><OfficeEditor {...props}/></div>
-    {reading&&<OfficePreview key={cid+':'+props.file.path} cid={cid} file={props.file}/>}
+    {reading&&<PrintOfficePreview key={cid+':'+props.file.path} cid={cid} file={props.file}/>}
   </div>;
+}
+
+/** Keep at most three recently viewed native documents mounted for instant tab returns. */
+export function NativePreviewCache({files,selected,cid,toolbar,register}:{files:FileSession[];selected:string;cid:string;toolbar:ReactNode;register:(path:string,flush?:()=>Promise<string>)=>void}) {
+  const [recent,setRecent]=useState<string[]>([]);
+  const paths=[...new Set([selected,...recent])].filter(path=>files.some(file=>file.path===path)).slice(0,3);
+  const order=paths.join('\n');
+  useEffect(()=>{setRecent(paths);},[order]);
+  // Keep DOM order independent of recency: moving an iframe reloads its document.
+  return <div className="native-office-cache" hidden={!selected}>{files.filter(file=>paths.includes(file.path)).map(file=>{
+    const path=file.path;
+    return <div className="native-office-surface" key={path} hidden={path!==selected}><FilePreview file={file} cid={cid} text="" change={()=>{}} register={register} toolbar={path===selected?toolbar:undefined} active={path===selected}/></div>;
+  })}</div>;
 }

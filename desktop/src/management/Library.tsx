@@ -6,6 +6,7 @@ import remarkGfm from 'remark-gfm';
 import { Empty, ErrorState, Field, JobProgress } from '../Management';
 import SidebarMenu, { type MenuAnchor } from '../SidebarMenu';
 import OfficeEditor from '../OfficeEditor';
+import NativeOfficePreview from '../NativeOfficePreview';
 import type { FileSession } from '../types';
 import { operation, rpc } from '../managementApi';
 import { useHostField } from '../host/context';
@@ -401,6 +402,8 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
       if (!request.signal.aborted && alive.current) {
         setPreview({...item, data});
         remember(item, target, trail, route);
+      } else if (data?.payload?.native_snapshot) {
+        void rpc('file.release_preview', {url:data.payload.url}).catch(error => console.warn('native_preview_release_failed', error.message));
       }
     } catch (error) {
       if (!request.signal.aborted && alive.current) setFailure(errorText(error));
@@ -1036,6 +1039,7 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
 
 function LibraryPreview({data}:{data:any}) {
   const kind=data.payload?.preview_kind;
+  if(kind==='office_native')return <NativeOfficePreview key={data.path} file={{...data,id:data.id||data.fingerprint}} scope={'library:'+JSON.stringify(data.scope||data.path)} releaseOnUnmount/>;
   if(kind==='external')return <Empty icon={FileText} title="在本机应用中查看这份资料" detail="可以打开原文件，或将它添加到当前对话。"/>;
   if(kind==='pdf')return <iframe title="资料预览" src={data.payload.url+'#navpanes=0&view=FitH'}/>;
   if(kind==='image')return <img className="library-preview-image" alt="资料预览" src={data.payload.url}/>;

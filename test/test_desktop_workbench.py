@@ -84,7 +84,8 @@ def test_office_preview_job_is_read_only_versioned_and_conversation_scoped(tmp_p
     from core.desktop_workbench import DesktopFiles
     from core import document_preview, libreoffice_component, office_renderers
     source = tmp_path / 'slides.pptx'
-    source.write_bytes(b'original')
+    from pptx import Presentation
+    deck = Presentation(); deck.slides.add_slide(deck.slide_layouts[0]); deck.save(source)
     rendered = tmp_path / 'cache.pdf'
     rendered.write_bytes(b'%PDF-fixture')
     storage = SimpleNamespace(get_conversation_record=lambda cid: {'meta': {'workspace_dir': str(tmp_path)}})
@@ -94,7 +95,7 @@ def test_office_preview_job_is_read_only_versioned_and_conversation_scoped(tmp_p
     monkeypatch.setattr(office_renderers,'renderer_catalog',lambda family:{'candidates':[{'id':'office','name':'Microsoft PowerPoint','available':True,'state':'ready'}]})
     before = source.read_bytes()
     opened = files.dispatch('file.open', {'conversation_id': 'a', 'path': str(source)})
-    assert opened['payload']['preview_kind'] == 'office'
+    assert opened['payload']['preview_kind'] == 'office_native'
     assert opened['payload']['read_only'] and opened['payload']['office_family'] == 'powerpoint'
     convert = Mock(return_value=(str(rendered), opened['fingerprint']))
     monkeypatch.setattr(document_preview, 'render_office_pdf', convert)

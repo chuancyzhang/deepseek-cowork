@@ -3,8 +3,16 @@ import type { HostEvent } from './types';
 export const rpc = <T = any,>(method: string, params?: any) => window.cowork.call<T>(method, params);
 export async function operation(method: string, params?: any, progress?: (job: any) => void, signal?: AbortSignal) {
   signal?.throwIfAborted();
+  const accept = (value: any) => {
+    if (signal?.aborted) {
+      if (value?.payload?.native_snapshot) void rpc('file.release_preview', {url:value.payload.url})
+        .catch(error => console.warn('native_preview_release_failed', error.message));
+      signal.throwIfAborted();
+    }
+    return value;
+  };
   const receipt = await rpc(method, params);
-  if (!receipt?.job_id) { signal?.throwIfAborted(); return receipt; }
+  if (!receipt?.job_id) return accept(receipt);
   return new Promise<any>((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout>;
     let closed = false;
@@ -21,7 +29,7 @@ export async function operation(method: string, params?: any, progress?: (job: a
       if (['completed', 'failed', 'cancelled', 'interrupted'].includes(job.status)) {
         cleanup();
         if (job.status === 'completed') resolve(method === 'library.read' && job.result?.kind === 'library_preview'
-          ? rpc('library.read_result', {source: params.source, job_id: job.id}) : job.result);
+          ? rpc('library.read_result', {source: params.source, job_id: job.id}).then(accept) : job.result);
         else reject(new Error(job.error || job.message || '操作未完成，已有内容已保留。'));
       }
     };

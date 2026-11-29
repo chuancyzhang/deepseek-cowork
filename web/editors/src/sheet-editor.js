@@ -1,4 +1,4 @@
-import { createUniver, LocaleType, mergeLocales } from "@univerjs/presets";
+import { createUniver, LocaleType, mergeLocales, LifecycleStages } from "@univerjs/presets";
 import { UniverSheetsCorePreset } from "@univerjs/preset-sheets-core";
 import zhCN from "@univerjs/preset-sheets-core/locales/zh-CN";
 import "@univerjs/preset-sheets-core/lib/index.css";
@@ -13,6 +13,8 @@ let suppressDirty = true;
 let cleanSnapshot = "";
 let dirtyCheckScheduled = false;
 let readOnly = false;
+let loadListener = null;
+let previewSnapshot = null, findQuery = '', findHits = [], findIndex = 0;
 
 function errorText(error) {
   return error instanceof Error ? error.message : String(error);
@@ -32,6 +34,8 @@ function sheetEditorStylesReady() {
 }
 
 function dispose() {
+  loadListener?.dispose(); loadListener = null;
+  previewSnapshot = null; findQuery = ''; findHits = []; findIndex = 0;
   suppressDirty = true;
   cleanSnapshot = "";
   dirtyCheckScheduled = false;
@@ -100,12 +104,23 @@ function loadWorkbook(snapshot) {
       univerAPI.Event.CommandExecuted,
       trackWorkbookMutation
     );
-    window.setTimeout(() => {
+    const currentWorkbook = workbook;
+    const ready = () => {
+      if (workbook !== currentWorkbook) return;
       cleanSnapshot = serializedWorkbook();
       suppressDirty = false;
       bridge.setDirty(sessionId, false);
       bridge.editorLoaded(sessionId);
-    }, 0);
+    };
+    if (readOnly) {
+      const rendered = () => {
+        if (univerAPI.getCurrentLifecycleStage() < LifecycleStages.Rendered) return;
+        loadListener?.dispose(); loadListener = null;
+        requestAnimationFrame(() => requestAnimationFrame(ready));
+      };
+      loadListener = univerAPI.addEvent(univerAPI.Event.LifeCycleChanged, rendered);
+      rendered();
+    } else window.setTimeout(ready, 0);
   } catch (error) {
     reportError(error);
   }
@@ -133,17 +148,36 @@ window.coworkEditor = {
     if (!workbook) return {};
     const data = workbook.save();
     const sheet = workbook.getActiveSheet();
-    return { activeSheet: sheet?.getSheetId(), sheets: Object.fromEntries(
+    return { session:sessionId, activeSheet: sheet?.getSheetId(), sheets: Object.fromEntries(
       Object.entries(data.sheets || {}).map(([id, value]) => [id, {scrollTop:value.scrollTop, scrollLeft:value.scrollLeft, zoomRatio:value.zoomRatio}])) };
   },
   load(id, value) {
     dispose();
     sessionId = id;
+    previewSnapshot = value;
     return loadWorkbook(value);
   },
   requestSave,
   markClean,
-  command() {},
+  command(value) {
+    if (value.type !== 'find' || !readOnly || !workbook) return;
+    const query = String(value.query || '').toLocaleLowerCase();
+    if (query !== findQuery) {
+      findQuery = query; findHits = []; findIndex = 0;
+      if (query) for (const [id, sheet] of Object.entries(previewSnapshot.sheets || {})) {
+        if (sheet.hidden) continue;
+        for (const [row, cells] of Object.entries(sheet.cellData || {})) for (const [column, cell] of Object.entries(cells)) {
+          if (String(cell.v ?? cell.p?.body?.dataStream ?? '').toLocaleLowerCase().includes(query)) findHits.push({id,row:Number(row),column:Number(column)});
+        }
+      }
+    }
+    if (findHits.length) {
+      findIndex = (findIndex + (value.step || 0) + findHits.length) % findHits.length;
+      const match = findHits[findIndex], sheet = workbook.getSheetBySheetId(match.id);
+      workbook.setActiveSheet(sheet); sheet.getRange(match.row,match.column,1,1).activate(); sheet.scrollToCell(match.row,match.column);
+    }
+    bridge.previewState(sessionId,{matches:findHits.length,hit:findHits.length?findIndex+1:0});
+  },
   dispose,
   setTheme
 };
@@ -156,3 +190,9 @@ window.connectDesktopBridge("deliverableEditorBridge", nativeBridge => {
   }
   bridge.ready("sheet");
 });
+
+document.addEventListener('keydown',event=>{
+  if(readOnly&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f'){
+    event.preventDefault();event.stopImmediatePropagation();bridge.previewFind(sessionId);
+  }
+},true);

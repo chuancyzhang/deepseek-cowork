@@ -105,3 +105,23 @@ test('transient image grants release without invalidating persistent previews', 
     assert.equal((await host.response(new Request(reopened.payload.url),fetch)).status,404);
   } finally {await fs.rm(folder,{recursive:true,force:true});}
 });
+
+test('native Office grants only expose snapshot bytes and release the backend lease once', async () => {
+  const root=new URL('../../.tmp/desktop/files/',import.meta.url);await fs.mkdir(root,{recursive:true});
+  const folder=await fs.mkdtemp(new URL('native-',root));
+  try {
+    const snapshot=path.join(folder,'snapshot.docx'),source=path.join(folder,'source.docx');
+    await fs.writeFile(snapshot,'immutable');await fs.writeFile(source,'changed');
+    const released=[],host=new FileHost({releaseNative:async lease=>released.push(lease)});
+    const grant={path:source,payload:{preview_path:snapshot,preview_kind:'office_native',native_snapshot:true,native_lease:'lease-a'}};
+    const a=host.register(grant),b=host.register(grant);
+    assert.equal(a.path,source);assert.equal(a.payload.preview_path,undefined);assert.equal(a.payload.native_lease,undefined);
+    const fetch=async url=>new Response(await fs.readFile(new URL(url)));
+    const response=await host.response(new Request(a.payload.url),fetch);
+    assert.equal(await response.text(),'immutable');assert.equal(response.headers.get('Access-Control-Allow-Origin'),'*');
+    assert.equal((await host.response(new Request(new URL('source.docx',a.payload.url)),fetch)).status,403);
+    await host.release(a.payload.url);assert.deepEqual(released,[]);
+    await host.release(b.payload.url);await host.release(b.payload.url);assert.deepEqual(released,['lease-a']);
+    assert.equal((await host.response(new Request(b.payload.url),fetch)).status,404);
+  } finally {await fs.rm(folder,{recursive:true,force:true});}
+});

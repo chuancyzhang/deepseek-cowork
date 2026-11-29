@@ -8,6 +8,7 @@ import {reviewId} from '../reviews';
 import {emptyWorkspace,type WorkspaceView} from '../Workspace';
 import {themeStyle} from '../theme';
 const call = <T = any,>(method: string, params?: any) => window.cowork.call<T>(method, params);
+const releaseNativePreview=(file:FileSession)=>{if(file.payload.native_snapshot)void call('file.release_preview',{url:file.payload.url}).catch(error=>console.warn('native_preview_release_failed',error.message));};
 type Ask = { title: string; detail: string; choices: string[]; resolve: (index: number) => void };
 type Editor = { file: FileSession; text: string; saved: string; plugin: Plugin; showChanges?: boolean };
 type ProjectForm = {kind: 'create'; openChat: boolean} | {kind: 'edit'; project: ProjectRecord};
@@ -383,7 +384,8 @@ export function useWorkbenchController() {
       viewRevisions.current.set(id, value.view_revision ?? -1);
       setCreationOpen(value.view?.creationOpen ?? Boolean(value.meta.creation_session));
       setCreationTab(value.view?.creationTab || 'design'); setCreationScope(value.view?.creationScope || '整个界面');
-      setWorkspaceOpen(Boolean(value.view?.workspaceOpen)); setWorkspaceView({...emptyWorkspace(), ...value.view?.workspace}); setEditors([]); setActiveFile('');
+      setWorkspaceOpen(Boolean(value.view?.workspaceOpen)); setWorkspaceView({...emptyWorkspace(), ...value.view?.workspace});
+      editorsRef.current.forEach(item=>releaseNativePreview(item.file));setEditors([]);setActiveFile('');
       const plugin = await call<Plugin>('plugins.load', { id: 'cowork.writing' });
       const restored: Editor[] = [];
       for (const item of value.view?.editors || []) {
@@ -394,7 +396,7 @@ export function useWorkbenchController() {
           error('有文件暂时无法重新打开，草稿仍可查看、复制或另存。' + (failure as Error).message);
         }
       }
-      if (selectedId.current !== id || generation !== loadGeneration.current) return;
+      if (selectedId.current !== id || generation !== loadGeneration.current) {restored.forEach(item=>releaseNativePreview(item.file));return;}
       setEditors(restored); setActiveFile(restored.find(e => e.file.path === value.view?.activeFile)?.file.path || restored[0]?.file.path || '');
       nearBottom.current = !value.view?.scrollTop;
       requestAnimationFrame(() => { if (scroll.current && value.view?.scrollTop) scroll.current.scrollTop = value.view.scrollTop; });
@@ -687,14 +689,15 @@ export function useWorkbenchController() {
     if (alreadyOpen) { select(alreadyOpen.file); return; }
     try {
       const file = await call<FileSession>('file.open', { conversation_id: id, path });
-      if (selectedId.current !== id) return;
+      if (selectedId.current !== id) {releaseNativePreview(file);return;}
       if (!editorsRef.current.some(item => item.file.path === file.path)) {
-        const plugin = await call<Plugin>('plugins.load', { id: 'cowork.writing' });
-        if (selectedId.current !== id) return;
+        const plugin = await call<Plugin>('plugins.load', { id: 'cowork.writing' }).catch(failure=>{releaseNativePreview(file);throw failure;});
+        if (selectedId.current !== id) {releaseNativePreview(file);return;}
         const text = file.payload.text ?? file.payload.content ?? '';
         if (edit && !file.payload.read_only) file.payload.start_edit = true;
-        setEditors(previous => previous.some(item => item.file.path === file.path) ? previous : [...previous, {file, text, saved: text, plugin}]);
-      }
+        if(editorsRef.current.some(item=>item.file.path===file.path))releaseNativePreview(file);
+        else setEditors(previous => [...previous, {file, text, saved: text, plugin}]);
+      } else releaseNativePreview(file);
       select(editorsRef.current.find(item => item.file.path === file.path)?.file || file);
     } catch (failure) { if (selectedId.current === id) error((failure as Error).message); }
   }
@@ -737,7 +740,10 @@ export function useWorkbenchController() {
     if (item.text !== item.saved && await confirm('重新载入文件？', '将用磁盘上的内容替换此文件的编辑草稿。可以取消并先另存副本。', ['取消', '重新载入']) !== 1) return;
     try {
       const file = await call<FileSession>('file.open', {conversation_id: id, path: item.file.path});
-      if (selectedId.current !== id) return;
+      if (selectedId.current !== id || !editorsRef.current.some(editor=>editor.file.path===item.file.path)) {
+        releaseNativePreview(file);
+        return;
+      }
       file.payload.manual_preview_refresh=crypto.randomUUID();
       const text = file.payload.text ?? file.payload.content ?? '';
       setEditors(previous => previous.map(editor => editor.file.path === item.file.path ? {...editor, file, text, saved: text} : editor));
@@ -769,6 +775,7 @@ export function useWorkbenchController() {
     }
     const editorKey=host.sessionKey('editors',id),activeKey=host.sessionKey('activeFile',id);
     const remaining=host.get<Editor[]>(editorKey,[]).filter(e=>e.file.path!==path);host.set(editorKey,remaining);
+    if(editor)releaseNativePreview(editor.file);
     if(host.get(activeKey,'')===path){const next=remaining[0]?.file.path||'';host.set(activeKey,next);host.set<WorkspaceView>(host.sessionKey('workspaceView',id),previous=>({...previous,...(previous?.selected==='file:'+path?{selected:next?'file:'+next:'new',newOpen:false}:{})}));}
     await saveView(id);
   }

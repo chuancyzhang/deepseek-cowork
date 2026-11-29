@@ -37,8 +37,19 @@ const buildResult = await build({
   }
 });
 
+// Readers load only the selected format. ESM chunks stay flat for cowork-editor.
+const previewResult = await build({
+  entryPoints:{'office-preview':join(root,'src','office-preview.js')},
+  outdir:output,bundle:true,minify:true,sourcemap:false,metafile:true,
+  legalComments:'none',platform:'browser',format:'esm',splitting:true,target:['chrome120'],
+  entryNames:'[name]',chunkNames:'preview-[name]-[hash]',assetNames:'preview-[name]-[hash]',
+  loader:{'.woff':'dataurl','.woff2':'dataurl','.ttf':'dataurl','.svg':'dataurl','.png':'dataurl','.wasm':'file'}
+});
+
 for (const name of [
   "desktop-bridge.js",
+  "office-preview.html",
+  "office-preview.css",
   "browser-automation.js",
   "terminal.html",
   "docx.html",
@@ -90,7 +101,7 @@ function packageRootFromInput(inputPath) {
 }
 
 const packageRoots = new Set();
-for (const inputPath of Object.keys(buildResult.metafile.inputs)) {
+for (const inputPath of Object.keys({...buildResult.metafile.inputs,...previewResult.metafile.inputs})) {
   const packageRoot = packageRootFromInput(inputPath);
   if (packageRoot) packageRoots.add(packageRoot);
 }

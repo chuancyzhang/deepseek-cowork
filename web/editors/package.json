@@ -7,13 +7,15 @@
     "build": "node build.mjs"
   },
   "dependencies": {
-    "@xterm/xterm": "6.0.0",
-    "@xterm/addon-fit": "0.11.0",
     "@hufe921/canvas-editor": "0.9.137",
     "@hufe921/canvas-editor-plugin-docx": "0.0.6",
     "@univerjs/preset-sheets-core": "0.25.1",
     "@univerjs/presets": "0.25.1",
-    "buffer": "6.0.3"
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "buffer": "6.0.3",
+    "docx-preview": "0.4.1",
+    "ooxml-ui": "2.6.0"
   },
   "devDependencies": {
     "esbuild": "0.28.1"

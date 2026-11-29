@@ -1,0 +1,1 @@
+var r=new WeakMap,f=32;function o(n){let e=r.get(n)??new Map;return r.set(n,e),e}var c="office-add-in-preferences-changed",a=Symbol.for("office-ui.add-in-preferences");function d(n){for(let e of n)if(e[a]!==void 0)return e[a]}export{f as a,o as b,c,d};

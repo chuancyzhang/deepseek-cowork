@@ -40,6 +40,24 @@ test('binary preview results are authorized by the host and storage errors settl
   await assert.rejects(pending,/无法保存/);assert.equal(listeners,0);
 });
 
+test('cancelled local and remote native previews release results that arrive after navigation',async()=>{
+  for(const source of ['local','weknora']) {
+    let deliver;const released=[];
+    global.window={cowork:{call:async(method,p)=>{
+      if(method==='file.release_preview'){released.push(p.url);return {};}
+      if(source==='local'&&method==='library.read'||method==='library.read_result')return new Promise(resolve=>deliver=resolve);
+      if(method==='library.read')return {job_id:'native'};
+      if(method==='jobs.get')return {id:'native',status:'completed',result:{kind:'library_preview'}};
+      throw Error(method);
+    },onEvents:()=>()=>{}}};
+    const controller=new AbortController(),pending=operation('library.read',{source},undefined,controller.signal);
+    await new Promise(resolve=>setImmediate(resolve));controller.abort();
+    deliver({payload:{native_snapshot:true,url:'cowork-local://native'}});
+    await assert.rejects(pending,{name:'AbortError'});
+    assert.deepEqual(released,['cowork-local://native']);
+  }
+});
+
 
 test('space membership survives a resource also owned by the user',()=>{
   const catalog={mine:[{id:'a',name:'我的库'}],shared:[{id:'a',organization_id:'finance',name:'我的库'},{id:'a',organization_id:'hr',name:'我的库'}],organizations:[{id:'finance',name:'财务部'},{id:'hr',name:'人力资源'},{id:'empty',name:'空空间'}]};

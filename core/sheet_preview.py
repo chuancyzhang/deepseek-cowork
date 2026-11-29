@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import zipfile
 
 from .deliverable_editing import (xlsx_to_univer_snapshot, rows_to_univer_snapshot,
@@ -18,9 +19,10 @@ def load_sheet_preview(path):
             if sum(item.file_size for item in archive.infolist()) > 150 * 1024 * 1024:
                 raise WorkbenchError("preview_too_large", "工作簿解压后规模过大，请使用系统应用打开。")
             if any(name.startswith(("xl/drawings/", "xl/charts/", "xl/pivotTables/")) for name in archive.namelist()):
-                warnings.append("图表、图片和数据透视表的完整外观请查看打印预览。")
+                warnings.append("图表、图片和数据透视表的完整外观请查看打印版式。")
+            if any(re.search(rb'<(?:\w+:)?f(?:\s|>)',archive.read(name)) for name in archive.namelist() if name.startswith('xl/worksheets/') and name.endswith('.xml')):
+                warnings.append("公式显示文件上次保存的计算结果；未缓存的结果可能为空。")
         snapshot = xlsx_to_univer_snapshot(path, preview=True)
-        warnings.append("公式显示文件上次保存的计算结果。")
     else:
         import xlrd
         workbook = xlrd.open_workbook(path, formatting_info=True)

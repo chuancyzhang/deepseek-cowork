@@ -475,6 +475,9 @@ class LocalLibrary:
         item = self.describe(params); path = Path(item["path"])
         capability = file_capability(str(path))
         kind = capability.preview_kind if capability else "external"
+        if path.suffix.lower() in {".docx", ".pptx", ".xlsx", ".xls"}:
+            from core.native_office_preview import prepare_native_preview
+            return prepare_native_preview(path, "library-local:" + str(item["collection_id"]))
         result = {"path": str(path), "payload": {"kind": "preview", "preview_kind": kind}}
         if kind in {"markdown", "text"}:
             if item["size"] > 10 * 1024 * 1024:

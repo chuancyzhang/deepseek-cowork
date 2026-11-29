@@ -1,0 +1,1 @@
+var o=Symbol.for("office-ui.add-in-runtime"),i="office-add-in-runtime-changed",t="office-add-in-runtime-refreshed";function c(e){for(let n of e){let r=n;if(r[o]!==void 0)return r[o]}}function f(e,n){try{let r=new URL(e);if(r.protocol==="https:"&&!r.username&&!r.password&&n?.frameSrcEnforced===!0&&n.origins.includes(r.origin))return r}catch{}}export{i as a,t as b,c,f as d};

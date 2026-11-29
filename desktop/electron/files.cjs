@@ -6,13 +6,14 @@ const { pathToFileURL } = require('node:url');
 // Only backend-authorized files receive a URL. No renderer-supplied filesystem
 // path is accepted by the protocol handler; relative HTML assets stay scoped.
 class FileHost {
-  constructor() { this.files = new Map(); }
+  constructor({releaseNative = async () => {}} = {}) { this.files = new Map(); this.releaseNative = releaseNative; }
   register(file, transient = false) {
     const token = randomUUID();
     const preview = file.payload.preview_path || file.path;
     this.files.set(token, { path: preview, generated: file.payload.preview_html, pdf: file.payload.preview_kind === 'pdf',
-      controller: transient ? new AbortController() : undefined });
-    return { ...file, payload: { ...file.payload, preview_html: undefined, preview_path: undefined,
+      native: Boolean(file.payload.native_snapshot), lease: file.payload.native_lease,
+      controller: transient || file.payload.native_snapshot ? new AbortController() : undefined });
+    return { ...file, payload: { ...file.payload, preview_html: undefined, preview_path: undefined, native_lease: undefined,
       url: `cowork-local://file/${token}/${encodeURIComponent(path.basename(preview))}` } };
   }
   release(url) {
@@ -22,13 +23,20 @@ class FileHost {
     if (!entry?.controller) return;
     this.files.delete(token);
     entry.controller.abort();
+    return this.cleanupNative(entry);
   }
   releaseTransient() {
     for (const [token, entry] of this.files) {
       if (!entry.controller) continue;
       this.files.delete(token);
       entry.controller.abort();
+      void this.cleanupNative(entry);
     }
+  }
+  async cleanupNative(entry) {
+    if (!entry.native || !entry.lease || [...this.files.values()].some(value => value.lease === entry.lease)) return;
+    try { await this.releaseNative(entry.lease); }
+    catch (error) { console.warn('native_preview_cleanup_failed', error.message); }
   }
   draft(url, text) {
     const parsed = new URL(url);
@@ -49,6 +57,15 @@ class FileHost {
     const relation = path.relative(directory, target);
     if (relation.startsWith('..') || path.isAbsolute(relation)) return new Response('不允许访问该文件。', { status: 403 });
     const isDocument = target === await fs.realpath(entry.path);
+    if (entry.native) {
+      if (!isDocument) return new Response('不允许访问该文件。', {status:403});
+      const response = await fetch(pathToFileURL(target).href, {headers:request.headers,signal:entry.controller.signal});
+      const headers = new Headers(response.headers);
+      headers.set('Content-Type','application/octet-stream');
+      headers.set('Access-Control-Allow-Origin','*');
+      headers.set('X-Content-Type-Options','nosniff');
+      return new Response(response.body,{status:response.status,headers});
+    }
     if (entry.pdf) {
       if (!isDocument) return new Response('不允许访问该文件。', { status: 403 });
       const file = await fs.open(target, 'r');

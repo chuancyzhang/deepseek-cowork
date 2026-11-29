@@ -13,6 +13,8 @@
 | `@floating-ui/utils@0.2.12` | MIT | LICENSE |
 | `@hufe921/canvas-editor-plugin-docx@0.0.6` | MIT | LICENSE |
 | `@hufe921/canvas-editor@0.9.137` | MIT | LICENSE |
+| `@lit/reactive-element@2.1.2` | BSD-3-Clause | LICENSE |
+| `@nodable/entities@3.1.0` | MIT | package.json attribution + MIT terms |
 | `@radix-ui/primitive@1.1.7` | MIT | LICENSE |
 | `@radix-ui/react-arrow@1.1.15` | MIT | LICENSE |
 | `@radix-ui/react-collection@1.1.15` | MIT | LICENSE |
@@ -64,8 +66,10 @@
 | `@univerjs/themes@0.25.1` | Apache-2.0 | LICENSE |
 | `@univerjs/ui@0.25.1` | Apache-2.0 | LICENSE |
 | `@wendellhu/redi@1.1.1` | MIT | LICENSE |
+| `@xmldom/xmldom@0.9.12` | MIT | LICENSE |
 | `@xterm/addon-fit@0.11.0` | MIT | LICENSE |
 | `@xterm/xterm@6.0.0` | MIT | LICENSE |
+| `anynum@1.0.1` | MIT | LICENSE |
 | `aria-hidden@1.2.6` | MIT | LICENSE |
 | `async-lock@1.4.1` | MIT | LICENSE |
 | `base64-js@1.5.1` | MIT | LICENSE |
@@ -76,20 +80,37 @@
 | `collapse-white-space@2.1.0` | MIT | license |
 | `decimal.js@10.6.0` | MIT | LICENCE.md |
 | `detect-node-es@1.1.0` | MIT | LICENSE |
+| `docx-preview@0.4.1` | Apache-2.0 | LICENSE |
 | `dom-helpers@5.2.1` | MIT | LICENSE |
+| `dompurify@3.5.0` | (MPL-2.0 OR Apache-2.0) | LICENSE, LICENSE-MPL |
+| `emf-converter@5.0.1` | Apache-2.0 | LICENSE |
 | `fast-diff@1.3.0` | Apache-2.0 | LICENSE |
+| `fast-xml-builder@1.3.2` | MIT | LICENSE |
+| `fast-xml-parser@5.12.1` | MIT | LICENSE |
+| `fflate@0.8.3` | MIT | LICENSE |
 | `franc-min@6.2.0` | MIT | package.json attribution + MIT terms |
 | `get-nonce@1.0.1` | MIT | LICENSE |
 | `ieee754@1.2.1` | BSD-3-Clause | LICENSE |
+| `is-unsafe@2.0.3` | MIT | LICENSE |
+| `jszip@3.10.2` | (MIT OR GPL-3.0-or-later) | LICENSE.markdown |
 | `kdbush@4.1.0` | ISC | LICENSE |
+| `lib0@0.2.120` | MIT | LICENSE |
+| `lit-element@4.2.2` | BSD-3-Clause | LICENSE |
+| `lit-html@3.3.3` | BSD-3-Clause | LICENSE |
+| `lit@3.3.3` | BSD-3-Clause | LICENSE |
 | `localforage@1.10.0` | Apache-2.0 | LICENSE |
 | `lodash-es@4.18.1` | MIT | LICENSE |
+| `mtx-decompressor@1.9.0` | MPL-2.0 | LICENSE |
 | `n-gram@2.0.2` | MIT | license |
 | `nanoid@5.1.11` | MIT | LICENSE |
 | `numfmt@3.2.6` | MIT | LICENSE |
+| `ooxml-core@2.6.3` | Apache-2.0 | LICENSE, NOTICE |
+| `ooxml-ui@2.6.0` | Apache-2.0 | LICENSE, NOTICE |
 | `opentype.js@2.0.0` | MIT | LICENSE |
 | `ot-json1@1.0.2` | ISC | package.json attribution + ISC terms |
 | `ot-text-unicode@4.0.0` | ISC | package.json attribution + ISC terms |
+| `pako@1.0.11` | (MIT AND Zlib) | LICENSE |
+| `path-expression-matcher@1.6.2` | MIT | LICENSE |
 | `prop-types@15.8.1` | MIT | LICENSE |
 | `quickselect@3.0.0` | ISC | LICENSE |
 | `rbush@4.0.1` | MIT | LICENSE |
@@ -103,6 +124,7 @@
 | `rxjs@7.8.2` | Apache-2.0 | LICENSE.txt |
 | `scheduler@0.27.0` | MIT | LICENSE |
 | `sonner@2.0.7` | MIT | LICENSE.md |
+| `strnum@2.5.1` | MIT | LICENSE |
 | `tailwind-merge@2.6.0` | MIT | LICENSE.md |
 | `trigram-utils@2.0.1` | MIT | license |
 | `tslib@2.8.1` | 0BSD | LICENSE.txt |
@@ -110,5 +132,10 @@
 | `unicount@1.1.0` | ISC | package.json attribution + ISC terms |
 | `use-callback-ref@1.3.3` | MIT | LICENSE |
 | `use-sidecar@1.1.3` | MIT | LICENSE |
+| `utif@3.1.0` | MIT | LICENSE |
+| `xml-naming@0.3.1` | MIT | LICENSE |
+| `xpath@0.0.36` | MIT | LICENSE |
+| `y-protocols@1.0.7` | MIT | LICENSE |
+| `yjs@13.6.33` | MIT | LICENSE |
 
 完整许可与 NOTICE 文本见 `THIRD_PARTY_LICENSES.txt`。构建会在任何实际打包依赖缺少许可文件时失败。

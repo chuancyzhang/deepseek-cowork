@@ -72,6 +72,9 @@ app.whenReady().then(async()=>{
   assert.match(await read("window.readingLayer().textContent"),/产品方案/);
   const office={id:'office-one',path:'D:/project/产品方案.docx',name:'产品方案.docx',fingerprint:'v1',payload:{renderer:{candidates:[{id:'office',name:'Microsoft Word',available:true,state:'ready'}]}}};
   await read(`window.renderResult=${JSON.stringify({...file,fingerprint:'v1',payload:{...file.payload,renderer:'office',renderer_name:'Microsoft Word',render_configuration:'config-v1'}})};window.deliverOffice(${JSON.stringify(office)})`);
+  await until("Boolean([...document.querySelectorAll('button')].find(button=>button.textContent==='打印版式'))");
+  assert.equal(await read('window.renderCalls.length'),0,'opening a file must not start print conversion');
+  await read("[...document.querySelectorAll('button')].find(button=>button.textContent==='打印版式').click()");
   await until("!!document.querySelector('.pdf-page-area .pdf-page-wrap[data-ready=true]')&&!document.querySelector('.office-preview .file-update-notice')");
   await read("document.querySelector('[aria-label=下一页]').click()");await until("window.readingLayer()?.textContent.includes('实施路径')");
   await read(`window.deliverOffice(${JSON.stringify({...office,fingerprint:'v2'})})`);

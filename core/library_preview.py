@@ -56,17 +56,18 @@ def weknora_preview(provider, scope, item, data_dir, cancelled, progress):
         finally:
             temporary.unlink(missing_ok=True)
     payload = {"kind": "preview", "preview_kind": kind, "read_only": True}
-    if extension in {".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx"}:
-        from core.document_preview import render_office_pdf
-        progress("正在生成文档页面…")
-        try:
-            preview, _ = render_office_pdf(path, cancel=cancelled, renderer="libreoffice")
-        except Exception:
-            check_cancelled(cancelled)
-            raise
-        payload.update(preview_kind="pdf", preview_path=preview)
+    if extension in {".docx", ".pptx", ".xls", ".xlsx"}:
+        from core.native_office_preview import prepare_native_preview
+        progress("正在准备预览…")
+        prepared = prepare_native_preview(path, "library-weknora:" + identity, root=root / "native")
+        payload = prepared["payload"]
+    elif extension in {".doc", ".ppt"}:
+        payload.update(preview_kind="external")
     elif kind not in {"image", "pdf"}:
         raise ValueError("此文件类型暂不支持内置预览，请在原平台打开。")
+    if cancelled.is_set() and payload.get('native_lease'):
+        from core.native_office_preview import release_native_preview
+        release_native_preview(payload['native_lease'])
     check_cancelled(cancelled)
     log.info("library_preview_ready source=weknora kind=%s bytes=%s", payload["preview_kind"], len(raw))
     return {"kind": "library_preview", "scope": scope, "path": str(path), "name": name,

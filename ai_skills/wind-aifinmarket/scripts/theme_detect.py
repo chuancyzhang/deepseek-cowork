@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from runtime_support import emit
 
 
-PUBLIC_URL = "https://finviz.com/groups.ashx?g=industry&v=210&o=-perf1w"
+PUBLIC_URL = "https://finviz.com/groups.ashx?g=industry&v=140&o=-perf1w"
 ELITE_URL = "https://elite.finviz.com/grp_export.ashx?g=industry&v=210&auth={api_key}"
 FIELD_ALIASES = {
     "name": ("name", "industry"),
@@ -34,8 +34,10 @@ class TableParser(HTMLParser):
 
     def handle_starttag(self, tag, _attrs):
         if tag == "tr":
+            self._finish_row()
             self._row = []
         elif tag in {"td", "th"} and self._row is not None:
+            self._finish_cell()
             self._cell = []
 
     def handle_data(self, data):
@@ -43,10 +45,20 @@ class TableParser(HTMLParser):
             self._cell.append(data)
 
     def handle_endtag(self, tag):
-        if tag in {"td", "th"} and self._cell is not None:
-            self._row.append(" ".join("".join(self._cell).split()))
+        if tag in {"td", "th"}:
+            self._finish_cell()
+        elif tag in {"tr", "thead", "tbody", "table"}:
+            self._finish_row()
+
+    def _finish_cell(self):
+        if self._cell is not None and self._row is not None:
+            self._row.append(" ".join(" ".join(self._cell).split()))
             self._cell = None
-        elif tag == "tr" and self._row is not None:
+
+    def _finish_row(self):
+        # HTML allows an omitted </tr>; FINVIZ's current header ends at </thead>.
+        self._finish_cell()
+        if self._row is not None:
             if self._row:
                 self.rows.append(self._row)
             self._row = None
@@ -82,7 +94,8 @@ def find_column(headers, field):
 
 def rows_to_industries(rows):
     header_index = next(
-        (index for index, row in enumerate(rows) if find_column(normalize_headers(row), "name") is not None),
+        (index for index, row in enumerate(rows)
+         if all(find_column(normalize_headers(row), field) is not None for field in ("name", "week"))),
         None,
     )
     if header_index is None:

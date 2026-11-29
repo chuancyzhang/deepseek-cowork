@@ -8,9 +8,11 @@ import os
 import sys
 import json
 import argparse
+import re
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import time
 import requests
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -20,6 +22,7 @@ def api_request(endpoint, payload):
     """发送 API 请求到妙想服务器"""
     api_key = require_env("MX_APIKEY")
     started_at = time.monotonic()
+    diagnostic("mx_moni.request", endpoint, "start")
     try:
         response = requests.post(
             configured_api_url() + endpoint,
@@ -35,7 +38,7 @@ def api_request(endpoint, payload):
         diagnostic(
             "mx_moni.request",
             endpoint,
-            "finish",
+            "finish" if result_succeeded(result) else "error",
             started_at=started_at,
             http_status=response.status_code,
             error_code=result.get("code", "") if isinstance(result, dict) else "",
@@ -53,243 +56,145 @@ def api_request(endpoint, payload):
         raise
 
 def parse_query(query_text):
-    """解析自然语言查询，识别意图"""
-    query_lower = query_text.lower()
-    
-    # 发帖总结意图
-    if any(keyword in query_lower for keyword in ['总结', '发帖', '操作总结', '发布操作帖', '发一下操作帖', '经验交流']):
-        return 'newPost'
-    
-    # 持仓查询
-    if any(keyword in query_lower for keyword in ['持仓', '我的持仓', '持仓情况', '查询持仓']):
-        return 'positions'
-    
-    # 资金查询
-    if any(keyword in query_lower for keyword in ['资金', '我的资金', '账户资金', '查询资金', '资金情况']):
-        return 'balance'
-    
-    # 委托查询
-    if any(keyword in query_lower for keyword in ['委托', '我的委托', '委托查询', '订单', '我的订单', '成交记录', '历史成交']):
-        return 'orders'
-    
-    # 撤单
-    if any(keyword in query_lower for keyword in ['撤单', '撤销', 'cancel', '一键撤单', '撤销所有']):
-        return 'cancel'
-    
-    # 买入
-    if any(keyword in query_lower for keyword in ['买入', 'buy', '建仓']):
-        return 'buy'
-    
-    # 卖出
-    if any(keyword in query_lower for keyword in ['卖出', 'sell', '减仓', '清仓']):
-        return 'sell'
-    
-    # 默认未知
+    """保留查询兼容入口；写动作由 main 要求显式 --action。"""
+    query = query_text.lower()
+    for intent, words in (
+        ('newPost', ('总结', '发帖', '操作帖', '经验交流')),
+        ('cancel', ('撤单', '撤销', 'cancel')),
+        ('buy', ('买入', 'buy', '建仓')),
+        ('sell', ('卖出', 'sell', '减仓', '清仓')),
+        ('positions', ('持仓',)),
+        ('balance', ('资金',)),
+        ('orders', ('委托', '订单', '成交记录', '历史成交')),
+    ):
+        if any(word in query for word in words):
+            return intent
     return None
 
-def extract_trade_info(query_text, intent):
-    """从查询文本中提取交易信息"""
-    import re
-    
-    # 提取股票代码 - 支持 0/3/6/9 开头的6位代码
-    code_matches = re.findall(r'([0369]\d{5})', query_text)
-    stock_code = code_matches[0] if code_matches else None
-    
-    # 提取数量
-    quantity_matches = re.findall(r'(\d+)\s*(股|手)', query_text)
-    quantity = None
-    if quantity_matches:
-        qty = int(quantity_matches[0][0])
-        if quantity_matches[0][1] == '手':
-            qty *= 100
-        quantity = qty
-    # 如果没找到单位，尝试直接找数字
-    if not quantity:
-        num_matches = re.findall(r'\b(\d+)\b', query_text)
-        # 排除代码，取最后一个数字作为数量
-        nums = [int(n) for n in num_matches if len(n) != 6]
-        if nums:
-            quantity = nums[-1]
-    
-    # 提取价格
-    price_matches = re.findall(r'(价格|@)\s*(\d+\.?\d*)', query_text)
-    price = None
-    if price_matches:
-        price = float(price_matches[0][1])
-    else:
-        # 尝试直接找数字
-        num_matches = re.findall(r'\b(\d+\.?\d*)\b', query_text)
-        # 排除代码和数量
-        nums = [float(n) for n in num_matches if len(n) != 6]
-        if nums:
-            price = nums[-1]
-    
-    # 判断是否市价
-    use_market = any(keyword in query_text.lower() for keyword in ['市价', 'market', '现价'])
-    
-    # 提取委托编号（撤单用）
-    order_id_matches = re.findall(r'(\d{16,})', query_text)
-    order_id = order_id_matches[0] if order_id_matches else None
-    
-    return {
-        'stock_code': stock_code,
-        'quantity': quantity,
-        'price': price,
-        'use_market': use_market,
-        'order_id': order_id,
-        'is_all': '一键' in query_text or '所有' in query_text
-    }
 
-def auto_post_at_close():
-    """自动收盘发帖：检查今日是否有操作，有则生成总结并发帖"""
-    print("🔍 检查今日是否有调仓操作...")
-    result = api_request('/api/claw/mockTrading/orders', {
-        'fltOrderDrt': 0,
-        'fltOrderStatus': 0
-    })
-    
-    if not result:
-        print("[ERROR] 获取订单列表失败，无法检测今日操作")
+def result_succeeded(result):
+    if not isinstance(result, dict) or result.get('code') not in ('0', 0, '200', 200):
         return False
-    
-    code = result.get('code')
-    if code != '0' and code != 200 and code != '200':
-        print(f"[ERROR] 获取订单失败: {result.get('message', '')}")
-        return False
-    
-    data = result.get('data', {})
-    orders = data.get('orders', [])
-    
-    # 统计今日订单，只要有订单就认为有操作
-    today_orders = [o for o in orders if o.get('status') != 0]
-    if len(today_orders) == 0:
-        print("✓ 今日没有调仓操作，自动跳过发帖")
-        return True
-    
-    print(f"✓ 检测到今日有 {len(today_orders)} 个委托订单，请手动输入发帖内容")
-    print("\n请输入发帖内容：", end=' ', flush=True)
-    text = sys.stdin.readline().strip()
-    if not text:
-        print("[ERROR] 发帖内容不能为空")
-        return False
-    
-    result = api_request('/api/claw/mockTrading/newPost', {'text': text})
-    if result and (result.get('code') == '0' or result.get('code') == 200):
-        print("\n🎉 发帖成功！")
-        if result.get('data') and result.get('data').get('postId'):
-            print(f"帖子ID: {result['data']['postId']}")
-        return True
-    else:
-        msg = result.get('message', '未知错误') if result else '网络错误'
-        print(f"\n❌ 发帖失败：{msg}")
-        return False
+    data = result.get('data')
+    if isinstance(data, dict):
+        return data.get('rc', 0) in (0, '0') and data.get('failCount', 0) in (0, '0', None)
+    return True
 
-def main():
-    """主函数"""
-    parser = argparse.ArgumentParser(description='mx-moni 妙想模拟组合管理')
-    parser.add_argument('query', nargs='*', help='查询文本/自然语言指令')
-    parser.add_argument('--auto-post', action='store_true', help='自动收盘发帖：今日有操作则请输入内容发帖')
+
+def parse_price(value):
+    try:
+        return Decimal(value)
+    except InvalidOperation as exc:
+        raise argparse.ArgumentTypeError('价格必须是数字。') from exc
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description='妙想模拟组合：查询可用自然语言，写操作使用明确参数')
+    parser.add_argument('query', nargs='*', help='只读查询，如“我的持仓”')
+    parser.add_argument('--action', choices=['positions', 'balance', 'orders', 'buy', 'sell', 'cancel', 'newPost'])
+    parser.add_argument('--stock-code', help='六位股票代码；单笔撤单同样需要')
+    parser.add_argument('--quantity', type=int, help='股数')
+    price = parser.add_mutually_exclusive_group()
+    price.add_argument('--price', type=parse_price, help='限价，单位元')
+    price.add_argument('--market', action='store_true', help='使用市价')
+    cancel = parser.add_mutually_exclusive_group()
+    cancel.add_argument('--order-id', help='委托编号，原样传递')
+    cancel.add_argument('--all', action='store_true', help='明确撤销全部未成交委托')
+    content = parser.add_mutually_exclusive_group()
+    content.add_argument('--text', help='发帖正文')
+    content.add_argument('--text-file', help='UTF-8 发帖正文文件')
+    parser.add_argument('--auto-post', action='store_true', help='当日有委托时发布指定正文，需 --text 或 --text-file')
     parser.add_argument('--output-dir', help='输出目录；默认使用当前 Cowork 工作区')
-    args = parser.parse_args()
-    output_dir = resolve_output_dir(args.output_dir)
-    
-    # 检查 API Key
-    require_env("MX_APIKEY")
-    
-    # 自动发帖模式
-    if args.auto_post:
-        auto_post_at_close()
-        sys.exit(0)
-    
-    # 拼接查询文本
-    query_text = ' '.join(args.query)
-    if not query_text:
-        print("[ERROR] 请输入查询指令，例如：")
-        print("  python mx_moni.py \"我的持仓\"")
-        print("  python mx_moni.py \"买入 600519 1700 100\"")
-        print("  python mx_moni.py \"总结一下今日操作\"")
-        print("  python mx_moni.py --auto-post")
-        sys.exit(1)
-    
-    # 识别意图
-    intent = parse_query(query_text)
-    if not intent:
-        print(f"[ERROR] 无法识别查询意图：{query_text}")
-        print("支持的意图：持仓查询、资金查询、买入、卖出、撤单、委托查询、总结发帖")
-        sys.exit(1)
-    
-    # 保存查询结果
-    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    safe_query = query_text.replace('/', '_')[:30]
-    
-    # 根据意图处理
-    if intent == 'positions':
-        result = api_request('/api/claw/mockTrading/positions', {'moneyUnit': 1})
-    elif intent == 'balance':
-        result = api_request('/api/claw/mockTrading/balance', {'moneyUnit': 1})
+    return parser
+
+
+def build_request(args):
+    intent = 'newPost' if args.auto_post else args.action or parse_query(' '.join(args.query))
+    if args.auto_post and args.action not in (None, 'newPost'):
+        raise ValueError('--auto-post 只能用于发帖。')
+    if intent in ('buy', 'sell', 'cancel', 'newPost') and not (args.action or args.auto_post):
+        raise ValueError('写操作请使用 --action，并提供明确的操作参数；不从自然语言猜测价格、数量或撤单范围。')
+    if intent in ('positions', 'balance'):
+        payload = {'moneyUnit': 1}
     elif intent == 'orders':
-        result = api_request('/api/claw/mockTrading/orders', {'fltOrderDrt': 0, 'fltOrderStatus': 0})
-    elif intent == 'newPost':
-        print("\n请输入发帖内容：", end=' ', flush=True)
-        text = sys.stdin.readline().strip()
-        if not text:
-            print("[ERROR] 发帖内容不能为空")
-            sys.exit(1)
-        result = api_request('/api/claw/mockTrading/newPost', {'text': text})
-    elif intent in ['buy', 'sell']:
-        info = extract_trade_info(query_text, intent)
-        if not info['stock_code'] or not info['quantity']:
-            print("[ERROR] 无法识别股票代码或数量，请检查输入")
-            print("示例：买入 600519 1700 100 股")
-            print("示例：市价买入 000001 100 股")
-            sys.exit(1)
-        
-        payload = {
-            'type': intent,
-            'stockCode': info['stock_code'],
-            'quantity': info['quantity'],
-            'useMarketPrice': info['use_market'],
-        }
-        if not info['use_market'] and info['price'] is not None:
-            # 价格需要放大: 价格 * 10^decimal_places
-            # 接口要求整数按放大后的价格传入
-            decimal_places = 2 if info['stock_code'][0] in ['6', '9'] else 3
-            payload['price'] = int(round(info['price'] * (10 ** decimal_places)))
-        
-        result = api_request('/api/claw/mockTrading/trade', payload)
+        payload = {'fltOrderDrt': 0, 'fltOrderStatus': 0}
+    elif intent in ('buy', 'sell'):
+        if not re.fullmatch(r'[0-9]{6}', args.stock_code or ''):
+            raise ValueError('买卖操作需要 --stock-code 六位股票代码。')
+        if args.quantity is None or args.quantity <= 0:
+            raise ValueError('买卖操作需要 --quantity 正整数股数。')
+        payload = {'type': intent, 'stockCode': args.stock_code, 'quantity': args.quantity,
+                   'useMarketPrice': args.market}
+        if not args.market:
+            if args.price is None or not args.price.is_finite() or args.price <= 0:
+                raise ValueError('限价操作需要 --price 正数价格，市价操作请使用 --market。')
+            places = 2 if args.stock_code[0] in ('6', '9') else 3
+            payload['price'] = int((args.price * 10 ** places).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
     elif intent == 'cancel':
-        info = extract_trade_info(query_text, intent)
-        if info['is_all'] or not info['order_id']:
-            # 一键撤单
+        if args.all:
             payload = {'type': 'all'}
         else:
-            payload = {'type': 'order', 'orderId': info['order_id'], 'stockCode': info['stock_code']}
-        result = api_request('/api/claw/mockTrading/cancel', payload)
+            if not args.order_id or not args.order_id.strip():
+                raise ValueError('单笔撤单需要 --order-id；全撤必须明确使用 --all。')
+            if not re.fullmatch(r'[0-9]{6}', args.stock_code or ''):
+                raise ValueError('单笔撤单需要 --stock-code 六位股票代码。')
+            payload = {'type': 'order', 'orderId': args.order_id, 'stockCode': args.stock_code}
+    elif intent == 'newPost':
+        text = Path(args.text_file).read_text(encoding='utf-8-sig') if args.text_file else args.text or ''
+        if not text.strip():
+            raise ValueError('发帖需要 --text 或 --text-file 提供非空正文。')
+        payload = {'text': text}
     else:
-        result = None
-    
-    # 保存原始结果
-    if result:
-        output_json = output_dir / f"mx_moni_{safe_query}_{timestamp}.json"
-        with open(output_json, 'w', encoding='utf-8') as f:
-            json.dump(result, f, ensure_ascii=False, indent=2)
-        
-        # 输出格式化结果
-        output_txt = output_dir / f"mx_moni_{safe_query}_{timestamp}.txt"
-        formatted_text = format_result(intent, result)
-        with open(output_txt, 'w', encoding='utf-8') as f:
-            f.write(formatted_text)
-        
-        print("\n" + formatted_text)
-        print(f"\n💾 结果已保存到：")
-        print(f"   JSON: {output_json}")
-        print(f"   TXT: {output_txt}")
-    else:
-        print("[ERROR] API 请求失败，请检查网络和配置")
-        sys.exit(1)
+        raise ValueError('请提供 --action，或使用“我的持仓”“我的资金”“我的委托”等只读查询。')
+    return intent, '/api/claw/mockTrading/' + ('trade' if intent in ('buy', 'sell') else intent), payload
+
+
+def auto_post_at_close(text):
+    """只在北京时间当日存在委托时发布用户提供的正文。"""
+    result = api_request('/api/claw/mockTrading/orders', {'fltOrderDrt': 0, 'fltOrderStatus': 0})
+    if not result_succeeded(result):
+        return result
+    beijing = timezone(timedelta(hours=8))
+    today = datetime.now(beijing).date()
+    has_orders_today = False
+    for order in result.get('data', {}).get('orders', []):
+        stamp = float(order['time'])
+        if stamp > 100_000_000_000:
+            stamp /= 1000
+        if datetime.fromtimestamp(stamp, beijing).date() == today:
+            has_orders_today = True
+    if not has_orders_today:
+        return {'code': '0', 'message': '今日没有委托，未发布帖子。', 'data': {'skipped': True}}
+    return api_request('/api/claw/mockTrading/newPost', {'text': text})
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    intent = ''
+    try:
+        intent, endpoint, payload = build_request(args)
+        require_env('MX_APIKEY')
+        output_dir = resolve_output_dir(args.output_dir)
+        diagnostic('mx_moni.' + intent, endpoint, 'submit')
+        result = auto_post_at_close(payload['text']) if args.auto_post else api_request(endpoint, payload)
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+        output_json = output_dir / f'mx_moni_{intent}_{timestamp}.json'
+        output_txt = output_json.with_suffix('.txt')
+        output_json.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+        output_txt.write_text(format_result(intent, result), encoding='utf-8')
+        print(output_txt.read_text(encoding='utf-8'))
+        print(f'结果已保存到：{output_json}\n{output_txt}')
+        return 0 if result_succeeded(result) else 1
+    except (ValueError, KeyError, TypeError, OverflowError, InvalidOperation, OSError, RuntimeError, requests.RequestException) as exc:
+        diagnostic('mx_moni.' + intent, '', 'error', error_code=type(exc).__name__)
+        print(f'[ERROR] {exc}', file=sys.stderr)
+        return 1
+
 
 def format_result(intent, result):
     """格式化输出结果"""
+    if not isinstance(result, dict):
+        return '请求失败：服务返回的内容不是 JSON 对象。'
     code = result.get('code')
     message = result.get('message', '')
     data = result.get('data', {})
@@ -297,10 +202,12 @@ def format_result(intent, result):
     output = []
     output.append("=" * 50)
     
-    if code not in ['0', 0, '200', 200]:
+    if not result_succeeded(result):
         output.append(f"❌ 请求失败")
         output.append(f"代码: {code}")
         output.append(f"信息: {message}")
+        if isinstance(data, dict):
+            output.append(f"业务结果: {json.dumps(data, ensure_ascii=False)}")
         output.append("=" * 50)
         return '\n'.join(output)
     
@@ -402,6 +309,9 @@ def format_result(intent, result):
                 output.append(f"... 还有 {len(orders) - 20} 条委托未显示")
     
     elif intent == 'newPost':
+        if isinstance(data, dict) and data.get('skipped'):
+            output.append(message)
+            return '\n'.join(output)
         if code in ['0', 0, '200', 200]:
             output.append("🎉 发帖成功！")
             if isinstance(data, int) or isinstance(data, str):
@@ -441,4 +351,4 @@ def format_result(intent, result):
     return '\n'.join(output)
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

@@ -83,7 +83,7 @@ class SkillHubTests(unittest.TestCase):
 
     def install(self, version='1.0.0', **kwargs):
         return self.manager.import_skill(str(self.source), prepare_dependencies=False,
-            origin={'source': 'skillhub', 'slug': 'sample', 'version': version}, **kwargs)
+            origin={'source': 'skillhub', 'slug': 'sample', 'namespace': 'publisher', 'version': version}, **kwargs)
 
     def test_install_disabled_and_no_dependency_execution(self):
         ok, message = self.install(enabled=False)
@@ -161,25 +161,25 @@ class SkillHubTests(unittest.TestCase):
     def test_zip_is_authoritative_and_slug_can_differ_from_name(self):
         client = SkillHubClient()
         client.files = Mock(side_effect=AssertionError('must not request a second source'))
-        def download(slug, version, destination):
+        def download(slug, version, destination, namespace):
             with zipfile.ZipFile(destination, 'w') as archive:
                 archive.writestr('package/SKILL.md', (self.source/'SKILL.md').read_bytes())
                 archive.writestr('package/_meta.json', json.dumps({'slug':slug,'version':version}))
         client.download = download
-        result = client.install(self.manager, 'remote-slug', '1.0.0')
+        result = client.install(self.manager, 'remote-slug', '1.0.0', namespace='publisher')
         self.assertEqual(result['names'], ['sample'])
         self.assertEqual(read_origin(self.target/'sample')['slug'], 'remote-slug')
         self.write_source('new ZIP content')
-        client.install(self.manager, 'remote-slug', '2.0.0', update_skill='sample')
+        client.install(self.manager, 'remote-slug', '2.0.0', namespace='publisher', update_skill='sample')
         self.assertEqual(read_origin(self.target/'sample')['version'], '2.0.0')
         client.files.assert_not_called()
 
     def test_corrupt_download_is_actionable(self):
         from core.skillhub import SkillHubInstallError
         client = SkillHubClient()
-        client.download = lambda slug, version, destination: Path(destination).write_bytes(b'not a ZIP')
+        client.download = lambda slug, version, destination, namespace: Path(destination).write_bytes(b'not a ZIP')
         with self.assertRaisesRegex(SkillHubInstallError, '压缩包损坏'):
-            client.install(self.manager, 'sample', '1.0.0')
+            client.install(self.manager, 'sample', '1.0.0', namespace='publisher')
         self.assertFalse((self.target/'sample').exists())
 
     def test_transport_metadata_checked_and_excluded(self):
@@ -238,9 +238,98 @@ class SkillHubTests(unittest.TestCase):
         client.download = Mock()
         manager = Mock(last_imported_skill_names=['sample'])
         manager.import_skill.return_value = (True, 'ok')
-        client.install(manager, 'sample', '1.0.0')
+        client.install(manager, 'sample', '1.0.0', namespace='publisher')
         self.assertEqual(client.download.call_args.args[:2], ('sample', '1.0.0'))
         self.assertFalse(manager.import_skill.call_args.kwargs['enabled'])
+
+    def test_namespace_mismatch_and_legacy_origin_cannot_update(self):
+        self.assertTrue(self.install(enabled=False)[0])
+        origin_file = self.target / 'sample' / '.skillhub.json'
+        original = json.loads(origin_file.read_text(encoding='utf-8'))
+        for namespace in ('other-publisher', None):
+            old = dict(original)
+            if namespace:
+                old['namespace'] = namespace
+            else:
+                old.pop('namespace')
+            origin_file.write_text(json.dumps(old), encoding='utf-8')
+            ok, error = self.install('2.0.0', update_skill='sample')
+            self.assertFalse(ok)
+            self.assertIn('来源不匹配', error)
+        self.assertEqual(read_origin(self.target / 'sample')['source_status'], 'unresolved')
+        old['url'] = 'https://skillhub.cn/skills/publisher/sample'
+        origin_file.write_text(json.dumps(old), encoding='utf-8')
+        self.assertEqual(read_origin(self.target / 'sample')['namespace'], 'publisher')
+        self.assertTrue(self.install('2.0.0', update_skill='sample')[0])
+
+    def test_namespace_propagates_to_requests_and_origin(self):
+        client = SkillHubClient()
+        client._get = Mock(return_value={'skill': {'displayName': 'Sample'}, 'namespace': {'handle': 'one'}, 'versions': []})
+        self.assertEqual(client.detail('sample', 'one')['namespace'], 'one')
+        self.assertEqual(client._get.call_args.args[1], {'namespace': 'one'})
+        with self.assertRaisesRegex(ValueError, '发布者'):
+            client.detail('sample', 'two')
+        client.versions('sample', 'two')
+        self.assertEqual(client._get.call_args.args[1], {'namespace': 'two'})
+        client.download = Mock()
+        manager = Mock(last_imported_skill_names=['sample'])
+        manager.import_skill.return_value = (True, 'ok')
+        client.install(manager, 'sample', '1.0.0', namespace='two')
+        self.assertEqual(client.download.call_args.kwargs['namespace'], 'two')
+        self.assertEqual(manager.import_skill.call_args.kwargs['origin']['namespace'], 'two')
+
+    def test_skill_tool_matches_installed_publisher_and_exposes_legacy_separately(self):
+        import importlib.util
+        path = Path(__file__).resolve().parents[1] / 'ai_skills' / 'skillhub' / 'impl.py'
+        spec = importlib.util.spec_from_file_location('skillhub_impl_test', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        inventory = [
+            ({'name': 'local-one'}, {'slug': 'same', 'namespace': 'one'}),
+            ({'name': 'legacy'}, {'slug': 'same', 'namespace': ''}),
+        ]
+        manager = Mock()
+        manager.get_all_skills.return_value = []
+        client = Mock()
+        client.search.return_value = {'skills': [
+            {'slug': 'same', 'namespace': 'one', 'name': 'First'},
+            {'slug': 'same', 'namespace': 'two', 'name': 'Second'},
+        ], 'total': 2}
+        with patch.object(module, 'SkillHubClient', return_value=client), \
+             patch.object(module, '_installed_inventory', return_value=inventory), \
+             patch.object(module, '_local_skill', side_effect=lambda skill, *args: {'name': skill['name']}):
+            result = module.search_skillhub('same', _context={'skill_manager': manager})
+        self.assertTrue(result['ok'], result)
+        one, two = result['skills']
+        self.assertTrue(one['installed'])
+        self.assertFalse(two['installed'])
+        self.assertEqual(two['namespace'], 'two')
+        self.assertEqual(two['unresolved_source_skills'], [{'name': 'legacy'}])
+        self.assertEqual(two['url'], 'https://skillhub.cn/skills/two/same')
+
+    def test_desktop_same_slug_publishers_have_separate_cache_and_install_state(self):
+        import threading
+        from core.desktop_skillhub import DesktopSkillHub
+        from core.skillhub import SkillHubCache
+        self.install(enabled=False)
+        service = Mock()
+        service.config.data_dir = str(self.root)
+        service.state.skill_catalog.snapshot.return_value.display_skills.return_value = [
+            {'name': 'sample', 'path': str(self.target / 'sample'), 'enabled': False}]
+        service.jobs.submit.side_effect = lambda title, work: work(threading.Event(), lambda message: None)
+        hub = DesktopSkillHub(service)
+        hub.client.detail = Mock(side_effect=lambda slug, ns: {'skill': {'displayName': ns}, 'namespace': ns})
+        hub.client.versions = Mock(return_value={'versions': []})
+        hub.client.evaluation = Mock(return_value={})
+        one = hub.dispatch('skillhub.detail', {'slug': 'sample', 'namespace': 'publisher'})
+        two = hub.dispatch('skillhub.detail', {'slug': 'sample', 'namespace': 'other'})
+        cached = hub.dispatch('skillhub.detail', {'slug': 'sample', 'namespace': 'publisher'})
+        self.assertEqual(one['skill']['displayName'], 'publisher')
+        self.assertEqual(two['skill']['displayName'], 'other')
+        self.assertTrue(cached['cached'])
+        self.assertIn('publisher/sample', one['installed'])
+        self.assertNotIn('other/sample', two['installed'])
+        self.assertEqual(hub.client.detail.call_count, 2)
 
 
 if __name__ == '__main__':

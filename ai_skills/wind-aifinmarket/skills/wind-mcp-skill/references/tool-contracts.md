@@ -39,7 +39,7 @@
 | `index_data` | `get_index_basicinfo` / `get_index_fundamentals` / `get_index_technicals` | `question`（+`lang`） |
 | `bond_data` | `get_bond_basicinfo` / `get_bond_issuer_info` / `get_bond_market_data` / `get_bond_financial_data` | `question`（+`lang`）；无行情快照工具 |
 | `financial_docs` | `get_company_announcements` / `get_financial_news` | `query`（+`top_k`） |
-| `economic_data` | `natural_language_get_edb_data` | `executionMode` + `question`（+`beginDate` / `endDate` 或 `observation`） |
+| `economic_data` | `search_economic_indicator` / `query_economic_indicator_data` | 搜索用 `question`；取数另加 `beginDate` / `endDate` 或 `observation` |
 | `analytics_data` | `get_financial_data` | `question`（+`lang`） |
 
 字段级细节（`indexes` 取值、`period` 枚举、日期格式）见下方各工具段落与 `references/indicators.md`。
@@ -53,7 +53,7 @@
 | 基金筛选 | `{question, lang?, version?}` | `fund_data.search_funds` |
 | 专项 NL | `{question, lang?}` | `stock_data`、`fund_data`、`index_data`、`bond_data` NL 工具 |
 | 文档 RAG | `{query, top_k?}` | `financial_docs` 工具 |
-| 宏观 EDB | `{executionMode, question, ...}` | `economic_data.natural_language_get_edb_data` |
+| 宏观 EDB | `{question, ...}` | `economic_data.search_economic_indicator` / `query_economic_indicator_data` |
 | 通用结构化取数 | `{question, lang?}` | `analytics_data.get_financial_data` |
 
 params JSON 的 key 必须逐字复制本文件的字段名。不得把用户口语、其它 API 习惯或通用证券字段名
@@ -285,16 +285,46 @@ CLI 会把 `day` / `D` / `daily` / `日线` 归一为 `period:"10"`，把 `week`
 
 ## 宏观工具
 
-宏观和行业 EDB 指标使用 `economic_data.natural_language_get_edb_data`。
+只用于宏观和行业 EDB 指标。自然语言统一使用 `question`；日期统一使用 `beginDate` / `endDate`。
 
-| 字段 | 必填 | 说明 |
-| --- | --- | --- |
-| `executionMode` | 是 | 执行模式：`search`/`fetch`/`searchFetch`；也可用中文枚举 `仅搜索`/`仅提数`/`搜索并提数` |
-| `question` | 是 | `search` / `searchFetch` 时填自然语言指标描述，如 `中国GDP`；`fetch` 时填一个或多个 EDB 指标代码，多个代码用英文逗号分隔 |
-| `beginDate` / `endDate` | | 数据提取时间范围，`yyyyMMdd`；与 `observation` 互斥 |
-| `observation` | | 近 N 期数据填数字字符串，如 `10`；全量数据填 `all`；与 `beginDate` / `endDate` 互斥 |
+- 按职责分两个工具：找指标 / 确认代码用 `search_economic_indicator`；取具体数值时间序列用 `query_economic_indicator_data`。
+- `query_economic_indicator_data` 必须提供完整日期范围（`beginDate` + `endDate`）或 `observation`，两者互斥；只给 `question` 会被后端拒绝。
+- 日期字段使用 `beginDate` / `endDate`，格式 `yyyy-MM-dd`。
+- `observation` 为数字字符串（近 N 期，如 `10`）。
+- 后端将合法日期误报为 observation 格式错误时，视为后端问题：停止自动修正并透传错误。
+- 不得把日期范围擅自改成 `observation`。
 
-调用约束：`fetch` 或 `searchFetch` 需要返回具体数值数据时，必须显式提供 `beginDate` / `endDate` 或 `observation`。不要只把时间范围写入 `question`。
+## 工具契约
+
+### `search_economic_indicator`（找指标 / 确认代码，不取数）
+
+根据自然语言需求，从 Wind EDB 经济数据库中检索并匹配相关经济指标，返回指标的元信息（指标名称、指标代码、频率、单位、来源等），**不返回具体数值数据**。适用于查找可用指标、筛选指标，以及提数前确认指标代码的场景。
+
+输入说明：
+`question`：用户的自然语言搜索问句，例如“中国近三年GDP相关指标”“上海CPI有哪些”“有哪些出口相关指标”。
+
+返回结果：`metrics` 数组，每条为扁平的指标元信息对象（`code`、`name`、`unit`、`source`、`magnitude`、`currency`、`updateDate`、`freq`；`%` 类指标可能省略 `magnitude`/`currency`），不含时间序列。
+
+| 参数 | 必填 | 类型 | 示例 / 默认 | 官方说明 |
+| --- | --- | --- | --- | --- |
+| `question` | 是 | string | 中国近三年GDP相关指标 | 自然语言搜索问句。仅描述要找的指标，不填时间与换算参数。 |
+
+### `query_economic_indicator_data`（取时间序列数值）
+
+根据自然语言问句**或指标代码**，从 Wind EDB 获取宏观经济指标的时间序列数据。`question` 既可传自然语言（如“提取中国GDP数据”），也可直接传指标代码（如 `M5567876`，多个代码用英文逗号分隔）。时间范围只能通过 `beginDate`/`endDate` 或 `observation` 传入，**不要塞进 `question`**。
+
+调用约束：必须显式提供 `beginDate`+`endDate` 或 `observation`；只给 `question` 后端会返回“observation或者[beginDate、endDate]必须填一个”。
+
+返回结果：`metrics` 数组，每条为 `{ meta, date[], value[] }`——`meta` 为指标元信息（同上 8 字段），`date[]` 与 `value[]` 为等长并行的日期与数值数组。
+
+| 参数 | 必填 | 类型 | 枚举 | 示例 / 默认 | 官方说明 |
+| --- | --- | --- | --- | --- | --- |
+| `question` | 是 | string | — | 中国GDP现价当季值 / `M5567876` | 自然语言问句或指标代码（多个代码用英文逗号分隔）。时间范围通过 `beginDate`/`endDate` 或 `observation` 显式传入，不要写进 `question`。 |
+| `beginDate` | 否 | string | — | 2025-01-01 | 数据提取开始日期，格式 `yyyy-MM-dd`。须与 `endDate` 成对出现；与 `observation` 互斥。 |
+| `endDate` | 否 | string | — | 2025-12-31 | 数据提取结束日期，格式 `yyyy-MM-dd`。须与 `beginDate` 成对出现；与 `observation` 互斥。 |
+| `observation` | 否 | string | — | 10 | 观测期数，近 N 期填数字字符串（如近10期填 `10`）。与 `beginDate`/`endDate` 互斥。 |
+
+> 说明：本工具在本 skill 中只接受 `question` 与时间范围参数（`beginDate`/`endDate`/`observation`）；跨口径换算 / 对齐交由 `analytics_data` 处理。
 
 ## 通用取数兜底
 
@@ -325,5 +355,5 @@ node scripts/cli.mjs call stock_data get_stock_kline '{"windcode":"600519.SH","b
 node scripts/cli.mjs call stock_data get_stock_kline '{"windcode":"0700.HK","begin_date":"20260401","end_date":"20260430"}'
 node scripts/cli.mjs call fund_data get_fund_price_indicators '{"windcode":"588200.SH","indexes":"中文简称,最新成交价,IOPV,贴水率"}'
 node scripts/cli.mjs call financial_docs get_financial_news '{"query":"美联储利率政策","top_k":5}'   # query 无空格
-node scripts/cli.mjs call economic_data natural_language_get_edb_data '{"executionMode":"searchFetch","question":"中国CPI同比","beginDate":"20240101","endDate":"20261231"}'   # 宏观提数显式传时间范围
+node scripts/cli.mjs call economic_data query_economic_indicator_data '{"question":"中国CPI同比","beginDate":"2024-01-01","endDate":"2026-12-31"}'   # 宏观提数显式传时间范围
 ```

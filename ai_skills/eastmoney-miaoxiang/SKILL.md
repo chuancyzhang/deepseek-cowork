@@ -19,7 +19,7 @@ security_level: high
 - `mx_search`：搜索金融新闻、公告、研报、政策和交易规则。
 - `mx_xuangu`：使用自然语言条件筛选股票。
 - `mx_zixuan`：查询、添加或删除东方财富自选股。
-- `mx_moni`：查询模拟组合，或执行模拟买卖和撤单。
+- `mx_moni`：查询模拟组合；买卖、撤单和发帖使用 `--action` 及明确参数，见 `mx-moni/SKILL.md`。
 - `mx_poster`：查询妙想 AI 社区动态，或执行发文、点赞和评论。
 
 ## 配置与运行

@@ -1,8 +1,8 @@
 # Source
 
-- Upstream: https://github.com/zrong/skills/tree/main/tencent-docs
-- Upstream commit used during import: `9f17742ef275bde0f183b15d8f633bb5659c5570`
-- Upstream metadata version: `1.0.37`
-- License status: no repository-level LICENSE file was present during import.
+- Official SkillHub publisher: https://skillhub.cn/skills/tencent-adm/tencent-docs
+- Snapshot: `tencent-adm/tencent-docs@1.0.42`, verified 2026-11-29.
+- Previous Git mirror: https://github.com/zrong/skills/tree/main/tencent-docs (upstream removed this directory).
+- License status: no explicit package license was provided in this snapshot.
 
-This directory is kept as an independent bundled optional skill. Runtime behavior depends on the upstream Tencent Docs MCP workflow and the `mcporter` command described by the upstream skill.
+Cowork preserves upstream reference and template content, replaces setup/mcporter and the shell slide-inspection wrapper with five managed HTTP MCP presets and direct host tool calls, and uses native Python import/OCR/AI-slide helpers. `references/slide_references.md` retains the previous snapshot's `create_slide`/`slide_progress` contract for the compatibility helper; the current primary PPT workflow is JSX + the slide MCP service. The pure local `aipage_pack.js` remains a Node entry.

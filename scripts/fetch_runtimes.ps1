@@ -37,11 +37,11 @@ $BROWSER_SKILL_EXTENSION_ARCHIVE = "browser-skill-extension-v0.5.0-chrome.zip"
 $BROWSER_SKILL_EXTENSION_URL = "https://github.com/Tencent/BrowserSkill/releases/download/ext-v0.5.0/$BROWSER_SKILL_EXTENSION_ARCHIVE"
 $BROWSER_SKILL_EXTENSION_SHA256 = "4DE785B340E401DE855448410BE3B7BAD5E685A9E5128C0BD4EC4EDEBA5C9FC9"
 
-$WECOM_CLI_VERSION = "1.1.0"
-$WECOM_CLI_ARCHIVE = "cli-win32-x64-1.1.0.tgz"
+$WECOM_CLI_VERSION = "1.3.4"
+$WECOM_CLI_ARCHIVE = "cli-win32-x64-1.3.4.tgz"
 $WECOM_CLI_URL = "https://registry.npmjs.org/@wecom/cli-win32-x64/-/$WECOM_CLI_ARCHIVE"
-$WECOM_CLI_ARCHIVE_SHA256 = "1E7F24CCCDC9D61706A717F8765E114663B3911E11B1E22814DEA855AE77D313"
-$WECOM_CLI_EXE_SHA256 = "51CCCBA7A9F84E1995C0AB284DD664A2F79E9ABA0C1FF8782AB9B93540297F1B"
+$WECOM_CLI_ARCHIVE_SHA256 = "D83CF58F4DD040B872FAB37283A17E54A64FA572805D757496A8B55376CEADA8"
+$WECOM_CLI_EXE_SHA256 = "10EC26B4C867945422BBC18604820F534C62814909ABFD6F548BEB77A628D484"
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $downloadDir = Join-Path $repoRoot ".runtime_downloads"
@@ -135,7 +135,7 @@ $unexpectedWecomEntries = @($wecomArchiveEntries | Where-Object {
 if ($unexpectedWecomEntries.Count -gt 0) {
     throw "WeCom CLI archive contains unsafe paths: $($unexpectedWecomEntries -join ', ')"
 }
-$wecomExtractDir = Join-Path $downloadDir "wecom-cli-extract-1.1.0"
+$wecomExtractDir = Join-Path $downloadDir "wecom-cli-extract-1.3.4"
 $resolvedDownloadDir = [System.IO.Path]::GetFullPath($downloadDir)
 $resolvedExtractDir = [System.IO.Path]::GetFullPath($wecomExtractDir)
 if (-not $resolvedExtractDir.StartsWith($resolvedDownloadDir + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {

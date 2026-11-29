@@ -1033,13 +1033,13 @@
 
 ### 工作流五：将本地文件导入为云文档
 
-> **推荐方式**：执行 `import_file.sh` 脚本，自动完成 MD5 计算、调用 `manage.pre_import` 获取上传链接、上传文件到 COS 三步，输出结果后直接调用 `manage.async_import` 触发导入。
+> **推荐方式**：执行 `import_file.py` 脚本，自动完成 MD5 计算、调用 `manage.pre_import` 获取上传链接、上传文件到 COS 三步，输出结果后直接调用 `manage.async_import` 触发导入。
 
 ```
 步骤 1：使用脚本完成预导入和上传（推荐）
- → 执行 bash import_file.sh <文件路径>
+ → 执行 python import_file.py <文件路径>
  → 脚本自动：计算文件 MD5 和大小 → 调用 manage.pre_import 获取上传链接 → curl 上传文件到 COS
- → 成功后输出 FILE_KEY、FILE_NAME、FILE_MD5、TASK_ID
+ → 成功后输出 JSON：status=import_ready，以及 file_key、file_name、file_md5、file_size、task_id
 
 步骤 2：调用异步导入接口
  → manage.async_import（传入 task_id、file_size、file_key、file_name、file_md5）

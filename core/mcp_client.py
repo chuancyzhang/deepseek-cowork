@@ -60,20 +60,9 @@ def describe_mcp_operation_error(server_config, exc):
         code = "401" if "401" in detail or "unauthorized" in lowered else "403" if "403" in detail or "forbidden" in lowered else "transport"
         return f"MCP {stage} 失败（{code}），请检查连接与授权。"
     source_skill = str(server_config.get("source_skill") or "").strip()
-    runtime_skill = str(server_config.get("runtime_skill") or "").strip()
     url = str(server_config.get("url") or "").strip()
     if "list_tools" in lowered and "no attribute" in lowered:
-        if source_skill == "weknora" or runtime_skill == "weknora":
-            return (
-                "WeKnora MCP 服务端与 MCP Python SDK 不兼容："
-                "weknora-mcp-server==1.0.0 需要 MCP SDK v1（<2）。"
-                "请保存 WeKnora 配置后重新测试，系统会按依赖声明刷新 Skill 沙箱。"
-                f" 原始错误（阶段：{stage}）：{detail}"
-            )
         return f"MCP 服务端与 MCP Python SDK 不兼容（阶段：{stage}）：{detail}"
-    if source_skill == "weknora" or runtime_skill == "weknora":
-        if "mcp python sdk v1" in lowered or "requires mcp" in lowered:
-            return f"WeKnora MCP 依赖检查失败（阶段：{stage}）：{detail}"
     if any(marker in lowered for marker in ("connection refused", "all connection attempts failed", "winerror 10061")):
         if source_skill == "superset-mcp":
             return (

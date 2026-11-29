@@ -5,7 +5,7 @@ import os
 import shutil
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -290,6 +290,58 @@ class TestEastmoneyMiaoxiangSkill(unittest.TestCase):
             self.assertIn(name, source)
         self.assertIn("did not include a license file", source)
         self.assertNotIn("license", manifest)
+
+    def test_moni_trade_and_cancel_require_explicit_unambiguous_arguments(self):
+        moni = load_module("moni_arguments", "mx-moni/mx_moni.py")
+        parser = moni.build_parser()
+        _, endpoint, payload = moni.build_request(parser.parse_args([
+            "--action", "buy", "--stock-code", "600519", "--price", "1700", "--quantity", "100",
+        ]))
+        self.assertTrue(endpoint.endswith("/trade"))
+        self.assertEqual(payload, {"type": "buy", "stockCode": "600519", "price": 170000,
+                                   "quantity": 100, "useMarketPrice": False})
+        for argv in (["买入 600519 1700 100 股"], ["撤销委托 1234567890123456"],
+                     ["--action", "cancel"], ["--action", "cancel", "--stock-code", "600519"]):
+            with self.subTest(argv=argv), self.assertRaises(ValueError):
+                moni.build_request(parser.parse_args(argv))
+        _, _, single = moni.build_request(parser.parse_args([
+            "--action", "cancel", "--order-id", "ORD987654", "--stock-code", "600519",
+        ]))
+        self.assertEqual(single, {"type": "order", "orderId": "ORD987654", "stockCode": "600519"})
+        self.assertEqual(moni.build_request(parser.parse_args(["--action", "cancel", "--all"]))[2], {"type": "all"})
+        self.assertEqual(moni.parse_query("撤销委托 1234567890123456"), "cancel")
+
+    def test_moni_failed_business_response_is_preserved_and_has_failed_exit_status(self):
+        moni = load_module("moni_failure", "mx-moni/mx_moni.py")
+        result = {"code": 403, "message": "fixture denied", "data": {}}
+        with patch.dict(os.environ, {"MX_APIKEY": "test-key", "COWORK_WORKSPACE_DIR": self.workspace_dir}), \
+             patch.object(moni, "api_request", return_value=result), \
+             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(moni.main(["我的持仓"]), 1)
+        files = list(Path(self.workspace_dir).rglob("mx_moni_*.json"))
+        self.assertEqual(len(files), 1)
+        self.assertEqual(json.loads(files[0].read_text(encoding="utf-8")), result)
+        self.assertFalse(moni.result_succeeded({"code": 0, "data": {"rc": 1}}))
+        self.assertFalse(moni.result_succeeded({"code": 0, "data": {"failCount": 1}}))
+
+    def test_moni_post_and_auto_post_do_not_read_stdin_or_post_old_orders(self):
+        moni = load_module("moni_post", "mx-moni/mx_moni.py")
+        content = Path(self.workspace_dir) / "post.txt"
+        content.write_text("已确认的发帖正文", encoding="utf-8")
+        args = moni.build_parser().parse_args(["--action", "newPost", "--text-file", str(content)])
+        self.assertEqual(moni.build_request(args)[2], {"text": "已确认的发帖正文"})
+        with patch.object(moni, "api_request", return_value={"code": 0, "data": {"orders": [{"time": 1}]}}) as call:
+            skipped = moni.auto_post_at_close("已确认的发帖正文")
+            self.assertTrue(skipped["data"]["skipped"])
+            call.assert_called_once()
+        today = int(moni.datetime.now(moni.timezone.utc).timestamp())
+        with patch.object(moni, "api_request", side_effect=[
+            {"code": 0, "data": {"orders": [{"time": today * 1000}]}},
+            {"code": 200, "data": {"postId": "fixture"}},
+        ]) as call:
+            result = moni.auto_post_at_close("已确认的发帖正文")
+            self.assertTrue(moni.result_succeeded(result))
+            self.assertEqual(call.call_args.args, ("/api/claw/mockTrading/newPost", {"text": "已确认的发帖正文"}))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # 创建 docx 文件
 
-模型只需写一份 JSONL 描述文件（**不需要写 Python 脚本**），由分发器 `build_docx.py` 把每条命令派发到对应函数完成 `.docx` 生成
+模型只需写一份 JSONL 描述文件（**不需要写 Python 脚本**），由分发器 `build_docx.py` 把每条命令派发到对应函数完成 `.docx` 生成。Cowork 已随包提供 `python-docx`；使用 `run_skill_script` 的 `wecom-unified/build_docx` 入口。
 
 # 整体工作流
 
@@ -9,7 +9,8 @@
 | 1. 写 jsonl | `Write` 工具                                                                       | 输出一个 `*.jsonl` 文件 |
 | 2. 生成 docx | `python build_docx.py <*.jsonl>` | 自动应用默认样式 → 按 `action` 派发 → 输出 `.docx` |
 
-> **`build_docx.py` 位置**：（即与 当前 `references/` 同级的 `scripts/` 目录下）
+`build_docx.py` 位置：位于 `wecom-unified` 技能目录的scripts子目录下 `/wecom-unified/scripts/`。
+最后生成的 docx 文件位于 Cowork 当前工作区的 `docx/` 子目录，同名文件保留。
 
 # JSONL 书写规范
 

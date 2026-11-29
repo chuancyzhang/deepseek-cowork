@@ -2654,7 +2654,7 @@ class SkillManager:
             if os.path.isfile(transport_meta):
                 with open(transport_meta, encoding="utf-8") as handle:
                     transport = json.load(handle)
-                if not isinstance(transport, dict) or any(key in transport and transport[key] != origin[key] for key in ("slug", "version")):
+                if not isinstance(transport, dict) or any(key in transport and transport[key] != origin.get(key) for key in ("slug", "version", "namespace")):
                     raise ValueError("下载包元数据与请求的技能版本不匹配")
                 os.remove(transport_meta)
             existing = self._find_skill_path(skill_name)
@@ -2664,7 +2664,9 @@ class SkillManager:
             if skill_name != update_skill or not os.path.isdir(target_path):
                 raise ValueError("更新目标与安装包不匹配")
             previous = read_origin(target_path)
-            if not origin or not previous or previous.get("slug") != origin.get("slug"):
+            if (not origin or not previous or not previous.get("namespace")
+                    or previous.get("namespace") != origin.get("namespace")
+                    or previous.get("slug") != origin.get("slug")):
                 raise ValueError("技能来源不匹配，不能更新")
             if file_hashes(target_path) != previous.get("files"):
                 raise ValueError("技能存在本地修改，请先导出并处理后再更新")
@@ -3430,7 +3432,11 @@ class SkillManager:
             return True
         # Knowledge skills intentionally reuse tools owned by file/Python skills.
         # Their declared references grant that tool, not the owner's entire surface.
-        return any(resolved_name in self.get_tools_for_skill(name) for name in allowed_skill_names)
+        return any(
+            resolved_name in self.get_tools_for_skill(name)
+            or resolved_name in (self.skill_records.get(name) or {}).get("tool_refs", [])
+            for name in allowed_skill_names
+        )
 
     def _filter_definitions_by_allowed_skills(self, definitions, run_context):
         filtered = []

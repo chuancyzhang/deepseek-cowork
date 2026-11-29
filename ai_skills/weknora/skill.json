@@ -1,66 +1,89 @@
 {
   "version": 2,
   "name": "weknora",
-  "display_name": "WeKnora 知识库",
+  "display_name": "WeKnora MCP 管理",
   "kind": "knowledge",
   "capability_group": "optional-plugin",
   "source_type": "bundled_plugin",
   "source_format": "agent_skill",
   "default_enabled": false,
-  "description": "Official WeKnora MCP skill for knowledge-base import, browsing, and retrieval.",
-  "description_cn": "WeKnora 官方 MCP 知识库能力，支持知识导入、浏览和检索。",
+  "description": "Manage and import knowledge through an independent WeKnora HTTP MCP endpoint; also search within its own authorized scope.",
+  "description_cn": "连接独立 WeKnora MCP 端点，导入、建库、管理及检索其授权范围内的知识。",
   "presentation": {
     "category": "docs_knowledge",
     "short_name": "WeKnora",
-    "summary": "连接 WeKnora，导入、浏览和检索知识库内容。",
-    "examples": ["搜索知识库", "导入网页资料", "浏览知识集合"],
-    "access_note": "会连接你配置的 WeKnora 服务；导入或修改知识库内容前仍需明确确认。"
+    "summary": "连接独立 MCP 端点，导入、管理及检索知识。",
+    "examples": [
+      "搜索知识库",
+      "导入网页资料",
+      "浏览知识集合"
+    ],
+    "access_note": "使用该 MCP 端点的身份、知识库范围与工具授权，与 Cowork 资料库登录独立。旧 REST 配置需重新填写端点与 Token。"
   },
-  "tags": ["weknora", "knowledge base", "retrieval", "hybrid search", "知识库", "mcp"],
-  "triggers": ["WeKnora", "知识库检索", "上传知识库", "导入网页到知识库", "hybrid search", "知识库搜索"],
-  "anti_triggers": ["Superset", "Airflow", "ShowDoc", "腾讯文档"],
+  "tags": [
+    "weknora",
+    "knowledge base",
+    "retrieval",
+    "hybrid search",
+    "知识库",
+    "mcp"
+  ],
+  "triggers": [
+    "WeKnora",
+    "知识库检索",
+    "上传知识库",
+    "导入网页到知识库",
+    "hybrid search",
+    "知识库搜索"
+  ],
+  "anti_triggers": [
+    "Superset",
+    "Airflow",
+    "ShowDoc",
+    "腾讯文档"
+  ],
   "tool_refs": [],
-  "references": ["SOURCE.md"],
-  "script_refs": ["scripts/run_mcp.py"],
+  "references": [
+    "SOURCE.md"
+  ],
+  "script_refs": [],
   "config_fields": [
     {
-      "name": "WEKNORA_BASE_URL",
-      "label": "WeKnora API 地址",
+      "name": "WEKNORA_MCP_URL",
+      "label": "WeKnora MCP 端点地址",
       "kind": "text",
       "required": true,
-      "env": "WEKNORA_BASE_URL",
-      "placeholder": "https://your-weknora.example.com/api/v1"
+      "env": "WEKNORA_MCP_URL",
+      "placeholder": "https://your-weknora.example.com/mcp/<endpoint_id>"
     },
     {
-      "name": "WEKNORA_API_KEY",
-      "label": "WeKnora API Key",
+      "name": "WEKNORA_MCP_TOKEN",
+      "label": "MCP 端点 Token",
       "kind": "secret",
       "required": true,
-      "env": "WEKNORA_API_KEY",
-      "placeholder": "sk-..."
+      "env": "WEKNORA_MCP_TOKEN",
+      "placeholder": "该 MCP 端点的访问 Token"
     }
   ],
   "mcp_server_presets": [
     {
       "id": "weknora",
       "name": "WeKnora MCP",
-      "description": "Official WeKnora stdio MCP server running in the Cowork Skill Python sandbox.",
+      "description": "Independent WeKnora HTTP MCP endpoint for knowledge import, management and retrieval.",
       "enabled": true,
-      "transport": "stdio",
+      "transport": "streamable_http",
       "timeout_seconds": 60,
-      "runtime": "skill_python",
-      "entrypoint": "scripts/run_mcp.py",
-      "env": {
-        "WEKNORA_BASE_URL": "{{WEKNORA_BASE_URL}}",
-        "WEKNORA_API_KEY": "{{WEKNORA_API_KEY}}"
+      "url": "{{WEKNORA_MCP_URL}}",
+      "headers": {
+        "Authorization": "Bearer {{WEKNORA_MCP_TOKEN}}"
       }
     }
   ],
-  "python_dependencies": ["weknora-mcp-server==1.0.0", "mcp>=1.27,<2.0.0"],
+  "python_dependencies": [],
   "node_dependencies": [],
   "workflow": [
-    "Saving WEKNORA_BASE_URL and WEKNORA_API_KEY automatically enables the managed WeKnora MCP server.",
-    "Use WeKnora only for knowledge-base import, browsing, and retrieval tasks.",
-    "Require explicit confirmation before editing or deleting an existing knowledge entry."
+    "Configure the independent MCP endpoint URL and its token in the capability center.",
+    "Discover the tools exposed by the endpoint; scope and identity are independent of knowledge-library.",
+    "Use existing user authorization for imports and changes; inspect failures before any retry."
   ]
 }

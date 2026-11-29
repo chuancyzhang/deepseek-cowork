@@ -16,7 +16,7 @@
 
 幻灯片通过 `create_slide` 工具创建，接口内部由独立 AI 自动生成 PPT 内容。该接口为异步接口，需配合 `slide_progress` 工具轮询进度。
 
-**推荐方式**：使用 `generate_slide.js` 脚本自动完成创建/编辑和进度轮询的完整流程。
+**推荐方式**：使用 `generate_slide.py` 脚本自动完成创建/编辑和进度轮询的完整流程。
 
 ---
 
@@ -54,12 +54,12 @@
 }
 ```
 
-> ⚠️ 异步接口，返回 `session_id` 后需轮询进度。推荐使用 `generate_slide.js` 脚本自动处理。
+> ⚠️ 异步接口，返回 `session_id` 后需轮询进度。推荐使用 `generate_slide.py` 脚本自动处理。
 
 ### 2. slide_progress
 
 #### 功能说明
-查询幻灯片生成进度，与 `create_slide` 配合使用。通常由 `generate_slide.js` 脚本自动调用，无需手动轮询。
+查询幻灯片生成进度，与 `create_slide` 配合使用。通常由 `generate_slide.py` 脚本自动调用，无需手动轮询。
 
 #### 状态说明
 | 状态 | 含义 | 操作 |
@@ -94,59 +94,30 @@
 
 ## 典型工作流
 
-### 使用 generate_slide.js 脚本
+### 使用 generate_slide.py 脚本
 
 ```bash
 # 首次创建
-node generate_slide.js --description "用户原话"
+python generate_slide.py --description "用户原话"
 
 # 带参考材料创建（仅用户主动提供材料时）
-node generate_slide.js --description "用户原话" --reference_context "用户提供的材料"
+python generate_slide.py --description "用户原话" --reference_context "用户提供的材料"
 
 # 多轮编辑
-node generate_slide.js --description "用户原话" --session_id "session_1234567890"
+python generate_slide.py --description "用户原话" --session_id "session_1234567890"
 ```
 
-#### 脚本输出格式
+#### Cowork 结果与恢复
 
-**成功：**
-```
-SLIDE_COMPLETED
-SESSION_ID:<session_id>
-FILE_URL:<file_url>
-```
+脚本逐行输出 JSON。`status=submitted` 立即给出 `session_id`；`completed` 的 `result.file_url` 是成品链接；`failed` 返回原因；`timeout` 表示停止本次等待，远端任务仍保留。
 
-**失败：**
-```
-SLIDE_FAILED
-ERROR:<error_message>
-```
+默认等待最多 90 秒，每 20 秒查询；可用 `--wait-seconds` 调整至 0–1200 秒，并让 `run_skill_script.timeout_seconds` 大于等待时间与网络调用预留时间。首次提交只执行一次，后续查询失败不重新创建。
 
-**失败且不可重试（如 VIP 权限不足）：**
-```
-SLIDE_FAILED
-DO_NOT_RETRY
-ERROR:<error_message>
-```
-
-> ⛔ **当输出包含 `DO_NOT_RETRY` 时，Agent 必须立即停止，禁止以任何方式重试该操作。** 直接将错误信息展示给用户即可。
-
-### Agent 执行流程
-
-1. **判断模式**：首次创建（无session_id）或多轮编辑（有session_id）
-2. **执行脚本**：将用户原话逐字传入 `--description`
-3. **解析输出**：提取 `SESSION_ID` 和 `FILE_URL`
-4. **反馈用户**：返回链接，提示可继续编辑
-
----
-
-## 注意事项
-
-- 单次轮询超时 20 分钟，轮询间隔 20 秒
-- `session_id` 在多轮编辑中长期有效，不受轮询超时限制，Agent 不要提示用户 session_id 可能过期
-- 多轮编辑时必须传入 `session_id`，否则会创建新 PPT
-- 脚本需要 Node.js >= 14 运行环境
-- **`vip_required` 是终态错误，禁止重试**：收到此状态说明用户 AI 积分不足，重试不会改变结果。Agent 必须直接告知用户并引导升级 VIP，不得重新执行脚本
+- 继续查询：`run_skill_script(skill_name="tencent-docs", script_name="generate_slide", args=["--poll-only", "--session_id", "已有ID"])`。
+- 多轮编辑：传用户新的 `--description` 与已有 `--session_id`；仅恢复查询时不要再次传 description。
+- 会员、权限或额度不足属于业务失败，不能自动重试提交。
+- `session_id` 不因本次查询超时而失效。保留已有 ID 和结果，方便继续。
+- 运行时为 Cowork 内置 Python MCP SDK；无需 Node、shell 或 mcporter。
 
 ### 文件上传和图片处理指导
 
@@ -158,5 +129,5 @@ ERROR:<error_message>
 
 ```bash
 # 用户上传了材料，agent 解析后传入
-node generate_slide.js --description "用户原话" --reference_context "解析后的材料文本"
+python generate_slide.py --description "用户原话" --reference_context "解析后的材料文本"
 ```

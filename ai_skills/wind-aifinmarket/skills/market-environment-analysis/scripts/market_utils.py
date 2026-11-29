@@ -5,18 +5,19 @@ Market Analysis Utility Functions for Environment Report
 This script provides common functions for market analysis report creation.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 
 def get_market_session_times():
     """Returns major market trading hours"""
     return {
-        "Tokyo": {"open": "09:00 JST", "close": "15:00 JST", "lunch": "11:30-12:30"},
+        "Tokyo": {"open": "09:00 JST", "close": "15:30 JST", "lunch": "11:30-12:30"},
         "Shanghai": {"open": "09:30 CST", "close": "15:00 CST", "lunch": "11:30-13:00"},
         "Hong Kong": {"open": "09:30 HKT", "close": "16:00 HKT", "lunch": "12:00-13:00"},
         "Singapore": {"open": "09:00 SGT", "close": "17:00 SGT", "lunch": "12:00-13:00"},
-        "London": {"open": "08:00 GMT", "close": "16:30 GMT", "lunch": None},
-        "New York": {"open": "09:30 EST", "close": "16:00 EST", "lunch": None},
+        "London": {"open": "08:00 local", "close": "16:30 local", "lunch": None},
+        "New York": {"open": "09:30 ET", "close": "16:00 ET", "lunch": None},
     }
 
 
@@ -72,26 +73,21 @@ def categorize_volatility(vix_value):
         return "Extreme Volatility 🚨"
 
 
-def get_market_status():
-    """Determine current market status"""
-    now = datetime.now()
-    hour = now.hour
-
-    status = []
-
-    # Simple market open determination (timezone not considered)
-    if 9 <= hour < 15:
-        status.append("🟢 Tokyo Market: Trading")
-    elif 15 <= hour < 18:
-        status.append("🔴 Tokyo Market: Closed")
-    else:
-        status.append("⏰ Tokyo Market: After hours")
-
-    if 21 <= hour or hour < 4:
-        status.append("🟢 US Market: Trading (previous day)")
-    else:
-        status.append("🔴 US Market: Closed")
-
+def get_market_status(now=None):
+    """Estimate regular sessions in exchange time; holidays/early closes are not included."""
+    instant = now or datetime.now(timezone.utc)
+    if instant.tzinfo is None:
+        raise ValueError("Market status requires a timezone-aware datetime.")
+    status = ["Regular-session estimate (exchange holidays and early closes not included):"]
+    for market, zone, sessions in (
+        ("Tokyo", "Asia/Tokyo", ((9 * 60, 11 * 60 + 30), (12 * 60 + 30, 15 * 60 + 30))),
+        ("US", "America/New_York", ((9 * 60 + 30, 16 * 60),)),
+    ):
+        local = instant.astimezone(ZoneInfo(zone))
+        minute = local.hour * 60 + local.minute
+        is_open = local.weekday() < 5 and any(start <= minute < end for start, end in sessions)
+        label = "🟢 Within regular session" if is_open else "🔴 Outside regular session"
+        status.append(f"{market} Market: {label} ({local:%Y-%m-%d %H:%M %Z})")
     return "\n".join(status)
 
 

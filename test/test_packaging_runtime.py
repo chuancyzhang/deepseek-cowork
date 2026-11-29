@@ -265,8 +265,8 @@ class TestPackagedRuntimeContract(unittest.TestCase):
             release_text = handle.read()
 
         for text in (spec_text, fetch_text, release_text):
-            self.assertIn("1.1.0", text)
-            self.assertIn("51CCCBA7A9F84E1995C0AB284DD664A2F79E9ABA0C1FF8782AB9B93540297F1B", text)
+            self.assertIn("1.3.4", text)
+            self.assertIn("10EC26B4C867945422BBC18604820F534C62814909ABFD6F548BEB77A628D484", text)
         self.assertIn("_collect_wecom_cli_bundle_for_analysis", spec_text)
         self.assertIn("_audit_wecom_cli_assets", release_text)
         self.assertIn("_internal/resources/wecom_cli/bin/wecom-cli.exe", release_text)

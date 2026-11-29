@@ -1019,24 +1019,14 @@ class TestConfigManager(unittest.TestCase):
         self.assertIn("TLS", error)
         self.assertIn("transport", error)
 
-    def test_weknora_sdk_mismatch_is_actionable(self):
-        error = describe_mcp_operation_error(
-            {"source_skill": "weknora", "runtime_skill": "weknora"},
-            McpOperationError("initialize", AttributeError("'Server' object has no attribute 'list_tools'")),
-        )
-
-        self.assertIn("WeKnora MCP", error)
-        self.assertIn("SDK v1", error)
-        self.assertIn("<2", error)
-
     def test_runtime_mcp_requires_dependency_manager(self):
         result = list_mcp_server_tools(
             {
-                "id": "weknora",
-                "name": "WeKnora MCP",
+                "id": "sample-runtime",
+                "name": "Sample runtime MCP",
                 "enabled": True,
                 "transport": "stdio",
-                "runtime_skill": "weknora",
+                "runtime_skill": "sample-runtime",
             }
         )
 

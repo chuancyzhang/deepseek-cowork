@@ -57,8 +57,8 @@ BROWSER_SKILL_ARTIFACT_HASHES = {
     BROWSER_SKILL_CLI_ARCHIVE: "1BBA7CD6D771DF48485C396B8D5F1E06F9BC93CD648B0552013C30F90AEAAA40",
     BROWSER_SKILL_EXTENSION_ARCHIVE: "4DE785B340E401DE855448410BE3B7BAD5E685A9E5128C0BD4EC4EDEBA5C9FC9",
 }
-WECOM_CLI_VERSION = "1.1.0"
-WECOM_CLI_SHA256 = "51CCCBA7A9F84E1995C0AB284DD664A2F79E9ABA0C1FF8782AB9B93540297F1B"
+WECOM_CLI_VERSION = "1.3.4"
+WECOM_CLI_SHA256 = "10EC26B4C867945422BBC18604820F534C62814909ABFD6F548BEB77A628D484"
 
 REQUIRED_PATHS = (
     "deepseek-cowork.exe",
@@ -339,9 +339,9 @@ def _audit_wecom_cli_assets(dist_dir: Path) -> dict:
         "package": "@wecom/cli-win32-x64",
         "version": WECOM_CLI_VERSION,
         "platform": "win32-x64",
-        "archive": "cli-win32-x64-1.1.0.tgz",
-        "url": "https://registry.npmjs.org/@wecom/cli-win32-x64/-/cli-win32-x64-1.1.0.tgz",
-        "archive_sha256": "1E7F24CCCDC9D61706A717F8765E114663B3911E11B1E22814DEA855AE77D313",
+        "archive": "cli-win32-x64-1.3.4.tgz",
+        "url": "https://registry.npmjs.org/@wecom/cli-win32-x64/-/cli-win32-x64-1.3.4.tgz",
+        "archive_sha256": "D83CF58F4DD040B872FAB37283A17E54A64FA572805D757496A8B55376CEADA8",
         "executable": "bin/wecom-cli.exe",
         "executable_sha256": WECOM_CLI_SHA256,
         "license": "LICENSE.txt",

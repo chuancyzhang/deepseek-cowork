@@ -8,7 +8,7 @@ import os
 import re
 import time
 import tempfile
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, urljoin, urlsplit
 
 import requests
 
@@ -109,6 +109,19 @@ def identifier(value):
     return quote(value, safe="")
 
 
+def namespace_handle(value):
+    value = value.get("handle") if isinstance(value, dict) else value
+    return identifier(value) if value else ""
+
+
+def skill_identity(slug, namespace):
+    return f"{namespace_handle(namespace)}/{identifier(slug)}"
+
+
+def skill_url(slug, namespace):
+    return "https://skillhub.cn/skills/" + skill_identity(slug, namespace).lstrip("/")
+
+
 def file_hashes(root, *, ignore_runtime=True):
     if os.path.islink(root) or getattr(os.path, "isjunction", lambda _: False)(root):
         raise ValueError("技能目录不得是链接")
@@ -138,6 +151,14 @@ def read_origin(root):
         value = json.load(handle)
     if not isinstance(value, dict) or value.get("source") != "skillhub":
         raise ValueError("SkillHub 来源记录损坏")
+    namespace = namespace_handle(value.get("namespace"))
+    if not namespace and value.get("url"):
+        url = urlsplit(value["url"])
+        parts = url.path.strip("/").split("/")
+        if url.hostname == "skillhub.cn" and len(parts) == 3 and parts[0] == "skills" and parts[2] == value.get("slug"):
+            namespace = namespace_handle(parts[1])
+    value["namespace"] = namespace
+    value["source_status"] = "verified" if namespace else "unresolved"
     return value
 
 
@@ -215,6 +236,7 @@ class SkillHubClient:
             raise ValueError("SkillHub 列表格式错误")
         for item in data["skills"]:
             identifier(item["slug"])
+            item["namespace"] = namespace_handle(item.get("namespace"))
             if not isinstance(item.get("name"), str):
                 raise ValueError("SkillHub 技能名称格式错误")
         return data
@@ -225,29 +247,36 @@ class SkillHubClient:
             raise ValueError("SkillHub 分类格式错误")
         return items
 
-    def detail(self, slug):
-        data = self._get(f"/api/v1/skills/{identifier(slug)}")
+    def detail(self, slug, namespace=""):
+        namespace = namespace_handle(namespace)
+        data = self._get(f"/api/v1/skills/{identifier(slug)}", {"namespace": namespace} if namespace else None)
         if not isinstance(data.get("skill"), dict) or not isinstance(data["skill"].get("displayName"), str):
             raise ValueError("SkillHub 详情格式错误")
+        actual = namespace_handle(data.get("namespace"))
+        if namespace and actual != namespace:
+            raise ValueError("SkillHub 返回的发布者与所选来源不一致，请刷新重试")
+        data["namespace"] = actual
         return data
 
-    def versions(self, slug):
-        data = self._get(f"/api/v1/skills/{identifier(slug)}/versions")
+    def versions(self, slug, namespace=""):
+        data = self._get(f"/api/v1/skills/{identifier(slug)}/versions", {"namespace": namespace_handle(namespace)})
         if not isinstance(data.get("versions"), list):
             raise ValueError("SkillHub 版本列表格式错误")
         for item in data["versions"]:
             identifier(item["version"])
         return data
 
-    def evaluation(self, slug):
-        return self._get(f"/api/v1/skills/{identifier(slug)}/evaluation")
+    def evaluation(self, slug, namespace=""):
+        return self._get(f"/api/v1/skills/{identifier(slug)}/evaluation", {"namespace": namespace_handle(namespace)})
 
-    def files(self, slug, version):
-        return self._get(f"/api/v1/skills/{identifier(slug)}/files", {"version": version})
+    def files(self, slug, version, namespace=""):
+        return self._get(f"/api/v1/skills/{identifier(slug)}/files", {"version": version, "namespace": namespace_handle(namespace)})
 
-    def download(self, slug, version, destination):
+    def download(self, slug, version, destination, namespace=""):
         identifier(version)
         url = f"{BASE_URL}/api/v1/download?slug={identifier(slug)}&version={identifier(version)}"
+        if namespace:
+            url += "&namespace=" + namespace_handle(namespace)
         # Signed object-store URLs are transient and must never be logged or saved.
         from core.skill_install import validate_public_https_url
         for _ in range(6):
@@ -269,21 +298,24 @@ class SkillHubClient:
                 return
         raise ValueError("SkillHub 下载重定向次数过多")
 
-    def install(self, manager, slug, version, *, update_skill=None, on_commit=None):
+    def install(self, manager, slug, version, *, namespace, update_skill=None, on_commit=None):
         import tempfile
+        namespace = identifier(namespace)
         with tempfile.TemporaryDirectory(prefix="cowork-skillhub-") as tmp:
             archive = os.path.join(tmp, "skill.zip")
             try:
-                self.download(slug, version, archive)
+                self.download(slug, version, archive, namespace=namespace)
             except requests.RequestException as exc:
                 raise RuntimeError("SkillHub 下载连接失败，请重试") from exc
-            log.info("skillhub install_run slug=%s version=%s", slug, version)
+            log.info("skillhub install_run namespace=%s slug=%s version=%s", namespace, slug, version)
             ok, message = manager.import_skill(
                 archive, enabled=False if not update_skill else None,
                 prepare_dependencies=False, update_skill=update_skill,
-                origin={"source": "skillhub", "slug": slug, "version": version},
+                origin={"source": "skillhub", "slug": slug, "namespace": namespace, "version": version},
                 on_commit=on_commit,
             )
             if not ok:
+                log.error("skillhub install_error namespace=%s slug=%s version=%s", namespace, slug, version)
                 raise SkillHubInstallError(message)
+            log.info("skillhub install_done namespace=%s slug=%s version=%s", namespace, slug, version)
             return {"names": manager.last_imported_skill_names, "message": message}

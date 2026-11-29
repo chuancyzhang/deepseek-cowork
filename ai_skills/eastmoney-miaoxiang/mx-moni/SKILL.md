@@ -1,6 +1,6 @@
 # mx_moni 妙想模拟组合管理 skill
 
-> **Cowork 适配说明**：API 配置由能力中心统一注入，脚本不依赖外部 `curl`。持仓、资金和委托查询为只读操作；买入、卖出、撤单和发帖必须由用户明确提出具体动作后执行，失败不得静默跳过或自动重试。默认产物目录为当前会话工作区的 `mx_data/output`。
+> **Cowork 适配说明**：API 配置由能力中心统一注入，脚本不依赖外部 `curl`。写操作必须使用文末明确参数入口，不能根据自然语言猜测交易参数。持仓、资金和委托查询为只读操作；买入、卖出、撤单和发帖必须由用户明确提出具体动作后执行，失败不得静默跳过或自动重试。默认产物目录为当前会话工作区的 `mx_data/output`。
 
 本 Skill 由妙想提供一个股票模拟组合管理系统，支持股票组合持仓查询、买卖操作、撤单、委托查询、历史成交查询和资金查询等功能。通过调用后端模拟组合交易相关原生接口，实现真实的交易体验，所有操作均通过安全认证的 API 接口完成。
 
@@ -542,54 +542,27 @@ curl -X POST "${MX_API_URL}/api/claw/mockTrading/newPost" \
 
 - **MX_APIKEY**：妙想Skills页面获取的apikey，需保密。
 - **MX_API_URL**：模拟交易API的基础URL。
-- **依赖工具**：`curl`（用于发起请求）、`jq`（用于解析JSON响应）。
+- **执行依赖**：Cowork 管理的 Python 与 `requests`；下方原始接口示例仅用于理解 API。
 
-## 快速调用示例
+## Cowork 调用入口
 
-以下是常见操作的完整调用示例，可以直接使用：
+统一调用 `run_skill_script`，设置 `skill_name="eastmoney-miaoxiang"`、`script_name="mx_moni"`，通过 `args` 数组传递参数。以下为可直接使用的参数数组：
 
-```bash
-# ========== 基础查询 ==========
-# 查询当前账户资金
-python /root/.openclaw/workspace/skills/mx-moni/mx_moni.py "我的资金"
+| 操作 | args |
+| --- | --- |
+| 查询持仓 | `["--action", "positions"]` 或 `["我的持仓"]` |
+| 查询资金 | `["--action", "balance"]` |
+| 查询委托 | `["--action", "orders"]` |
+| 限价买入 | `["--action", "buy", "--stock-code", "600519", "--price", "1700", "--quantity", "100"]` |
+| 市价卖出 | `["--action", "sell", "--stock-code", "000002", "--market", "--quantity", "500"]` |
+| 单笔撤单 | `["--action", "cancel", "--order-id", "ORD987654", "--stock-code", "600519"]` |
+| 全部撤单 | `["--action", "cancel", "--all"]` |
+| 发布指定正文 | `["--action", "newPost", "--text", "用户要求发布的正文"]` |
+| 从文件发帖 | `["--action", "newPost", "--text-file", "当前工作区内的正文文件路径"]` |
+| 当日有委托才发帖 | `["--auto-post", "--text-file", "当前工作区内的正文文件路径"]` |
 
-# 查询当前账户持仓
-python /root/.openclaw/workspace/skills/mx-moni/mx_moni.py "我的持仓"
+写操作不从自然语言猜测参数。价格单位为元，数量单位为股；限价与市价二选一。单笔撤单原样使用服务返回的委托编号，不限制为 16 位数字，缺少编号不会变成全撤。
 
-# 查询所有委托订单
-python /root/.openclaw/workspace/skills/mx-moni/mx_moni.py "我的委托"
+`--auto-post` 仅在本次调用时检查北京时间当日委托，并发布已提供的正文；没有当日委托时明确跳过。它不是定时任务，不等待终端输入。发帖正文、动作与目标均应来自用户的明确要求。
 
-# ========== 交易操作 ==========
-# 限价买入：买入 贵州茅台 600519，价格 1700 元，100 股
-python /root/.openclaw/workspace/skills/mx-moni/mx_moni.py "买入 600519 1700 100"
-
-# 市价买入：市价买入 万科A 000002，1000 股
-python /root/.openclaw/workspace/skills/mx-moni/mx_moni.py "市价买入 000002 1000"
-
-# 限价卖出：卖出 贵州茅台 600519，价格 1750 元，100 股
-python /root/.openclaw/workspace/skills/mx-moni/mx_moni.py "卖出 600519 1750 100"
-
-# 市价卖出：市价卖出 万科A 000002，500 股
-python /root/.openclaw/workspace/skills/mx-moni/mx_moni.py "市价卖出 000002 500"
-
-# ========== 撤单操作 ==========
-# 撤销指定委托单
-python /root/.openclaw/workspace/skills/mx-moni/mx_moni.py "撤单 261030200000048829"
-
-# 一键撤销当日所有未成交委托
-python /root/.openclaw/workspace/skills/mx-moni/mx_moni.py "一键撤单"
-
-# ========== 经验交流发帖 ==========
-# 触发发帖（输入总结内容）
-python /root/.openclaw/workspace/skills/mx-moni/mx_moni.py "发一下操作帖"
-
-# 自动检测今日是否有操作，有操作则提示输入内容发帖
-python /root/.openclaw/workspace/skills/mx-moni/mx_moni.py --auto-post
-```
-
-## 使用说明
-
-- 脚本会自动识别自然语言中的股票代码、价格、数量，不需要拆解参数
-- 自动支持北交所 9 开头的股票代码
-- 自动处理价格小数位数（沪市2位，深市3位）
-- 所有操作结果会同时保存 JSON 和 TXT 文件到 `/root/.openclaw/workspace/mx_data/output/` 目录
+脚本使用内置 Python 和 `requests`，不需要 `curl` / `jq`。API 配置由能力中心注入。结果写入当前工作区的 `mx_data/output`，使用 `--output-dir` 可指定其他输出目录。业务失败返回非零退出码并保留原始响应；部分撤单失败也会报告失败，不自动重试写操作。

@@ -10,11 +10,14 @@
 
 | 项目     | 说明                                                                          |
 | -------- | ----------------------------------------------------------------------------- |
-| 所属服务 | `tencent-docs`                                                                |
+| 所属服务 | `doc-mcp`                                                                     |
+| 服务地址 | `https://docs.qq.com/api/v6/doc/mcp`                                          |
 | 工具前缀 | `doc.*`（如 `doc.insert_markdown`、`doc.get_outline`、`doc.find` 等）         |
-| 调用方式 | 与 tencent-docs 其他工具相同，`mcporter call "tencent-docs" "doc.<工具名>"`，无需额外配置 |
-| Token    | 使用 tencent-docs 统一 Token，完成授权（`references/auth.md`）后自动配置      |
+| 调用方式 | 通过 MCP 协议调用 doc-mcp 服务，使用与 tencent-docs 共享的 Authorization Token |
+| Token    | 与 tencent-docs / slide-mcp / sheet-mcp 共用同一 Token，完成授权（`references/auth.md`）后自动配置 |
 | 文档类型 | 仅支持 Word 文档类型（`doc_type: word`）                                      |
+
+> ⚠️ **所有 `doc.*` 工具均通过 `doc-mcp` 独立 MCP 服务调用**（`mcporter call "doc-mcp" "doc.<工具名>"`），与 `tencent-docs` 主服务平级。Token 共用，但工具调用走独立 endpoint。
 
 > ⚠️ **所有 `doc.*` 工具均支持 `file_id` / `file_url` 二选一**。若用户提供的是文档链接（形如 `https://docs.qq.com/doc/<file_id>`），可直接传 `file_url`，或先从链接末尾解析出 `file_id` 再调用。
 >
@@ -75,6 +78,7 @@
 | doc.insert_image | 在指定位置插入图片 |
 | doc.insert_page_break | 在指定位置插入分页符 |
 | doc.insert_table | 在指定位置插入表格 |
+| doc.delete_table | 删除整张表格 |
 | doc.insert_rows | 在指定表格中批量插入多行 |
 | doc.insert_cols | 在指定表格中批量插入多列 |
 | doc.insert_comment | 在指定范围插入批注 |
@@ -97,6 +101,7 @@
 | doc.get_paragraph_property | 读取指定位置所在段落的属性 |
 | doc.get_comments | 获取文档中所有批注 |
 | doc.resolve_document_structure | 获取文档完整结构树 |
+| doc.get_table_info | 获取指定位置所在表格的整体信息（行高/列宽/合并/各单元格文本+属性），表格写类工具的前置查询 |
 | doc.set_table_properties | 修改表格属性（边框、对齐、宽度、单元格内边距、染色） |
 | doc.set_page_number | 设置页码（在页脚中插入 PAGE 字段） |
 | doc.set_table_layout | 设置表格行高/列宽（支持 auto/manual 两种模式） |
@@ -104,6 +109,11 @@
 | doc.compare_documents | 对比两个文档的内容和格式差异 |
 | doc.create_with_markdown | 创建新 Word 文档并写入 Markdown 内容 |
 | doc.replace_bookmarks | 替换文档中书签标记范围的内容 |
+| doc.accept_all_revisions | 接受文档中的所有修订 |
+| doc.revert_revision | 反向指定版本号的 revision 改动（git revert 风格） |
+| doc.list_recent_ai_edits | 列出文档最近的 AI MCP 编辑记录，辅助按版本回退 |
+| doc.insert_math | 在指定位置插入由 LaTeX 渲染出的数学公式 |
+| doc.convert_to_html | 将整篇文档导出为语义化 HTML（标题/表格/字体/底纹等格式保真），用于结构化读取文档内容与样式 |
 
 ---
 
@@ -123,7 +133,8 @@
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `text` (string, 必填): 要查找的文本内容
 - `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
 
@@ -200,14 +211,15 @@
   "file_id": "doc_1234567890",
   "idx": 0,
   "level": "1",
-  "numbering_type": "1",
+  "type": "1",
   "numbering_lvl": "1",
   "indent_count": 0
 }
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 插入位置的索引，从 0 开始
 - `level` (string, 可选): 标题级别，取值：
   - `"0"`: 未指定（保持原样）
@@ -215,11 +227,12 @@
   - `"10"`: 正文（无标题）
   - `"11"`: 标题
   - `"12"`: 副标题
-- `numbering_type` (string, 可选): 编号类别，取值：
-  - `"0"`: 未知/无编号
+- `type` (string, 可选): 编号类别，取值：
+  - `"0"`: 无编号
   - `"1"`: 圆点列表（无序列表）
   - `"2"`: 数字编号列表（有序列表）
-- `numbering_lvl` (string, 可选): 编号级别，取值 `"1"` ~ `"9"`
+  - 当 `type="1"` 或 `"2"` 时必须同时传 `numbering_lvl`
+- `numbering_lvl` (string, 可选): 编号级别，取值 `"1"` ~ `"9"`（当 `type="1"` 或 `"2"` 时必填）
 - `indent_count` (integer, 可选): 缩进数量
 - `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
 
@@ -250,7 +263,8 @@
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `text` (string, 必填): 替换后的文本内容
 - `ranges` (array, 必填): 需要替换的文本范围列表，每个范围包含 `begin` 和 `end`
 - `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
@@ -282,7 +296,8 @@
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `old_text` (string, 必填): 要查找的原始文本
 - `new_text` (string, 必填): 替换后的新文本
 - `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
@@ -317,7 +332,8 @@
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `ranges` (array, 必填): 需要更新属性的文本范围列表，每个范围包含 `begin` 和 `end`
 - `property` (object, 必填): 要设置的文本属性，支持以下字段：
   - `bold` (bool, 可选): 是否加粗
@@ -327,6 +343,10 @@
   - `small_caps` (bool, 可选): 是否小型大写
   - `color` (string, 可选): 字体颜色，十六进制 RRGGBB 格式，如 "FF0000"
   - `background_color` (string, 可选): 背景颜色，十六进制 RRGGBB 格式，如 "FFFF00"
+  - `highlight` (string, 可选): 高亮颜色，如 "yellow"/"cyan"/"none"(清除)
+  - `font_size` (number, 可选): 字号，单位磅(pt)，如 12 表示 12pt
+  - `font_family` (string, 可选): 字体名，如 'Arial'/'宋体'
+  - `vertical_align` (string, 可选): 上下标：baseline/superscript/subscript
 - `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
 
 ### 返回值说明
@@ -358,7 +378,7 @@
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `ranges` (array, 必填): 段落范围列表，每项包含 `begin` 和 `end`（字符位置索引）
 - `jc` (string, 可选): 段落对齐方式：`left`（左对齐）/ `center`（居中）/ `right`（右对齐）/ `both`（两端对齐）/ `distribute`（分散对齐）
@@ -425,7 +445,8 @@
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 插入位置的索引，从 0 开始
 - `tasks` (array, 必填): 任务列表，支持一次插入多个任务，每个任务包含：
   - `state` (integer, 必填): 任务状态枚举值，不允许传递 0 值，取值：
@@ -526,7 +547,8 @@ python3 insert_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 插入位置的索引，从 0 开始
 - `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
 
@@ -558,7 +580,8 @@ python3 insert_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 插入位置的索引，从 0 开始
 - `rows` (integer, 必填): 表格行数
 - `cols` (integer, 必填): 表格列数
@@ -591,9 +614,10 @@ python3 insert_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `text` (string, 必填): 批注内容
-- `range` (object, 必填): 批注关联的文本范围，包含 `begin` 和 `end`
+- `range` (object, 必填): 批注关联的文本范围，格式为 `{"begin": 68, "end": 75}`。允许 `begin == end`（点锚批注）
 - `ref_id` (string, 可选): 评论ID，用于回复已有批注
 - `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
 
@@ -622,7 +646,8 @@ python3 insert_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
 
 ### 返回值说明
@@ -766,7 +791,8 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 插入位置的索引，从 0 开始
 - `base64_markdown` (string, ⭐ 首选): Markdown 内容的 base64 编码字符串。**推荐优先使用此参数**，agent 需要先将 Markdown 文本进行标准 base64 编码后传入。与 `markdown` 二选一，如果填写了 `base64_markdown` 则无需再填写 `markdown`
 - `markdown` (string, 备选): Markdown 格式的原始文本内容，与 `base64_markdown` 二选一。当未提供 `base64_markdown` 时使用此参数。支持以下语法：
@@ -812,7 +838,8 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
 
 ### 返回值说明
@@ -851,7 +878,8 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
 
 ### 返回值说明
@@ -931,7 +959,16 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
+- `mode` (string, 可选): 信息密度档位，默认 `compact`。取值：`outline`（骨架级）/ `compact`（轻量信号位）/ `full`（详情全回填）
+- `text_preview_length` (number, 可选): text_preview 字符上限。不传走 mode 默认值；0=关闭；上限 200
+- `include_highlights` (bool, 可选): compact/outline 下回填 highlight_spans 详情
+- `include_table_cells` (bool, 可选): compact/outline 下回填 Table.table_rows[].cells[]
+- `include_textbox_children` (bool, 可选): compact/outline 下回填 TextBox/CodeBlock/HighlightBlock.children[]
+- `idx` (integer, 可选): 字符位置索引（GCP 坐标）。传入则只返回包含该位置的单块，自动按 full 回填
+- `offset` (number, 可选): 顶层 nodes 起始下标，默认 0。idx 模式忽略
+- `limit` (number, 可选): 顶层 nodes 最大数量，默认 150；0=不分页。idx 模式忽略
 - `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
 
 ### 返回值说明
@@ -1079,7 +1116,7 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `ranges` (array, 必填): 段落范围列表，每项包含 `begin` 和 `end`（字符位置索引）
 - `jc` (string, 可选): 段落对齐方式：`left`（左对齐）/ `center`（居中）/ `right`（右对齐）/ `both`（两端对齐）/ `distribute`（分散对齐）
@@ -1116,7 +1153,7 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 要查询的字符位置（0-based），建议通过 `resolve_document_structure` 获取段落 `start_index`
 - `version_info` (object, 可选): 版本参数
@@ -1140,7 +1177,7 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 要查询的字符位置（0-based），会返回该位置所在段落的属性
 - `version_info` (object, 可选): 版本参数
@@ -1163,7 +1200,7 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `version_info` (object, 可选): 版本参数
 
@@ -1215,7 +1252,7 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 插入位置索引
 - `link` (string, 必填): 链接地址
@@ -1253,7 +1290,7 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `text` (string, 必填): 要写入的页眉文本内容
 - `section_index` (integer, 可选): 节索引（0-based），默认为 0
@@ -1290,7 +1327,7 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `text` (string, 必填): 要写入的页脚文本内容
 - `section_index` (integer, 可选): 节索引（0-based），默认为 0
@@ -1325,7 +1362,7 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 插入位置的字符索引
 - `code` (string, 必填): 代码内容（纯文本，支持多行）
@@ -1362,7 +1399,7 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 插入脚注/尾注引用标记的位置索引。应使用目标文本最后一个字符的位置
 - `type` (integer, 可选): 类型：`0`=脚注（默认），`1`=尾注
@@ -1398,10 +1435,10 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 目标段落的 `end_index`。新段落将插入到该段落之后
-- `text` (string, 可选): 要写入的段落文本（不包含换行）。允许为空字符串
+- `text` (string, 必填): 要写入的段落文本（不包含换行）。允许为空字符串
 - `level` (string, 可选): 标题级别：`0`=普通段落（默认），`1`~`9`=Heading1~Heading9
 - `type` (string, 可选): 编号类别：`0`=无编号（默认），`1`=圆点项目符号，`2`=数字编号(1、)，`3`=待办事项，`4`=数字编号(1.)
 - `numbering_lvl` (string, 可选): 编号级别（1~9），默认为 1。仅在 type=1 或 2 时生效
@@ -1439,7 +1476,7 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 分隔线上方段落的 `end_index`
 - `border_type` (string, 可选): 边框类型：`single`（单线，默认）、`thick`（粗线）、`dotted`（点线）、`dashed`（虚线）、`double`（双线）、`dotDash`（点划线）、`wave`（波浪线）等
@@ -1478,7 +1515,7 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 表格内任意 cell 的 GCP 位置（字符索引）
 - `alignment` (string, 可选): 表格对齐方式
@@ -1503,7 +1540,7 @@ python3 replace_image.py \
 ## 29. doc.insert_rows
 
 ### 功能说明
-在指定表格中批量插入多行。通过 `idx` 定位目标表格（表格内任意单元格的 GCP 位置），`rows` 为要插入的多行描述列表，支持一次插入多行，所有插入相对于原表格行号生效（引擎会自动按降序依次应用，避免索引偏移）。
+在指定表格中批量插入多行。通过 `idx` 定位目标表格（表格内任意单元格的 GCP 位置），`rows` 为要插入的多行描述列表（`row` 为 1-based 参考行号，基于原始表格），支持一次插入多行，所有插入相对于原表格行号生效（引擎会自动按降序依次应用，避免索引偏移）。
 
 ### 调用示例
 ```json
@@ -1517,11 +1554,11 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 表格内任意单元格的 GCP 位置
 - `rows` (array, 必填): 要插入的行列表，至少 1 项。每项包含：
-  - `row` (integer): 参考行号（0-based，相对于表格内部）
+  - `row` (integer): 参考行号（1-based，相对于表格内部，与 `get_table_info` 返回的 row 一致）
   - `insert_below` (boolean): `true` 表示在参考行下方插入，`false` 表示在参考行上方插入
 - `version_info` (object, 可选): 版本参数
 
@@ -1540,7 +1577,7 @@ python3 replace_image.py \
 ## 30. doc.insert_cols
 
 ### 功能说明
-在指定表格中批量插入多列。通过 `idx` 定位目标表格（表格内任意单元格的 GCP 位置），`cols` 为要插入的多列描述列表，支持一次插入多列，所有插入相对于原表格列号生效（引擎会自动按降序依次应用，避免索引偏移）。
+在指定表格中批量插入多列。通过 `idx` 定位目标表格（表格内任意单元格的 GCP 位置），`cols` 为要插入的多列描述列表（`col` 为 1-based 参考列号，基于原始表格），支持一次插入多列，所有插入相对于原表格列号生效（引擎会自动按降序依次应用，避免索引偏移）。
 
 ### 调用示例
 ```json
@@ -1554,11 +1591,11 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 表格内任意单元格的 GCP 位置
 - `cols` (array, 必填): 要插入的列列表，至少 1 项。每项包含：
-  - `col` (integer): 参考列号（0-based，相对于表格内部）
+  - `col` (integer): 参考列号（1-based，相对于表格内部，与 `get_table_info` 返回的 col 一致）
   - `insert_right` (boolean): `true` 表示在参考列右侧插入，`false` 表示在参考列左侧插入
 - `version_info` (object, 可选): 版本参数
 
@@ -1591,7 +1628,7 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `source_range` (object, 必填): 格式来源范围，包含 `begin` 和 `end`
 - `target_ranges` (array, 必填): 目标范围列表，每项包含 `begin` 和 `end`
@@ -1626,9 +1663,9 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 基准文档的 file_id，与 `file_url` 二选一
+- `file_id` (string, 可选): 基准文档的 file_id，与 `file_url` 二选一
 - `file_url` (string, 可选): 基准文档的文档链接，与 `file_id` 二选一
-- `other_file_id` (string, 必填): 要对比的另一个文档的 file_id，与 `other_file_url` 二选一
+- `other_file_id` (string, 可选): 要对比的另一个文档的 file_id，与 `other_file_url` 二选一
 - `other_file_url` (string, 可选): 要对比的另一个文档的文档链接，与 `other_file_id` 二选一
 - `compare_mode` (string, 可选): 对比模式：`content`（仅对比文本内容）、`format`（仅对比格式）、`all`（全部对比，默认值）
 - `version_info` (object, 可选): 版本参数
@@ -1646,29 +1683,315 @@ python3 replace_image.py \
 ## 33. doc.create_with_markdown
 
 ### 功能说明
-创建新 Word 文档并写入 Markdown 内容。一步完成文档创建和内容写入。
+用 Markdown 创建文档。用 Markdown 内容直接创建一篇新的 Word 文档，无需先调用 `manage.create_file` 再 `insert_markdown`，一步完成文档创建和内容写入。
 
-### 调用示例
+### Markdown 来源选择优先级（按推荐顺序）
+
+**方式一（⭐首选）：本地脚本（`create_with_markdown.py`）通过 HTTP 直接调用 MCP endpoint 创建文档。**
+无需把 Markdown base64 通过 MCP 通道透传，避免长 Markdown 触发上下文/传输限制，速度也更快。
+
+脚本不允许硬编码任何凭证，支持三种认证模式：
+1. **手动模式（`--auth`）**：手动传入 Authorization token（与调用方当前连接 MCP server 使用的同一 token）
+2. **环境变量模式**：从环境变量 `MCP_AUTH` 或 `AUTHORIZATION` 中自动读取（适用于沙箱环境）
+3. **直连模式（默认）**：自动从 WorkBuddy 连接器配置读取认证 headers，零配置直连
+
+`--mcp-url` 由调用方（agent）根据实际使用的端点传入：
+- SaaS 端: `https://saas.docs.qq.com/api/v6/open/agent/mcp`
+- C 端: `https://docs.qq.com/api/v6/doc/mcp`
+
+推荐使用流程：
+1. 准备好 Markdown 格式的文档内容，将其保存为 `<workspace>/.tmp/tencent_docs/<标题>.md` 文件；
+2. 调用本脚本，从返回值中提取 `file_url` 即可访问文档；
+3. 如需继续编辑，使用 `file_id`/`file_url` 和 `last_index` 调用其他 docengine 工具。
+
+调用示例：
+```bash
+# 手动 auth (兼容 C 端原始方式)
+python3 create_with_markdown.py \
+    --mcp-url "https://docs.qq.com/api/v6/doc/mcp" \
+    --auth "<your_mcp_authorization_token>" \
+    --markdown-path <workspace>/.tmp/tencent_docs/demo.md \
+    --title "演示文档"
+
+# 默认直连 (零配置，自动从 WorkBuddy 读取 token)
+python3 create_with_markdown.py \
+    --mcp-url "https://saas.docs.qq.com/api/v6/open/agent/mcp" \
+    --markdown-path <workspace>/.tmp/tencent_docs/demo.md \
+    --title "演示文档"
+
+# 沙箱环境 (authorization 在环境变量中，脚本自动读取)
+export MCP_AUTH="Bearer xxx"
+python3 create_with_markdown.py \
+    --mcp-url "https://docs.qq.com/api/v6/doc/mcp" \
+    --markdown-path <workspace>/.tmp/tencent_docs/demo.md \
+    --title "演示文档"
+```
+
+脚本完整代码（可直接落盘为 `create_with_markdown.py` 后执行）：
+```python
+#!/usr/bin/env python3
+"""通过 MCP HTTP 接口用 Markdown 创建腾讯文档（兜底方案）。
+
+支持三种认证模式:
+  1. 直连模式 (默认): 自动从 WorkBuddy 连接器配置读取 token，直连腾讯文档 API
+  2. 手动模式 (--auth): 手动传入 Authorization 头 (原始 C 端方式)
+  3. 环境变量模式: 从环境变量 MCP_AUTH / AUTHORIZATION 中读取 token (沙箱环境)
+
+--mcp-url 由调用方根据实际端点传入:
+  SaaS 端: https://saas.docs.qq.com/api/v6/open/agent/mcp
+  C 端:    https://docs.qq.com/api/v6/doc/mcp
+
+用法:
+  # 默认直连 (零配置，自动从 WorkBuddy 读取 token)
+  python3 create_with_markdown.py --mcp-url "https://saas.docs.qq.com/..." \
+      --markdown-path /tmp/demo.md --title "演示文档"
+
+  # 手动 auth (兼容 C 端原始方式)
+  python3 create_with_markdown.py --mcp-url "https://docs.qq.com/..." \
+      --auth "Bearer xxx" --markdown-path /tmp/demo.md --title "演示文档"
+
+  # 沙箱环境 (authorization 在环境变量中，脚本自动读取)
+  export MCP_AUTH="Bearer xxx"
+  python3 create_with_markdown.py --mcp-url "https://docs.qq.com/..." \
+      --markdown-path /tmp/demo.md --title "演示文档"
+"""
+
+import argparse
+import base64
+import glob
+import json
+import os
+import sys
+import urllib.request
+
+
+# ─── 默认路径常量 ───
+WORKBUDDY_HOME = os.path.expanduser("~/.workbuddy")
+CONNECTORS_DIR = os.path.join(WORKBUDDY_HOME, "connectors")
+
+# SaaS 端点特征 (用于判断工具名是否需要 doc. 前缀)
+SAAS_HOST = "saas.docs.qq.com"
+
+
+# ─── 配置自动发现 ───
+
+def discover_tdocs_auth():
+    """从 WorkBuddy 连接器配置自动读取腾讯文档的认证 headers。
+
+    只负责读取连接器配置中的 headers (credentials)，不负责 MCP URL。
+    URL 由调用方通过 --mcp-url 传入。
+
+    返回 headers_dict 或 None。
+    """
+    if not os.path.isdir(CONNECTORS_DIR):
+        return None
+
+    # 遍历连接器实例目录
+    for instance_dir in glob.glob(os.path.join(CONNECTORS_DIR, "*")):
+        if not os.path.isdir(instance_dir):
+            continue
+
+        states_file = os.path.join(instance_dir, "connector-states.json")
+        mcp_file = os.path.join(instance_dir, "mcp.json")
+
+        if not os.path.isfile(states_file) or not os.path.isfile(mcp_file):
+            continue
+
+        try:
+            with open(states_file, "r") as f:
+                states = json.load(f)
+            # 检查是否启用了 tencent-docs
+            if "tencent-docs" not in states.get("enabled", []):
+                continue
+
+            with open(mcp_file, "r") as f:
+                mcp_cfg = json.load(f)
+
+            tdocs = mcp_cfg.get("mcpServers", {}).get("connector:tencent-docs", {})
+
+            # 从 connector-states.json 读取最新的 header overrides
+            header_overrides = states.get("headerOverrides", {}).get("tencent-docs", {})
+
+            # 合并：静态 headers + 运行时 header overrides (overrides 优先)
+            static_headers = tdocs.get("headers", {})
+            headers = {**static_headers, **header_overrides}
+
+            return headers
+
+        except Exception:
+            continue
+
+    return None
+
+
+def discover_env_auth():
+    """从环境变量中读取 Authorization token (适用于沙箱环境)。
+
+    依次尝试：MCP_AUTH → AUTHORIZATION
+    返回 token 字符串或 None。
+    """
+    for env_key in ("MCP_AUTH", "AUTHORIZATION"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            return val
+    return None
+
+
+# ─── MCP 调用 ───
+
+def call_tool_direct(mcp_url, headers, tool_name, tool_args):
+    """直连腾讯文档 MCP (使用从配置读取的认证头)。"""
+    payload = {
+        "jsonrpc": "2.0",
+        "method": "tools/call",
+        "params": {"name": tool_name, "arguments": tool_args},
+        "id": 1,
+    }
+    req_headers = {"Content-Type": "application/json", **headers}
+    req = urllib.request.Request(
+        mcp_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=req_headers,
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        body = resp.read().decode("utf-8")
+        print(body)
+        try:
+            if json.loads(body).get("error"):
+                sys.exit(1)
+        except Exception:
+            pass
+
+
+def call_tool_manual(mcp_url, auth, tool_name, tool_args):
+    """手动传入 Authorization 头调用 (C 端原始方式 / 环境变量模式)。"""
+    payload = {
+        "jsonrpc": "2.0",
+        "method": "tools/call",
+        "params": {"name": tool_name, "arguments": tool_args},
+        "id": 1,
+    }
+    req = urllib.request.Request(
+        mcp_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": auth,
+        },
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        body = resp.read().decode("utf-8")
+        print(body)
+        try:
+            if json.loads(body).get("error"):
+                sys.exit(1)
+        except Exception:
+            pass
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="通过 MCP HTTP 接口用 Markdown 创建腾讯文档",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
+    )
+    parser.add_argument("--mcp-url", default="",
+                        help="MCP endpoint URL (必填，如 https://docs.qq.com/api/v6/doc/mcp)")
+    parser.add_argument("--auth", default="",
+                        help="手动传入 Authorization 头 (如 'Bearer xxx')，跳过自动发现")
+    parser.add_argument("--markdown-path", required=True,
+                        help="本地 Markdown 文件绝对路径")
+    parser.add_argument("--title", default="", help="文档标题（可选）")
+    parser.add_argument("--extra-args", default="{}",
+                        help="其它可选参数 JSON（预留）")
+    args = parser.parse_args()
+
+    # ── 确定 MCP URL ──
+    if not args.mcp_url:
+        print("Error: --mcp-url is required", file=sys.stderr)
+        sys.exit(1)
+    mcp_url = args.mcp_url
+
+    # 根据 URL 判断端点类型：SaaS 端点 (saas.docs.qq.com) 工具名需要 "doc." 前缀
+    is_saas = SAAS_HOST in mcp_url
+    tool_name = "doc.create_with_markdown" if is_saas else "create_with_markdown"
+
+    # ── 确定认证模式 ──
+    auth_token = args.auth
+
+    if auth_token:
+        # 模式 1: 手动传入 --auth
+        print(f"[*] Mode: manual auth -> {mcp_url}", file=sys.stderr)
+    else:
+        # 模式 2: 尝试从环境变量读取 (沙箱环境)
+        auth_token = discover_env_auth()
+        if auth_token:
+            print(f"[*] Mode: env auth (from environment variable) -> {mcp_url}",
+                  file=sys.stderr)
+
+    if auth_token:
+        # 使用手动/环境变量模式
+        call_fn = call_tool_manual
+        call_kwargs = {"mcp_url": mcp_url, "auth": auth_token}
+    else:
+        # 模式 3: 直连模式 (从 WorkBuddy 连接器配置自动发现)
+        headers = discover_tdocs_auth()
+        if not headers:
+            print("Error: 无法自动发现认证信息。请使用以下任一方式提供认证：\n"
+                  "  1. --auth 手动传入 Authorization token\n"
+                  "  2. 设置环境变量 MCP_AUTH 或 AUTHORIZATION\n"
+                  "  3. 在 WorkBuddy 中连接腾讯文档连接器",
+                  file=sys.stderr)
+            sys.exit(1)
+        call_fn = call_tool_direct
+        call_kwargs = {"mcp_url": mcp_url, "headers": headers}
+        print(f"[*] Mode: direct (auto-auth from WorkBuddy) -> {mcp_url}",
+              file=sys.stderr)
+
+    # ── 读取 Markdown 并编码 ──
+    with open(args.markdown_path, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode("utf-8")
+
+    tool_args = json.loads(args.extra_args)
+    tool_args["base64_markdown"] = b64
+    if args.title:
+        tool_args["title"] = args.title
+
+    # ── 调用 MCP ──
+    call_fn(tool_name=tool_name, tool_args=tool_args, **call_kwargs)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+**方式二（兜底）：直接传 `base64_markdown`** —— 仅适合 Markdown 体积较小的场景；若 base64 超出 MCP 单次传输限制会失败，此时请回退到方式一脚本调用。手动 base64 编码方法：
+```bash
+mkdir -p <workspace>/.tmp/tencent_docs
+base64 -w 0 <workspace>/.tmp/tencent_docs/<标题>.md > <workspace>/.tmp/tencent_docs/encoded_<标题>.txt
+# macOS 无需 -w 0
+```
+再用 `read_file` 读取 `encoded_<标题>.txt` 获取 base64 内容传入 `base64_markdown`。
+
+### 调用示例（方式二直接传参）
 ```json
 {
-  "title": "我的新文档",
-  "markdown": "# 标题\n\n这是正文内容",
-  "folder_id": "folder_123"
+  "base64_markdown": "IyDmoIfpopgKCui/meaYr+S4gOautSoq5Yqg57KXKirmlofmnKzjgII=",
+  "title": "我的新文档"
 }
 ```
 
 ### 参数说明
-- `title` (string, 必填): 文档标题
-- `markdown` (string, 可选): Markdown 格式的文本内容，与 `base64_markdown` 二选一
-- `base64_markdown` (string, 可选): Markdown 内容的 base64 编码字符串，与 `markdown` 二选一（推荐）
-- `folder_id` (string, 可选): 目标文件夹 ID，不传则创建在根目录
+- `base64_markdown` (string, 必填): base64 编码的 Markdown 内容（兜底方式二，仅适合短 Markdown）。长 Markdown 请优先使用方式一的本地脚本
+- `title` (string, 可选): 文档标题
 
 ### 返回值说明
 ```json
 {
   "file_id": "new_doc_file_id",
-  "url": "https://docs.qq.com/doc/new_doc_file_id",
-  "title": "我的新文档"
+  "file_url": "https://docs.qq.com/doc/new_doc_file_id",
+  "title": "我的新文档",
+  "last_index": 100
 }
 ```
 
@@ -1690,7 +2013,7 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `file_name` (string, 必填): 附件文件名，如 "报告.pdf"
 - `size` (integer, 必填): 附件大小，单位字节
@@ -1727,7 +2050,7 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 插入位置索引
 - `object_key` (string, 必填): 文件标识 key，从 `pre_insert_attachment` 返回
@@ -1769,7 +2092,7 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `idx` (integer, 必填): 插入位置索引
 - `html_text` (string, 必填): HTML 内容
@@ -1805,15 +2128,15 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `start_idx` (integer, 必填): 替换文本的开始位置
 - `end_idx` (integer, 必填): 替换文本的结束位置
 - `abstract_num_id` (string, 建议必填): 编号模板 ID，一般传 `"1"`
 - `p_idx` (integer, 可选): 当前段落的结束位置
 - `property` (object, 可选): 段落属性
-- `type` (string, 可选): 编号类别
-- `numbering_lvl` (string, 可选): 编号级别
+- `type` (string, 必填): 编号类别
+- `numbering_lvl` (string, 必填): 编号级别
 - `version_info` (object, 可选): 版本参数
 
 ### 返回值说明
@@ -1937,7 +2260,7 @@ python3 replace_image.py \
 ```
 
 ### 参数说明
-- `file_id` (string, 必填): 文档唯一标识符，与 `file_url` 二选一
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
 - `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
 - `samples` (array, 必填): 书签替换样本列表，每个元素包含：
   - `bookmark_name` (string): 书签名
@@ -2079,6 +2402,318 @@ python3 replace_image.py \
 2. 根据返回的 pos（作为 idx）和 url/id（作为 old_url/old_id）定位目标图片
 3. 调用 doc.replace_image 传入对应参数完成图片替换
 ```
+
+---
+
+## 41. doc.get_table_info
+
+### 功能说明
+获取指定位置 `idx` 所在表格的整体信息。返回表格行高 / 列宽 / 合并情况 / 各单元格文本 + 属性，是 `doc.set_table_layout` / `doc.set_table_properties` / `doc.insert_rows` / `doc.insert_cols` 等表格写类工具的「前置查询」。
+
+> ⚠️ `idx` 必须落在表格内部；若不确定，先用 `doc.resolve_document_structure` 找到 `type == "Table"` 的节点，再用其 `cells[].start_index` 作为 `idx`。
+
+### 调用示例
+```json
+{
+  "file_id": "doc_1234567890",
+  "idx": 25
+}
+```
+
+### 参数说明
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
+- `idx` (integer, 必填): 表格内任意 GCP 索引（cell 内字符位置 / cell 起止 / 表格起止均可）
+- `version_info` (object, 可选): 版本参数
+
+### 返回值说明
+```json
+{
+  "table": {
+    "found": true,
+    "start_index": 20,
+    "end_index": 80,
+    "row_count": 3,
+    "col_count": 4,
+    "has_alignment": true,
+    "alignment": "left",
+    "has_width": true,
+    "width_type": "dxa",
+    "width_value": 8640,
+    "has_style": false,
+    "style_name": "",
+    "has_cell_margin_top": true,
+    "cell_margin_top": 0,
+    "has_cell_margin_left": true,
+    "cell_margin_left": 108,
+    "has_cell_margin_bottom": true,
+    "cell_margin_bottom": 0,
+    "has_cell_margin_right": true,
+    "cell_margin_right": 108,
+    "rows": [
+      {
+        "row": 1,
+        "start_index": 21,
+        "end_index": 35,
+        "has_height": false,
+        "height_pt": 0,
+        "has_height_rule": false,
+        "height_rule": ""
+      }
+    ],
+    "cells": [
+      {
+        "row": 1,
+        "col": 1,
+        "start_index": 22,
+        "end_index": 28,
+        "grid_span": 1,
+        "v_merge": "",
+        "has_width": true,
+        "width_type": "dxa",
+        "width_value": 2160,
+        "has_background_color": false,
+        "background_color": "",
+        "text": "标题",
+        "text_property": {"bold": true},
+        "paragraph_property": {"alignment": "center"}
+      }
+    ]
+  },
+  "version": 12,
+  "trace_id": "trace_1234567890"
+}
+```
+
+### 推荐使用流程
+1. 调用 `doc.resolve_document_structure` 获取文档结构树，找到目标表格的 `cells[0].start_index`
+2. 以该值为 `idx`，调用 `doc.get_table_info` 拿到完整表格信息
+3. 根据返回的 `row_count` / `col_count` / 各 `cells[]` 的 `start_index`，再调 `doc.set_table_properties` / `doc.set_table_layout` / `doc.insert_rows` / `doc.insert_cols` 做后续修改
+
+---
+
+## 42. doc.delete_table
+
+### 功能说明
+删除 Word 文档中的整张表格。`idx` 只需传表格内任意位置（包括表头/表尾占位、任一单元格位置）。删除后表格后面的内容位置会发生偏移，请谨慎使用，需要先获取用户确认再使用。
+
+### 调用示例
+```json
+{
+  "file_id": "doc_1234567890",
+  "idx": 25
+}
+```
+
+### 参数说明
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
+- `idx` (integer, 必填): 表格内任意位置索引，可以是 tblBegin / tblEnd 占位本身、也可以是任一单元格的起始位置；后端会自动反查整张表范围
+- `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
+
+### 返回值说明
+```json
+{
+  "base_version": 1,
+  "new_version": 2,
+  "trace_id": "trace_1234567890",
+  "err_msg": ""
+}
+```
+
+---
+
+## 43. doc.accept_all_revisions
+
+### 功能说明
+接受 Word 文档中的所有修订。
+
+### 调用示例
+```json
+{
+  "file_id": "doc_1234567890"
+}
+```
+
+### 参数说明
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
+- `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
+
+### 返回值说明
+```json
+{
+  "base_version": 1,
+  "new_version": 2,
+  "trace_id": "trace_1234567890",
+  "err_msg": ""
+}
+```
+
+---
+
+## 44. doc.revert_revision
+
+### 功能说明
+反向指定版本号（`target_version`）的 revision 改动。采用 git revert 风格：取目标 revision 的反向命令，与之后的 revisions 做 OT 冲突处理后，作为新 revision 写入文档；不会真正删除任何历史 revision。
+
+失败原因可能是：
+1. 目标 revision 包含暂不支持反向计算的 mutation 类型
+2. 反向命令在当前文档上无法合法执行
+3. 目标 revision 的全部改动已被后续编辑覆盖
+
+### 调用示例
+```json
+{
+  "file_id": "doc_1234567890",
+  "target_version": 5
+}
+```
+
+### 参数说明
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
+- `target_version` (number, 必填): 待反向的目标 revision 版本号，必须 > 0 且 <= 当前最新版本
+- `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
+
+### 返回值说明
+```json
+{
+  "base_version": 1,
+  "new_version": 2,
+  "trace_id": "trace_1234567890",
+  "err_msg": ""
+}
+```
+
+---
+
+## 45. doc.list_recent_ai_edits
+
+### 功能说明
+列出文档最近的 AI MCP 编辑记录，辅助按版本回退。返回每条记录的 version + tool_name + time（按时间倒序）。
+
+**典型用法**：当用户要求"撤销刚才的 X 操作"（如删图、插表）时：
+1. 先调本工具（limit 默认 10），拿到最近若干次 AI 编辑
+2. 在返回列表中按 tool_name 与用户描述匹配（replace_image=换图 / insert_text=插文字 ...），找到目标 version
+3. 调 `revert_revision`（file_id, target_version=匹配到的 version）完成回退
+
+**限制**：
+- 仅记录 AI 通过 MCP 工具产生的编辑，前端用户的手动编辑不在内
+- Redis 存储，7 天 TTL；每个文档最多保留最近 200 条，超出会自动淘汰最早的
+- limit 缺省 10，上限 50；tool_name 字段为可选过滤（精确匹配，例如 "doc_replace_image"）
+
+### 调用示例
+```json
+{
+  "file_id": "doc_1234567890",
+  "limit": 10
+}
+```
+
+### 参数说明
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
+- `limit` (number, 可选): 返回记录数，缺省 10，最大 50
+- `tool_name` (string, 可选): 按工具名精确过滤（例如 "doc_replace_image" 只看换图记录）
+- `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
+
+### 返回值说明
+```json
+{
+  "edits": [
+    {
+      "version": 5,
+      "tool_name": "doc_insert_text",
+      "time": "2024-01-01T12:00:00Z"
+    }
+  ]
+}
+```
+
+---
+
+## 46. doc.insert_math
+
+### 功能说明
+在指定位置插入由 LaTeX 渲染出的数学公式。引擎将 LaTeX 解析为 OOXML OMML 后展开为完整公式。
+
+支持常用 LaTeX 语法：`\frac{1}{2}`（分式）、`x^{2}`（上标）、`\sqrt{x+1}`（根号）、`\sum_{i=1}^{n} i`（求和）、`\begin{matrix}1 & 2\\3 & 4\end{matrix}`（矩阵）等。
+
+**行为**：插入按 OMML 结构展开的占位符序列 + 公式文本字面 + 各层 CTOMathPr 属性（分式 f、根号 rad、上下标 sSup/sSub、N 元运算 nary、矩阵 m、参数 e/num/den/sup/sub 等）。公式总长由实际 OMML 结构决定，下一个可写位置由 `last_index` 字段返回。
+
+**错误处理**：latex 为空 / 语法错误 / OMML 解析失败 ⇒ 返回错误，不会写入文档。
+
+### 调用示例
+```json
+{
+  "file_id": "doc_1234567890",
+  "idx": 10,
+  "latex": "\\frac{1}{2}"
+}
+```
+
+### 参数说明
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
+- `idx` (integer, 必填): 公式插入位置（GCP 字符索引）
+- `latex` (string, 必填): LaTeX 数学表达式（非空）。支持常用语法：`\frac{a}{b}`（分式）、`x^{2}`（上标）、`x_{i}`（下标）、`\sqrt{x}`（根号）、`\sum_{i=1}^{n}`（求和）、`\int`（积分）、`\alpha`/`\beta`（希腊字母）、嵌套结构如 `\frac{x^{2}}{\sqrt{y+1}}`
+- `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
+
+### 返回值说明
+```json
+{
+  "base_version": 1,
+  "new_version": 2,
+  "last_index": 25,
+  "trace_id": "trace_1234567890",
+  "err_msg": ""
+}
+```
+- `last_index` (int64): 公式插入后的下一个可写位置索引
+
+---
+
+## 47. doc.convert_to_html
+
+### 功能说明
+将整篇 Word 文档导出为语义化 HTML，用于结构化读取文档内容与样式（典型用途：提取源文档格式特征、参考样式生成新文档）。
+
+**输出形态**：完整 HTML 文档（`<html><head>…</head><body>…</body></html>`）。head 含 meta 声明；body 为语义化标签 + 内联样式，格式保真：
+- 标题层级 → `<h1>`..`<h6>`
+- 表格 → `<table>/<tr>/<td>`（含 `colspan` 横向合并、边框、单元格底纹 `background-color`）
+- 字体 → `font-family`（中文字体名完整不截断）、`font-size`
+- 段落对齐/缩进 → `text-align`、`text-indent`、行高/间距等内联样式
+
+**图片说明**：文档中的图片在输出 HTML 中为 `<img src="docx:/word/media/xxx.png">` 形态的包内路径占位引用——不含图片二进制，src 不是可直接访问的 URL。需要图片资产（服务端 URL 列表）请配合 `doc.get_images`。
+
+**体积提示**：输出体积与文档大小正相关，超大文档的 HTML 可能超出单次响应限制。
+
+与 `doc.insert_html_content` 互为逆向操作：本工具 doc→HTML，`doc.insert_html_content` 为 HTML→doc。
+
+### 调用示例
+```json
+{
+  "file_id": "doc_1234567890"
+}
+```
+
+### 参数说明
+- `file_id` (string, 可选): 文档唯一标识符，与 `file_url` 二选一
+- `file_url` (string, 可选): 腾讯文档的文档链接，与 `file_id` 二选一
+- `version_info` (object, 可选): 版本参数，详见《通用说明 > 版本参数》
+
+### 返回值说明
+```json
+{
+  "read_result": {
+    "version": 3,
+    "trace_id": "trace_1234567890"
+  },
+  "html": "<html><head>…</head><body><h1 …>…</h1>…</body></html>"
+}
+```
+- `html` (string): 完整语义化 HTML 文档
 
 ---
 

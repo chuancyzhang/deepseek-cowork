@@ -13,13 +13,33 @@
     "category": "docs_knowledge",
     "short_name": "腾讯文档",
     "summary": "读取、搜索、创建和编辑腾讯文档内容。",
-    "examples": ["读取腾讯文档", "导入本地文件", "创建在线演示"],
+    "examples": [
+      "读取腾讯文档",
+      "导入本地文件",
+      "创建在线演示"
+    ],
     "access_note": "会访问你授权的腾讯文档空间；创建、导入或修改内容前仍需明确确认。"
   },
-  "tags": ["tencent docs", "docs.qq.com", "mcp", "document", "腾讯文档"],
-  "triggers": ["腾讯文档", "docs.qq.com", "Tencent Docs", "新建腾讯文档", "编辑腾讯文档", "搜索腾讯文档", "文档上云"],
+  "tags": [
+    "tencent docs",
+    "docs.qq.com",
+    "mcp",
+    "document",
+    "腾讯文档"
+  ],
+  "triggers": [
+    "腾讯文档",
+    "docs.qq.com",
+    "Tencent Docs",
+    "新建腾讯文档",
+    "编辑腾讯文档",
+    "搜索腾讯文档",
+    "文档上云"
+  ],
   "anti_triggers": [],
-  "tool_refs": ["run_skill_script"],
+  "tool_refs": [
+    "run_skill_script"
+  ],
   "references": [
     "references/auth.md",
     "references/workflows.md",
@@ -27,27 +47,25 @@
     "references/docengine_references.md",
     "references/slide_references.md",
     "references/slideengine_references.md",
-    "references/smartsheet_references.md"
+    "references/smartsheet_references.md",
+    "references/ocr_references.md",
+    "slide/entry.md",
+    "doc/entry.md",
+    "sheet/entry.md",
+    "form/entry.md"
   ],
   "script_refs": [
-    "setup.sh",
-    "import_file.sh",
+    "import_file.py",
     "aipage_pack.js",
-    "ocr.js",
-    "generate_slide.js"
+    "ocr.py",
+    "generate_slide.py"
   ],
   "script_entries": [
     {
-      "name": "setup",
-      "path": "setup.sh",
-      "runtime": "bash",
-      "description": "Configure mcporter for the Tencent Docs MCP services. Pass args ['tdoc_set_token', '<token>'] to configure a known token."
-    },
-    {
       "name": "import_file",
-      "path": "import_file.sh",
-      "runtime": "bash",
-      "description": "Import a local file into Tencent Docs through pre_import and async_import."
+      "path": "import_file.py",
+      "runtime": "python",
+      "description": "Upload a local file via pre_import and return the file metadata for manage.async_import."
     },
     {
       "name": "aipage_pack",
@@ -57,15 +75,15 @@
     },
     {
       "name": "ocr",
-      "path": "ocr.js",
-      "runtime": "node",
-      "description": "Run local image OCR helper through the Tencent Docs MCP OCR workflow."
+      "path": "ocr.py",
+      "runtime": "python",
+      "description": "Encode local images in-process and call OCR extract, toword or toexcel."
     },
     {
       "name": "generate_slide",
-      "path": "generate_slide.js",
-      "runtime": "node",
-      "description": "Create Tencent Docs slides through the slide MCP workflow."
+      "path": "generate_slide.py",
+      "runtime": "python",
+      "description": "Submit an AI slide task or resume progress with --poll-only --session_id; preserves session_id on timeout."
     }
   ],
   "config_fields": [
@@ -81,8 +99,66 @@
   "python_dependencies": [],
   "node_dependencies": [],
   "workflow": [
-    "Use this skill for Tencent Docs requests only.",
-    "Run the setup script before MCP calls if mcporter has not been configured.",
-    "Use the bundled references to choose the correct Tencent Docs MCP tool family."
+    "Save the Tencent Docs token in Cowork capability settings; the host manages five HTTP MCP services.",
+    "Use tool_search to discover the relevant service tools before calling them.",
+    "Use native Python script entries for import, OCR and legacy AI slide generation; never configure or launch mcporter."
+  ],
+  "execution_surface": "tool_refs",
+  "mcp_server_presets": [
+    {
+      "id": "tencent-docs",
+      "name": "腾讯文档通用",
+      "transport": "streamable_http",
+      "url": "https://docs.qq.com/openapi/mcp",
+      "headers": {
+        "Authorization": "{{TENCENT_DOCS_TOKEN}}"
+      },
+      "timeout_seconds": 120,
+      "enabled": true
+    },
+    {
+      "id": "tencent-docs-slide",
+      "name": "腾讯文档 PPT",
+      "transport": "streamable_http",
+      "url": "https://docs.qq.com/api/v6/slide/mcp",
+      "headers": {
+        "Authorization": "{{TENCENT_DOCS_TOKEN}}"
+      },
+      "timeout_seconds": 120,
+      "enabled": true
+    },
+    {
+      "id": "tencent-docs-doc",
+      "name": "腾讯文档 Word",
+      "transport": "streamable_http",
+      "url": "https://docs.qq.com/api/v6/doc/mcp",
+      "headers": {
+        "Authorization": "{{TENCENT_DOCS_TOKEN}}"
+      },
+      "timeout_seconds": 120,
+      "enabled": true
+    },
+    {
+      "id": "tencent-docs-sheet",
+      "name": "腾讯文档 Excel",
+      "transport": "streamable_http",
+      "url": "https://docs.qq.com/api/v6/sheet/mcp",
+      "headers": {
+        "Authorization": "{{TENCENT_DOCS_TOKEN}}"
+      },
+      "timeout_seconds": 120,
+      "enabled": true
+    },
+    {
+      "id": "tencent-docs-form",
+      "name": "腾讯文档收集表",
+      "transport": "streamable_http",
+      "url": "https://docs.qq.com/api/v6/form/mcp",
+      "headers": {
+        "Authorization": "{{TENCENT_DOCS_TOKEN}}"
+      },
+      "timeout_seconds": 120,
+      "enabled": true
+    }
   ]
 }

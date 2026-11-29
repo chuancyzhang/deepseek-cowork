@@ -38,8 +38,9 @@ class TestWecomCapabilityPackage(unittest.TestCase):
         self.assertFalse(manifest["default_enabled"])
         self.assertEqual(manifest["presentation"]["category"], "docs_knowledge")
         self.assertEqual(manifest["authorization"], {"provider": "wecom_cli", "required": True})
-        self.assertEqual(manifest["tool_refs"], ["wecom_reference_read", "wecom_cli"])
-        self.assertIn("7865dca", (SKILL_ROOT / "SOURCE.md").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["tool_refs"], ["wecom_reference_read", "wecom_cli", "run_skill_script"])
+        self.assertEqual(manifest["execution_surface"], "tool_refs")
+        self.assertIn("cae8a5befac67d96bfe573b1675c5faab474758e", (SKILL_ROOT / "SOURCE.md").read_text(encoding="utf-8"))
         self.assertIn("MIT License", (SKILL_ROOT / "LICENSE").read_text(encoding="utf-8"))
 
     def test_tools_register_only_after_the_optional_capability_is_enabled(self):
@@ -81,6 +82,42 @@ class TestWecomCapabilityPackage(unittest.TestCase):
             payload = json.loads(self.impl.wecom_reference_read(path))
             self.assertEqual(payload["status"], "incomplete", path)
             self.assertEqual(payload["error"]["code"], "wecom_reference_invalid_path")
+
+    def test_scoped_word_helper_runs_without_changing_cli_execution_surface(self):
+        from core.skill_manager import SkillManager
+        from core.execution_authorization import ExecutionAuthorization
+
+        class Config:
+            def is_skill_enabled(self, name, default_enabled=True):
+                return name == "wecom-unified" or default_enabled
+            def get_mcp_servers(self):
+                return []
+            def get(self, key, default=None):
+                return default
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"COWORK_APP_DATA_DIR": directory}):
+            manager = SkillManager(workspace_dir=directory, config_manager=Config(), prepare_dependencies=False)
+            record = manager.skill_records["wecom-unified"]
+            payload = manager._skill_search_payload(record, 1)
+            self.assertEqual(payload["execution_surface"], "tool_refs")
+            self.assertNotEqual(payload["preferred_tool"], "run_skill_script")
+            spec_path = Path(directory) / "report.jsonl"
+            spec_path.write_text(json.dumps({"action": "add_paragraph", "params": {"text": "Word smoke"}}), encoding="utf-8")
+            context = {"run_context": {"mode": "execution", "allowed_skill_names": ["wecom-unified"]},
+                       "execution_authorization": ExecutionAuthorization("word-test", "run", True, directory)}
+            self.assertFalse(manager._is_tool_allowed_by_skill_scope("bash", context["run_context"]))
+            rejected = manager.call_tool("run_skill_script", {"skill_name": "data-analysis", "script_name": "execute_notebook"}, context)
+            self.assertIn("不允许", str(rejected))
+            result = manager.call_tool("run_skill_script", {"skill_name": "wecom-unified", "script_name": "build_docx", "args": [str(spec_path)]}, context)
+            self.assertIsInstance(result, str, result)
+            self.assertFalse(result.startswith("Error:"), result)
+            self.assertTrue(json.loads(result)["ok"], result)
+            from docx import Document
+            output = Path(directory) / "docx" / "report.docx"
+            self.assertEqual(Document(output).paragraphs[0].text, "Word smoke")
+            result = manager.call_tool("run_skill_script", {"skill_name": "wecom-unified", "script_name": "build_docx", "args": [str(spec_path)]}, context)
+            self.assertTrue(json.loads(result)["ok"], result)
+            self.assertEqual(len(list(output.parent.glob("*.docx"))), 2)
 
     def test_dialog_auth_commands_and_shell_strings_are_rejected(self):
         shell_payload = json.loads(self.impl.wecom_cli("wecom-cli identity whoami"))

@@ -2,7 +2,7 @@
 
 import logging
 
-from core.skillhub import SkillHubClient, identifier, preferred_version, read_origin
+from core.skillhub import SkillHubClient, identifier, preferred_version, read_origin, skill_url
 
 
 log = logging.getLogger("cowork.skillhub_skill")
@@ -62,11 +62,14 @@ def _local_skill(skill, manager, context, origin=None):
     }
 
 
-def _installation(slug, inventory, manager, context):
+def _installation(slug, namespace, inventory, manager, context):
     installed = []
     same_name = []
+    unresolved = []
     for skill, origin in inventory:
-        if origin and origin.get("slug") == slug:
+        if origin and origin.get("slug") == slug and not origin.get("namespace"):
+            unresolved.append(_local_skill(skill, manager, context, origin))
+        elif origin and origin.get("slug") == slug and origin.get("namespace") == namespace:
             installed.append(_local_skill(skill, manager, context, origin))
         elif skill["name"].casefold() == slug.casefold():
             same_name.append(_local_skill(skill, manager, context, origin))
@@ -74,6 +77,7 @@ def _installation(slug, inventory, manager, context):
         "installed": bool(installed),
         "installed_skills": installed,
         "same_name_local_skills": same_name,
+        "unresolved_source_skills": unresolved,
         "installation_hint": (
             "优先使用已安装能力；不可用时按本地状态处理。" if installed
             else "未找到此 SkillHub 来源的安装。先核对同名本地能力；确需新技能时询问是否安装使用。"
@@ -119,13 +123,15 @@ def search_skillhub(query, page=1, _context=None):
         skills = []
         for item in data["skills"]:
             slug = item["slug"]
+            namespace = item.get("namespace") or ""
             skills.append({
                 "slug": slug,
+                "namespace": namespace,
                 "name": item["name"],
                 "summary": item.get("description_zh") or item.get("description") or "",
                 "version": item.get("version") or "",
-                "url": "https://skillhub.cn/skills/" + identifier(slug),
-                **_installation(slug, inventory, manager, context),
+                "url": skill_url(slug, namespace),
+                **_installation(slug, namespace, inventory, manager, context),
             })
         _log_event("search_done", context, count=len(skills), total=data["total"])
         return {
@@ -142,7 +148,7 @@ def search_skillhub(query, page=1, _context=None):
         return _error(exc, context, "search", phase)
 
 
-def get_skillhub_skill(slug, _context=None):
+def get_skillhub_skill(slug, namespace, _context=None):
     context = _context if isinstance(_context, dict) else {}
     phase = "validation"
     _log_event("detail_submit", context)
@@ -150,28 +156,30 @@ def get_skillhub_skill(slug, _context=None):
         if not isinstance(slug, str) or not slug.strip():
             raise ValueError("请提供搜索结果中的准确 SkillHub slug。")
         slug = slug.strip()
-        encoded_slug = identifier(slug)
+        identifier(slug)
+        namespace = identifier(namespace)
         manager = _context_manager(context)
         phase = "local_inventory"
         inventory = _installed_inventory(manager)
         phase = "remote_detail"
         _log_event("detail_start", context, slug=slug)
-        data = SkillHubClient().detail(slug)
+        data = SkillHubClient().detail(slug, namespace)
         skill = data["skill"]
         latest = data.get("latestVersion") or {}
         phase = "local_status"
-        installation = _installation(slug, inventory, manager, context)
+        installation = _installation(slug, namespace, inventory, manager, context)
         _log_event("detail_done", context, slug=slug, installed=installation["installed"])
         return {
             "ok": True,
             "status": "ok",
             "slug": slug,
+            "namespace": namespace,
             "name": skill["displayName"],
             "summary": skill.get("summary_zh") or skill.get("summary") or "",
             "latest_version": preferred_version(data),
             "changelog": latest.get("changelog") or "",
             "owner": (data.get("owner") or {}).get("handle") or "",
-            "url": "https://skillhub.cn/skills/" + encoded_slug,
+            "url": skill_url(slug, namespace),
             **installation,
             "install_path": "AI 能力商城 → SkillHub → 搜索此 slug → 查看详情并安装；再到我的能力开启和配置。",
         }

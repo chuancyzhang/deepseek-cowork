@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
 from core.sandbox_runtime import get_runtime_executable
 from core.skill_manager import SkillManager
@@ -334,8 +335,10 @@ urllib.request.urlopen = urlopen
 
     def test_theme_detector_uses_explicit_mode_and_local_fixture(self):
         fixture_html = """
-        <table>
-          <tr><th>Name</th><th>Perf Week</th><th>Perf Month</th><th>Perf Quart</th></tr>
+        <table><tr><td>Name</td><td>Navigation only</td></tr></table>
+        <table><thead>
+          <tr><th>Name</th><th>Perf <span>Week</span></th><th>Perf Month</th><th>Perf Quart</th>
+        </thead>
           <tr><td>Semiconductors</td><td>5.0%</td><td>10.0%</td><td>20.0%</td></tr>
           <tr><td>Utilities</td><td>-2.0%</td><td>-1.0%</td><td>1.0%</td></tr>
         </table>
@@ -379,6 +382,62 @@ urllib.request.urlopen = urlopen
             )
             self.assertNotEqual(missing_key.returncode, 0)
             self.assertIn("AUTH_ERROR", missing_key.stdout)
+
+    def test_new_economic_tools_route_and_validate_before_network(self):
+        node = get_runtime_executable("node")
+        with tempfile.TemporaryDirectory() as directory:
+            mock = Path(directory) / "mock-fetch.mjs"
+            mock.write_text("""
+globalThis.fetch = async (_url, options) => {
+  const call = JSON.parse(options.body);
+  return new Response(JSON.stringify({jsonrpc: '2.0', id: call.id,
+    result: call.method === 'initialize' ? {} : {
+      content: [{type: 'text', text: JSON.stringify(call.params)}]
+    }}));
+};
+""", encoding="utf-8")
+            cli = SKILL_ROOT / "skills/wind-mcp-skill/scripts/cli.mjs"
+            cases = [
+                ("search_economic_indicator", {"question": "中国GDP"}, True),
+                ("query_economic_indicator_data", {"question": "M5567876", "observation": "10"}, True),
+                ("query_economic_indicator_data", {"question": "中国GDP", "beginDate": "2025-01-01", "endDate": "2025-12-31"}, True),
+                ("query_economic_indicator_data", {"question": "中国GDP"}, False),
+                ("query_economic_indicator_data", {"question": "中国GDP", "beginDate": "20250101", "endDate": "20251231"}, False),
+                ("natural_language_get_edb_data", {"question": "中国GDP", "executionMode": "search"}, False),
+            ]
+            for name, params, ok in cases:
+                with self.subTest(tool=name, params=params):
+                    result = subprocess.run(
+                        [node, "--import", mock.as_uri(), str(cli), "call", "economic_data", name,
+                         json.dumps(params, ensure_ascii=False)],
+                        env={**os.environ, "WIND_API_KEY": "fixture-never-log-key"},
+                        capture_output=True, text=True, encoding="utf-8", timeout=10,
+                    )
+                    self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
+                    self.assertNotIn("fixture-never-log-key", result.stdout + result.stderr)
+                    if ok:
+                        sent = json.loads(json.loads(result.stdout)["content"][0]["text"])
+                        self.assertEqual(sent["name"], name)
+                        self.assertEqual(sent["arguments"], params)
+
+    def test_market_status_uses_exchange_weekdays_sessions_and_dst(self):
+        spec = importlib.util.spec_from_file_location("wind_market_status",
+            SKILL_ROOT / "skills/market-environment-analysis/scripts/market_utils.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sunday = module.get_market_status(datetime(2026, 11, 29, 1, tzinfo=timezone.utc))
+        self.assertNotIn("🟢", sunday)
+        for instant, expected_time in (
+            (datetime(2026, 7, 6, 13, 30, tzinfo=timezone.utc), "09:30 EDT"),
+            (datetime(2026, 11, 30, 14, 30, tzinfo=timezone.utc), "09:30 EST"),
+        ):
+            result = module.get_market_status(instant)
+            self.assertIn("US Market: 🟢", result)
+            self.assertIn(expected_time, result)
+        lunch = module.get_market_status(datetime(2026, 11, 30, 3, tzinfo=timezone.utc))
+        self.assertIn("Tokyo Market: 🔴", lunch)
+        afternoon = module.get_market_status(datetime(2026, 11, 30, 6, 15, tzinfo=timezone.utc))
+        self.assertIn("Tokyo Market: 🟢", afternoon)
 
     def test_entire_plugin_has_no_installer_updater_or_user_key_probe(self):
         audited_files = [

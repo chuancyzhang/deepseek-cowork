@@ -9,6 +9,12 @@ This bundled plugin is based on the official Wind AIFin Market repository:
 - Copyright: © Wind AIFinMarket 2026
 - Redistribution: confirmed by the user for this Cowork integration
 
+## API contract refresh (2026-11-29)
+
+The economic-data tool manifest, parameter validation and documentation were updated from upstream Wind MCP Skill 2.0.4 at commit `ab8fa4cfc7904fa28d2a7297cd293d192eda3b5e`. Other sub-skills retain the snapshot above. Cowork continues to own credentials and runtime execution. FINVIZ public parsing now uses the performance table and handles omitted HTML row end tags. Market status uses exchange-local regular sessions, including weekends and US daylight saving time; exchange holidays and early closes are not covered.
+
+Trading-hour references: https://www.jpx.co.jp/english/equities/trading/domestic/01.html and https://www.nyse.com/markets/hours-calendars .
+
 ## Cowork adaptations
 
 - Added one default-off `wind-aifinmarket` capability-center entry.

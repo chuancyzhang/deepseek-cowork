@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const SKILL_VERSION = '1.9.6';
+const SKILL_VERSION = '2.0.4';
 
 // 本地 registry: 工具选择可在任何网络调用前失败
 const SERVERS = {
@@ -57,7 +57,8 @@ const CALL_EXAMPLES = [
   `cli.mjs call stock_data get_stock_quote '{"windcode":"AAPL.O"}'`,
   `cli.mjs call index_data get_index_kline '{"windcode":"000300.SH","begin_date":"20260401","end_date":"20260430"}'`,
   `cli.mjs call financial_docs get_financial_news '{"query":"美联储利率政策","top_k":3}'`,
-  `cli.mjs call economic_data natural_language_get_edb_data '{"executionMode":"searchFetch","question":"中国GDP","observation":"10"}'`,
+  `cli.mjs call economic_data search_economic_indicator '{"question":"中国GDP"}'`,
+  `cli.mjs call economic_data query_economic_indicator_data '{"question":"中国GDP","observation":"10"}'`,
   `cli.mjs call analytics_data get_financial_data '{"question":"查询中国A股市场过去一年的平均成交量"}'`,
 ];
 
@@ -298,8 +299,13 @@ function validateBasicParams(params) {
 
   for (const key of basic.date_keys || []) {
     if (!(key in params)) continue;
-    if (typeof params[key] === 'string' && !isValidBasicDate(params[key])) {
-      errors.push(`字段 '${key}' 日期格式错误，要求 yyyyMMdd`);
+    const economicDate = key === 'beginDate' || key === 'endDate';
+    const value = params[key];
+    const valid = typeof value === 'string' && (economicDate
+      ? /^\d{4}-\d{2}-\d{2}$/.test(value) && isValidBasicDate(value.replaceAll('-', ''))
+      : isValidBasicDate(value));
+    if (!valid) {
+      errors.push(`字段 '${key}' 日期格式错误，要求 ${economicDate ? 'yyyy-MM-dd' : 'yyyyMMdd'}`);
     }
   }
 
@@ -398,6 +404,11 @@ function validateToolParams(toolName, params) {
       }
     }
 
+    for (const requirement of rule.required_one_of || []) {
+      if (!requirement.one_of?.some(group => group.every(key => hasParamValue(params, key)))) {
+        errors.push(requirement.message || `${ruleLabel} 工具缺少配套参数`);
+      }
+    }
     for (const conditional of rule.required_one_of_when || []) {
       if (!conditional.values?.map(String).includes(String(params[conditional.field]))) continue;
       const satisfied = conditional.one_of?.some(group => group.every(key => hasParamValue(params, key)));

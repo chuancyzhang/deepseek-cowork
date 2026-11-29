@@ -83,10 +83,15 @@
           "slug": {
             "type": "string",
             "description": "搜索结果返回的准确 SkillHub slug。"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "搜索结果返回的发布者 namespace，必须与 slug 一起传入。"
           }
         },
         "required": [
-          "slug"
+          "slug",
+          "namespace"
         ]
       },
       "read_only": true,

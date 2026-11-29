@@ -349,8 +349,9 @@ class TestSkillSystemV2(unittest.TestCase):
         self.assertEqual(superset_presets[0].get("command"), "")
 
         weknora_presets = sm.get_skill_mcp_server_presets("weknora")
-        self.assertEqual(weknora_presets[0]["runtime"], "skill_python")
-        self.assertEqual(weknora_presets[0]["entrypoint"], "scripts/run_mcp.py")
+        self.assertEqual(weknora_presets[0]["transport"], "streamable_http")
+        self.assertEqual(weknora_presets[0]["url"], "{{WEKNORA_MCP_URL}}")
+        self.assertFalse(skills["weknora"]["script_entries"])
 
         airflow_info = skills["airflow"]
         self.assertTrue(any(entry.get("name") == "run_af" for entry in airflow_info["script_entries"]))
@@ -400,8 +401,8 @@ class TestSkillSystemV2(unittest.TestCase):
                         "SUPERSET_MCP_TIMEOUT_SECONDS": "45",
                     },
                     "weknora": {
-                        "WEKNORA_BASE_URL": "https://weknora.example/api/v1",
-                        "WEKNORA_API_KEY": "sk-test",
+                        "WEKNORA_MCP_URL": "https://weknora.example/mcp/endpoint-id",
+                        "WEKNORA_MCP_TOKEN": "endpoint-token",
                     },
                 }
             ),
@@ -414,6 +415,9 @@ class TestSkillSystemV2(unittest.TestCase):
         self.assertEqual(showdoc["servers"][0]["id"], "showdoc")
         self.assertEqual(showdoc["servers"][0]["command"], "npx")
         self.assertIn("Backend", showdoc["servers"][0]["args"])
+        self.assertNotIn("SHOWDOC_USERNAME", showdoc["servers"][0]["env"])
+        sm.config_manager.values["showdoc-mcp"]["SHOWDOC_USERNAME"] = "custom-user"
+        self.assertEqual(sm.build_skill_mcp_server_configs("showdoc-mcp")["servers"][0]["env"]["SHOWDOC_USERNAME"], "custom-user")
 
         with patch.object(sm, "_prepare_skill_dependencies", return_value={"ok": True, "message": "ready"}), \
              patch("core.skill_manager.get_runtime_executable", return_value=r"C:\Cowork\python.exe"):
@@ -429,8 +433,12 @@ class TestSkillSystemV2(unittest.TestCase):
         self.assertEqual(airflow["servers"][0]["env"]["AF_READ_ONLY"], "true")
 
         self.assertTrue(weknora["ok"], weknora.get("error"))
-        self.assertEqual(weknora["servers"][0]["runtime_skill"], "weknora")
-        self.assertEqual(weknora["servers"][0]["env"]["WEKNORA_API_KEY"], "sk-test")
+        self.assertEqual(weknora["servers"][0]["transport"], "streamable_http")
+        self.assertEqual(weknora["servers"][0]["headers"]["Authorization"], "Bearer endpoint-token")
+        self.assertEqual(weknora["servers"][0]["url"], "https://weknora.example/mcp/endpoint-id")
+        self.assertFalse(weknora["servers"][0]["runtime_skill"])
+        sm.config_manager.values["weknora"] = {"WEKNORA_BASE_URL": "https://old/api/v1", "WEKNORA_API_KEY": "old-key"}
+        self.assertFalse(sm.build_skill_mcp_server_configs("weknora")["ok"])
 
         superset = sm.build_skill_mcp_server_configs("superset-mcp")
         self.assertTrue(superset["ok"], superset.get("error"))

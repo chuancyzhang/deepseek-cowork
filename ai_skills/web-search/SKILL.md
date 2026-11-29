@@ -10,7 +10,12 @@ metadata:
   author: deepseek-cowork team
   version: "3.0.1-cowork.1"
 security_level: medium
-allowed-tools: search_web read_web_article batch_search_web get_web_search_sub_domains register_anysearch_api_key
+allowed-tools:
+  - search_web
+  - read_web_article
+  - batch_search_web
+  - get_web_search_sub_domains
+  - register_anysearch_api_key
 ---
 
 # Web Search Skill

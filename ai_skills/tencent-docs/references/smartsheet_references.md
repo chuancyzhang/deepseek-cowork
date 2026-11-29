@@ -241,6 +241,8 @@
 **使用场景**：
 - 为工作表创建看板视图，按状态分组展示任务
 - 创建多个表格视图，分别展示不同筛选条件的数据
+- 为 gantt/calendar 视图配置起止日期字段
+- 创建 query 查询页视图，供外部按条件查询记录
 
 **请求参数**：
 
@@ -249,7 +251,28 @@
 | `file_id` | string | ✅ | 智能表格文档的唯一标识符 |
 | `sheet_id` | string | ✅ | 工作表 ID |
 | `view_title` | string | ✅ | 视图标题 |
-| `view_type` | string | | 视图类型：grid-表格视图，kanban-看板视图 |
+| `view_type` | string | ✅ | 视图类型：grid-表格，kanban-看板，gallery-画廊，gantt-甘特，calendar-日历，form-表单，query-查询页 |
+| `view_config` | object | 条件必填 | 视图配置；gantt/calendar 必须提供起止日期字段，query 必须提供 query 配置 |
+
+**view_config 结构**：
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `start_date_field_id` | string | gantt/calendar 必填 | 开始日期字段ID，须为 dateTime 类型字段 |
+| `end_date_field_id` | string | gantt/calendar 必填 | 结束日期字段ID，须为 dateTime 类型字段 |
+| `query` | object | query 必填 | 查询页配置，见下方 query 配置结构 |
+
+**query 配置结构（view_type 为 query 时必填）**：
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `title` | string | | 查询页标题；为空时使用视图标题 |
+| `condition_fields` | array | | 查询条件字段配置，field_id 必填且不可重复 |
+| `result_title` | string | | 查询结果页标题；为空时使用视图标题 |
+| `result_fields` | array | ✅ | 查询结果字段配置，field_id 必填且不可重复，至少一个字段 visible 为 true |
+| `sticky_field_id` | string | ✅ | 查询结果置顶字段ID，须为工作表中已存在的字段ID |
+| `query_frequency_unit` | int | | 查询频率限制单位：0-不限，1-总次数，2-每月，3-每周，4-每天 |
+| `query_frequency_limit` | int | | 查询频率限制次数，必须大于等于 0 |
 
 **返回字段**：
 
@@ -269,6 +292,33 @@
   "sheet_id": "sheet_abc123",
   "view_title": "按状态分组",
   "view_type": "kanban"
+}
+```
+
+query 查询页视图示例（`sticky_field_id` 必填，建议选用标题类字段做置顶字段）：
+
+```json
+{
+  "file_id": "your_file_id",
+  "sheet_id": "sheet_abc123",
+  "view_title": "项目查询",
+  "view_type": "query",
+  "view_config": {
+    "query": {
+      "title": "项目查询",
+      "condition_fields": [
+        {"field_id": "fld_status", "required": true, "visible": true}
+      ],
+      "result_title": "查询结果",
+      "result_fields": [
+        {"field_id": "fld_title", "visible": true},
+        {"field_id": "fld_owner", "visible": true, "editable": true}
+      ],
+      "sticky_field_id": "fld_title",
+      "query_frequency_unit": 4,
+      "query_frequency_limit": 10
+    }
+  }
 }
 ```
 
@@ -363,11 +413,12 @@
 
 ### smartsheet.add_fields
 
-**功能**：批量新增字段（列），支持同时添加多个不同类型的字段。
+**功能**：批量新增字段（列），支持同时添加多个不同类型的字段。位置由 `before_field_id` 控制（插到该 field_id **之前**）；省略则与历史行为相同，追加到列末尾。
 
 **使用场景**：
 - 为工作表添加新列，如"优先级"（单选）、"截止日期"（日期）、"负责人"（用户）
 - 初始化工作表结构
+- 在指定已有列之前插入新列（须先 `list_fields` 取得目标 `field_id`）
 
 **请求参数**：
 
@@ -383,6 +434,7 @@
 |------|------|------|------|
 | `field_title` | string | ✅ | 字段标题（列名） |
 | `field_type` | string | ✅ | 字段类型，枚举值见下方 |
+| `before_field_id` | string | | 可选。插入到该 `field_id` 之前；省略则追加到列末尾。相同锚点的多个字段按数组顺序连续插入。仅 `add_fields` 生效，`update_fields` 忽略 |
 | `property_text` | object | | 文本类型属性（无需额外配置） |
 | `property_number` | object | | 数字类型属性 |
 | `property_checkbox` | object | | 复选框类型属性 |
@@ -391,6 +443,9 @@
 | `property_select` | object | | 多选类型属性 |
 | `property_single_select` | object | | 单选类型属性 |
 | `property_progress` | object | | 进度类型属性 |
+| `property_two_way_link_records` | object | | 双向关联类型属性；新增时 `sub_id`（目标子表 ID）必填，`back_field_id` 由服务端生成、仅在响应中返回 |
+| `property_formula` | object | | 公式类型属性，包含 `formula_model`（由文本片段与列引用组成的表达式模型）与 `formatter`（展示格式） |
+| `property_lookup` | object | | 查找引用类型属性；按关联查找（`upgrade_type=0`，需 `link_records_field_id`）或按条件查找（`upgrade_type=1`，需 `filter`） |
 
 **返回字段**：
 
@@ -444,6 +499,12 @@
         "property_checkbox": {
           "checked": false
         }
+      },
+      {
+        "field_title": "插在优先级之前",
+        "field_type": "text",
+        "before_field_id": "fld_priority_xxx",
+        "property_text": {}
       }
     ]
 }
@@ -624,12 +685,13 @@
 
 ### smartsheet.add_records
 
-**功能**：批量添加记录（行），支持同时添加多条记录数据。
+**功能**：批量添加记录（行），支持同时添加多条记录数据。位置由每条记录的 `before_record_id` 控制（插到该 record_id **之前**）；省略则与历史行为相同，追加到表格末尾。
 
 **使用场景**：
 - 批量导入数据到工作表
 - 添加新任务、新条目
 - 从其他数据源同步数据
+- 在指定已有行之前插入新行（须先 `list_records` 取得目标 `record_id`）
 
 **请求参数**：
 
@@ -644,6 +706,7 @@
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `field_values` | []FieldValueEntry | ✅ | 字段值列表，每个元素包含 `field`（字段标题）和对应的值（oneof），格式见下方 |
+| `before_record_id` | string | | 可选。插入到该 `record_id` 之前；省略则追加到末尾。相同锚点的多条记录按数组顺序连续插入 |
 
 **返回字段**：
 
@@ -670,8 +733,9 @@
         ]
       },
       {
+        "before_record_id": "rec_existing_xxx",
         "field_values": [
-          {"field": "任务名称", "text_value": {"items": [{"text": "代码评审", "type": "text"}]}},
+          {"field": "任务名称", "text_value": {"items": [{"text": "插在指定行之前", "type": "text"}]}},
           {"field": "优先级", "option_value": {"items": [{"text": "中"}]}},
           {"field": "截止日期", "string_value": "1720086400000"},
           {"field": "完成进度", "number_value": 0},
@@ -797,6 +861,10 @@
 | `autoNumber` | 自动编号 | - | 系统自动生成编号，无需手动配置 |
 | `currency` | 货币 | - | 浮点数，表示货币金额 |
 | `percentage` | 百分比 | - | 浮点数，如 0.75 表示 75% |
+| `twoWayLinkRecords` | 双向关联 | `property_two_way_link_records` | 与目标子表记录互相关联，服务端自动在目标表生成反向字段；新增时 `sub_id` 必填 |
+| `formula` | 公式 | `property_formula` | 公式计算列，表达式由文本片段与列引用组成 |
+| `lookup` | 查找引用 | `property_lookup` | 引用关联记录的目标列值，或按条件查找目标表记录 |
+| `user` | 成员 | `property_user_c` | 成员列，值为用户 ID 数组；`is_multiple` 控制可否多选，`is_notified` 控制添加成员时是否通知 |
 
 ### 视图类型（view_type）
 
@@ -804,6 +872,11 @@
 |--------|------|
 | `grid` | 表格视图 - 传统表格形式 |
 | `kanban` | 看板视图 - 按列分组展示 |
+| `gallery` | 画册视图 - 以卡片形式展示 |
+| `gantt` | 甘特图视图 - 需配置起止日期字段 |
+| `calendar` | 日历视图 - 需配置起止日期字段 |
+| `form` | 表单视图 - 以表单形式收集数据 |
+| `query` | 查询页视图 - 需配置查询字段与结果字段 |
 
 ### 选项颜色（style）
 
@@ -1094,4 +1167,5 @@
 - **前置条件**：所有 smartsheet.* 工具都需要 `file_id` 和 `sheet_id`，操作前先调用 `smartsheet.list_tables` 获取 sheet_id
 - **图片字段写入**：向图片类型字段（field_type=image）写入数据时，需先调用 `upload_image` 工具上传图片获取 `image_id`，再以 `[{"image_id": "xxx"}]` 格式填入字段值
 - **字段类型不可变**：`update_fields` 时 `field_type` 不能修改，但必须传入原值；支持的字段类型详见字段类型枚举表
+- **字段标题唯一**：同表内 `field_title` 不可重复；`add_fields` / `update_fields` 传入与现有字段相同的标题会返回带冲突详情的错误（含现有字段类型与 field_id），重命名字段前可先调用 `list_fields` 查看现有标题
 - **记录字段值格式**：不同字段类型的值格式不同，详见上方"字段值格式参考"章节

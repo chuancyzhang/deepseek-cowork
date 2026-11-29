@@ -64,6 +64,9 @@
       "transport": "stdio",
       "timeout_seconds": 30,
       "command": "npx",
+      "env": {
+        "SHOWDOC_USERNAME": "{{SHOWDOC_USERNAME}}"
+      },
       "args": [
         "-y",
         "mcp-showdoc",

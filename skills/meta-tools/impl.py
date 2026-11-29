@@ -1,9 +1,41 @@
 import json
 import time
 import contextvars
+import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from core.tool_images import tool_image_content_parts
+
+log = logging.getLogger("tools.parallel")
+
+
+def _parallel_text(value):
+    if isinstance(value, str):
+        if value.lstrip().startswith(("{", "[")):
+            try:
+                return _parallel_text(json.loads(value))
+            except ValueError:
+                pass
+        return value
+    if isinstance(value, list):
+        return "\n".join(filter(None, (_parallel_text(item) for item in value)))
+    if isinstance(value, dict):
+        for key in ("output_preview", "content", "stdout", "text", "matches", "message", "items"):
+            if value.get(key):
+                return _parallel_text(value[key])
+        if isinstance(value.get("content_parts"), list):
+            return "\n".join(part.get("text", "") for part in value["content_parts"] if part.get("type") == "text")
+        if isinstance(value.get("path"), str):
+            return value["path"]
+        # Structured results without a text field stay available in full in details.
+    return ""
+
+
+def _parallel_preview(value):
+    text = _parallel_text(value).replace("\r\n", "\n").replace("\r", "\n").strip()
+    lines = "\n".join(text.split("\n")[:8])
+    preview = lines.encode("utf-8")[:1024].decode("utf-8", errors="ignore")
+    return preview, preview != text
 
 
 PARALLEL_TOOL_BLOCKLIST = {
@@ -55,6 +87,9 @@ def _build_parallel_tool_error(index, call_id, name, message, *, status="error")
 
 def _execute_parallel_subcall(index, call_id, name, args, context):
     start_time = time.time()
+    abort_check = context.get("abort_check")
+    if abort_check and abort_check():
+        return _build_parallel_tool_error(index, call_id, name, "执行前已停止。", status="cancelled")
     skill_manager = (context or {}).get("skill_manager")
     if not skill_manager:
         return _build_parallel_tool_error(index, call_id, name, "SkillManager not found in context.")
@@ -97,13 +132,13 @@ def _execute_parallel_subcall(index, call_id, name, args, context):
         }
     if isinstance(result, dict) and (
         result.get("ok") is False
-        or str(result.get("status") or "").lower() in {"error", "failed", "denied"}
+        or str(result.get("status") or "").lower() in {"error", "failed", "denied", "cancelled"}
     ):
         return {
             "index": index,
             "id": str(call_id or ""),
             "name": resolved_name,
-            "status": "error",
+            "status": result.get("status") if result.get("status") in {"denied", "cancelled"} else "error",
             "duration": duration,
             "error": _json_safe(result.get("error") or result.get("content") or "Tool failed."),
             "result": _json_safe(result),
@@ -121,7 +156,10 @@ def _execute_parallel_subcall(index, call_id, name, args, context):
 def parallel_tools(calls, max_concurrency=4, _context=None):
     started_at = time.time()
     context = _context if isinstance(_context, dict) else {}
+    scope = (context.get("session_id", ""), context.get("run_id", ""), context.get("tool_call_id", ""))
+    log.info("parallel_started session_id=%s run_id=%s tool_call_id=%s", *scope)
     if not isinstance(calls, list) or not calls:
+        log.warning("parallel_invalid_calls session_id=%s run_id=%s tool_call_id=%s", *scope)
         return {
             "status": "error",
             "count": 0,
@@ -161,6 +199,29 @@ def parallel_tools(calls, max_concurrency=4, _context=None):
 
     results = [None] * len(normalized_calls)
     futures = {}
+    completed_count = 0
+
+    def completed(item):
+        nonlocal completed_count
+        completed_count += 1
+        log.info("parallel_subcall_finished session_id=%s run_id=%s tool_call_id=%s index=%s name=%s status=%s duration=%s",
+                 *scope, item["index"], item["name"], item["status"], item["duration"])
+        signal = context.get("observability_signal")
+        if signal is None:
+            return
+        preview, truncated = _parallel_preview(item.get("result"))
+        error, _ = _parallel_preview(item.get("error", ""))
+        event = {"type": "parallel_tool_subcall", "run_id": scope[1], "tool_call_id": scope[2],
+                 "index": item["index"], "subcall_id": item["id"], "name": item["name"],
+                 "status": item["status"], "duration": item["duration"], "preview": preview,
+                 "preview_truncated": truncated, "error": error,
+                 "completed_count": completed_count, "total_count": len(normalized_calls)}
+        try:
+            signal.emit(event)
+        except Exception as exc:
+            log.warning("parallel_event_failed session_id=%s run_id=%s tool_call_id=%s index=%s error_type=%s",
+                        *scope, item["index"], type(exc).__name__)
+
     with ThreadPoolExecutor(max_workers=min(concurrency, len(normalized_calls))) as executor:
         for item in normalized_calls:
             index = item["index"]
@@ -171,6 +232,7 @@ def parallel_tools(calls, max_concurrency=4, _context=None):
                     item["name"],
                     item["invalid"],
                 )
+                completed(results[index])
                 continue
             future = executor.submit(
                 contextvars.copy_context().run,
@@ -194,15 +256,16 @@ def parallel_tools(calls, max_concurrency=4, _context=None):
                     item["name"],
                     f"parallel_tools worker failed: {exc}",
                 )
+            completed(results[index])
 
     ordered_results = [item for item in results if item is not None]
     ok_count = sum(1 for item in ordered_results if item.get("status") == "ok")
     total_count = len(ordered_results)
     overall_status = "ok"
-    if ok_count == 0 and total_count > 0:
-        overall_status = "error"
-    elif ok_count < total_count:
-        overall_status = "partial_error"
+    if any(item["status"] in {"error", "denied"} for item in ordered_results):
+        overall_status = "partial_error" if ok_count else "error"
+    elif any(item["status"] == "cancelled" for item in ordered_results):
+        overall_status = "cancelled"
     payload = {
         "status": overall_status,
         "count": total_count,
@@ -221,6 +284,8 @@ def parallel_tools(calls, max_concurrency=4, _context=None):
         content_parts.extend(_json_copy(parts, []))
     if content_parts:
         payload["content_parts"] = content_parts
+    log.info("parallel_finished session_id=%s run_id=%s tool_call_id=%s status=%s duration=%s",
+             *scope, overall_status, payload["duration"])
     return payload
 
 

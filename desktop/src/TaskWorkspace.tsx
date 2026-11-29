@@ -6,13 +6,14 @@ import type { Conversation, Message } from './types';
 import {reviewId} from './reviews';
 import { messageGroups, formatDuration, toolErrorText } from './runtime';
 import {ToolOutputDetail} from './ToolOutput';
+import {parallelToolRows,toolStatuses} from './parallelTools';
 
 const call = <T = any,>(method: string, params?: any) => window.cowork.call<T>(method, params);
 export type TaskView = { section: 'calls' | 'agents' | 'context'; callId?: string; runId?: string; agentId?: string; scroll?: Record<string, number>; open?: Record<string, boolean>; drafts?: Record<string, {text: string; messageId?: string; submitted?: string}> };
 type Props = { cid: string; conversation: Conversation; value: TaskView; change: (value: Partial<TaskView>) => void; error: (message: string) => void; openReview?: (id: string) => void; openFile?: (path: string) => void; videoTasks?: ReactNode };
 const stringify = (value: any) => typeof value === 'string' ? value : JSON.stringify(value ?? null, null, 2);
 const mediaSnapshot = (item: any) => ['media_create', 'media_task'].includes(item?.name) && Boolean(item?.result?.task_id);
-const callStatus = (item: any) => mediaSnapshot(item) ? '已返回' : statuses[item?.status] || '';
+const callStatus = (item: any) => mediaSnapshot(item) ? '已返回' : toolStatuses[item?.status] || statuses[item?.status] || '';
 
 export default function TaskWorkspace({ openReview, openFile = () => {}, cid, conversation, value, change, error, videoTasks }: Props) {
   const agentsOnly = value.section === 'agents';
@@ -65,10 +66,26 @@ export default function TaskWorkspace({ openReview, openFile = () => {}, cid, co
     if (scroll.current && snapshot) scroll.current.scrollTop = latest.current.value.scroll?.[route] || 0;
   }, [route, Boolean(snapshot), Boolean(child)]);
   async function copy(key: string, text: string) { try { await call('clipboard.write', {text}); setCopied(key); } catch (failure) { error((failure as Error).message); } }
-  function copyButton(key: string, text: string) { return <button className="icon-button" title="复制完整内容" onClick={event => {event.preventDefault(); event.stopPropagation(); void copy(key, text);}}>{copied === key ? <Check size={14}/> : <Copy size={14}/>}</button>; }
-  function disclosure(id: string, title: string, content: any, defaultOpen = false) {
+  function copyButton(key: string, text: string, label = '复制完整内容') { return <button className="icon-button" title={label} onClick={event => {event.preventDefault(); event.stopPropagation(); void copy(key, text);}}>{copied === key ? <Check size={14}/> : <Copy size={14}/>}</button>; }
+  function disclosure(id: string, title: string, content: any, defaultOpen = false, copyLabel = '复制完整内容') {
     const text = stringify(content);
-    return <details open={value.open?.[id] ?? defaultOpen} onToggle={event => { if ((value.open?.[id] ?? defaultOpen) !== event.currentTarget.open) change({open: {...value.open, [id]: event.currentTarget.open}}); }}><summary>{title}{copyButton(id, text)}</summary><pre>{text}</pre></details>;
+    return <details open={value.open?.[id] ?? defaultOpen} onToggle={event => { if ((value.open?.[id] ?? defaultOpen) !== event.currentTarget.open) change({open: {...value.open, [id]: event.currentTarget.open}}); }}><summary>{title}{copyButton(id, text, copyLabel)}</summary><pre>{text}</pre></details>;
+  }
+  function parallelDetails(item:any) {
+    const running=['running','queued','stopping'].includes(snapshot?.run?.status);
+    const rows=parallelToolRows(item.arguments,item.result,item.subcall_progress,running);
+    return <div className="parallel-call-details">{rows.map(row=>{
+      const key='parallel:'+runId+':'+item.id+':'+row.index,open=value.open?.[key] ?? (row.index===0 || row.failed);
+      return <details className="parallel-call-section" key={key} open={open} onToggle={event=>{if(open!==event.currentTarget.open)change({open:{...value.open,[key]:event.currentTarget.open}});}}>
+        <summary><strong>{row.index+1}. {row.name}</strong><span className={row.failed?'error-text':''}>{row.state}</span>{row.duration!=null && <small>{formatDuration(row.duration)}</small>}</summary>
+        {row.failed && row.error && <p className="error-text">{row.error}</p>}
+        {disclosure(key+':args','参数',row.args)}
+        {row.hasResult ? disclosure(key+':result','返回值',row.result,true) : <>
+          {row.preview && disclosure(key+':preview','输出摘要',row.preview,true,'复制摘要')}
+          <p className="muted">{running?'完整返回值待整组结果到达':'未收到完整返回值，已收到的摘要保留在此处'}</p>
+        </>}
+      </details>;
+    })}{disclosure('aggregate:'+runId+':'+item.id,'原始聚合载荷',{arguments:item.arguments,result:item.result ?? null})}</div>;
   }
   const projected = useMemo(()=>childMessages(child),[child]);
   const groups = useMemo(()=>messageGroups(projected),[projected]);
@@ -116,7 +133,7 @@ export default function TaskWorkspace({ openReview, openFile = () => {}, cid, co
     {failure && <div className="inline-error" role="alert">{failure}<button onClick={() => setRevision(previous => previous + 1)}><RefreshCw size={13}/>重试</button></div>}
     <div className="task-scroll" ref={scroll} onScroll={event => { const top = event.currentTarget.scrollTop; change({scroll: {...value.scroll, [route]: top}}); }}>
       {value.section === 'calls' && !value.callId && videoTasks}
-      {!snapshot && !failure ? <div className="loading"><LoaderCircle size={18} className="spin"/>正在读取任务…</div> : value.callId ? selected ? <div className="call-detail">{reviewId(selected.result) && openReview && <button className="primary" onClick={()=>openReview!(reviewId(selected.result)!)}>打开草稿审阅</button>}{selected.error && <p className="run-error">{toolErrorText(selected.error)}</p>}{disclosure('arguments:' + selected.id, '参数', selected.arguments)}{!agentsOnly && <ToolOutputDetail key={cid+':'+runId+':'+selected.id} cid={cid} runId={runId} callId={selected.id} running={['running','queued','stopping'].includes(snapshot?.run?.status)}/>}{mediaSnapshot(selected) && <p className="muted">以下为调用返回时的记录。最新进度请看聊天中的任务卡。</p>}{disclosure('result:' + selected.id, mediaSnapshot(selected) ? '调用返回时的结果' : '返回值', selected.result ?? '尚未收到结果', true)}{disclosure('info:' + selected.id, '运行信息', {id: selected.id, run_id: snapshot.run?.id, started_at: selected.started_at, elapsed_ms: selected.elapsed_ms, waits: selected.waits})}</div> : <p className="task-empty">尚未找到这次调用的记录。<button onClick={() => setRevision(previous => previous + 1)}>重新读取</button></p> : value.agentId ? <>
+      {!snapshot && !failure ? <div className="loading"><LoaderCircle size={18} className="spin"/>正在读取任务…</div> : value.callId ? selected ? <div className="call-detail">{reviewId(selected.result) && openReview && <button className="primary" onClick={()=>openReview!(reviewId(selected.result)!)}>打开草稿审阅</button>}{selected.error && <p className="run-error">{toolErrorText(selected.error)}</p>}{selected.name==='parallel_tools' ? parallelDetails(selected) : <>{disclosure('arguments:' + selected.id, '参数', selected.arguments)}{!agentsOnly && <ToolOutputDetail key={cid+':'+runId+':'+selected.id} cid={cid} runId={runId} callId={selected.id} running={['running','queued','stopping'].includes(snapshot?.run?.status)}/>}{mediaSnapshot(selected) && <p className="muted">以下为调用返回时的记录。最新进度请看聊天中的任务卡。</p>}{disclosure('result:' + selected.id, mediaSnapshot(selected) ? '调用返回时的结果' : '返回值', selected.result ?? '尚未收到结果', true)}</>}{disclosure('info:' + selected.id, '运行信息', {id: selected.id, run_id: snapshot.run?.id, started_at: selected.started_at, elapsed_ms: selected.elapsed_ms, waits: selected.waits})}</div> : <p className="task-empty">尚未找到这次调用的记录。<button onClick={() => setRevision(previous => previous + 1)}>重新读取</button></p> : value.agentId ? <>
         {selectedAgent?.control_error && <div className="inline-error">{selectedAgent.control_error}</div>}
         {selectedAgent?.last_error && <p className="run-error">{toolErrorText(selectedAgent.last_error)}</p>}
         {child?.has_more && <button className="load-history" disabled={busy} onClick={async () => {

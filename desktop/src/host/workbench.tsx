@@ -226,7 +226,7 @@ export function useWorkbenchController() {
     const id = selectedId.current;
     const navigationSequence = ++agentNavigationSequence.current;
     if (action === 'tool' && reviewId(message.result_obj || message.content)) {openReview(reviewId(message.result_obj || message.content)!); return;}
-    if (action === 'tool') { setWorkspaceOpen(true); changeWorkspace({selected: 'tasks', tasksPinned: true, tasksOpen: false, task: {...stateRef.current.workspaceView.task, section: 'calls', callId: message.tool_call_id, runId: message.meta?.turn_id || message.meta?.ui_turn_id, agentId: undefined}}); return; }
+    if (action === 'tool') { setWorkspaceOpen(true); changeWorkspace({selected: 'tasks', tasksPinned: true, tasksOpen: false, task: {...stateRef.current.workspaceView.task, section: 'calls', callId: message.tool_call_id, runId: message.meta?.request_id || message.meta?.turn_id || message.meta?.ui_turn_id, agentId: undefined}}); return; }
     if (action === 'agent') {
       try {
         const target = message.meta?.ui_agent_target;

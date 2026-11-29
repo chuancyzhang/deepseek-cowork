@@ -4,6 +4,37 @@ import { contextRecoveryForRun, displayMessages, mergeEvents, messageGroups, rep
 import { UsageProjection, generationRates } from '../src/usageMetrics.ts';
 import { conversationFiles } from '../src/attachments.ts';
 import {agentRecords, childMessages} from '../src/subagents.ts';
+import {parallelSubcallProgress,parallelProgressKey,parallelToolRows,parallelPreview,toolRunId} from '../src/parallelTools.ts';
+
+test('parallel calls merge progress by run and index, then use authoritative results without reordering',()=>{
+  const event=(run,index,preview,sequence)=>({type:'observability',run_id:run,sequence,data:{type:'parallel_tool_subcall',tool_call_id:'same-call',index,status:'ok',name:'text_file_read',duration:.2,preview}});
+  const events=[event('one',1,'第二项',1),event('other',0,'其他运行',2),event('one',1,'更新摘要',3)];
+  const progress=parallelSubcallProgress(events);
+  const args={calls:[{name:'text_file_read',args:{path:'a.txt'}},{name:'text_file_read',args:{path:'b.txt'}}]};
+  const live=parallelToolRows(args,null,progress.get(parallelProgressKey('one','same-call')),true);
+  assert.deepEqual(live.map(row=>row.state),['等待结果','已完成']);
+  assert.equal(live[1].preview,'更新摘要');assert.equal(live[0].preview,'');
+  const result={status:'partial_error',results:[{index:1,name:'text_file_read',status:'error',error:{message:'失败原因'}},{index:0,name:'text_file_read',status:'ok',result:{content:'最终内容'}}]};
+  const final=parallelToolRows(args,result,progress.get(parallelProgressKey('one','same-call')),false);
+  assert.deepEqual(final.map(row=>row.index),[0,1]);assert.equal(final[1].state,'失败');assert.equal(final[1].preview,'');
+  assert.equal(final[1].error,'失败原因');assert.equal(final[0].preview,'最终内容');
+  assert.deepEqual(parallelToolRows(args,result),final);
+  const stopped=parallelToolRows(args,null,progress.get(parallelProgressKey('one','same-call')),false);
+  assert.deepEqual(stopped.map(row=>row.state),['结果未确认','已完成']);
+  assert.equal(parallelToolRows(args,{results:[{index:0,status:'cancelled'}]})[0].state,'已停止');
+});
+
+test('parallel preview preserves text and image structure and resolves request identity',()=>{
+  const text=String.raw`C:\new\notes.txt`;
+  assert.equal(parallelPreview(JSON.stringify({content:text})).text,text);
+  const long=parallelPreview('中文'.repeat(600));assert.ok(new TextEncoder().encode(long.text).length<=1024);assert.ok(long.truncated);assert.ok(!long.text.includes('\ufffd'));
+  assert.equal(parallelPreview(Array.from({length:12},(_,i)=>String(i)).join('\n')).text.split('\n').length,8);
+  const rows=parallelToolRows({calls:[{name:'view_image',args:{path:'source.png'}}]}, {results:[{index:0,name:'view_image',status:'ok',result:{content_parts:[{type:'text',text:'图片内容'},{type:'input_image',path:'saved.png',mime_type:'image/png'}]}}]});
+  assert.equal(rows[0].preview,'图片内容');assert.deepEqual(rows[0].images,[{path:'saved.png',name:'saved.png'}]);
+  assert.equal(toolRunId({meta:{request_id:'request',turn_id:'turn'}}),'request');
+  assert.equal(toolRunId({meta:{request_id:'',turn_id:'turn'}}),'turn');
+  assert.equal(toolRunId({meta:{turn_id:'turn'}},'timing','active'),'timing');
+});
 
 test('collaboration records preserve exact targets, failed calls and historical result shapes',()=>{
   const call=(id,name,args)=>({id:'message-'+id,role:'assistant',tool_calls:[{id,function:{name,arguments:JSON.stringify(args)}}]});

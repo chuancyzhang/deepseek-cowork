@@ -1044,6 +1044,42 @@ class DesktopTransactionTests(unittest.TestCase):
             self.assertEqual(result['draft']['display_title'], '草稿 · 保留我的输入')
             self.assertEqual(storage.list_conversation_summaries(), before)
 
+    def test_parallel_task_snapshot_matches_request_and_turn_aliases_and_restores_progress(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from core.desktop_store import DesktopChatStorage
+        from core.desktop_conversations import ConversationActions
+        with tempfile.TemporaryDirectory(dir=QA_ROOT) as directory:
+            storage = DesktopChatStorage(str(Path(directory) / 'history.db'))
+            storage.upsert_conversation('chat', title='并行查询', meta={})
+            def message(identity, meta):
+                return {'id': identity, 'role': 'assistant', 'meta': meta,
+                        'tool_calls': [{'id': identity, 'function': {'name': 'parallel_tools', 'arguments': '{"calls":[{"name":"text_file_read","args":{"path":"a.txt"}}]}'}}]}
+            storage.replace_messages('chat', [message('request-call', {'request_id':'request', 'turn_id':'different'}),
+                message('legacy-call', {'request_id':'', 'turn_id':'turn'}), message('ui-call', {'ui_turn_id':'turn'}),
+                message('unrelated', {'request_id':'other', 'turn_id':'other'})])
+            run = {'id':'request', 'conversation_id':'chat', 'status':'running', 'payload':json.dumps({'turn_id':'turn'})}
+            progress = {'type':'parallel_tool_subcall', 'tool_call_id':'request-call', 'run_id':'request',
+                        'index':0, 'name':'text_file_read', 'status':'ok', 'preview':'已读取', 'duration':.1}
+            journal = Mock()
+            journal.read_events.return_value = [{'payload':{'type':'observability', 'data':progress}},
+                                               {'payload':{'type':'observability', 'data':{**progress, 'preview':'最新摘要'}}}]
+            store = Mock()
+            store.get_run.return_value = run
+            service = SimpleNamespace(storage=storage, store=store, config=Mock(), state=SimpleNamespace(runtime_journal=journal),
+                                      public_run=lambda value:value, workspace=lambda cid:Path(directory))
+            actions = ConversationActions(service)
+            self.addCleanup(actions.close)
+            snapshot = actions.task_snapshot('chat', 'request')
+            self.assertEqual([item['id'] for item in snapshot['calls']], ['request-call','legacy-call','ui-call'])
+            self.assertEqual(snapshot['calls'][0]['subcall_progress'][0]['preview'], '最新摘要')
+            store.get_run.assert_called_once_with('request')
+            journal.read_events.assert_called_once_with('chat','request')
+            journal.read_events.return_value = []
+            store.get_run.return_value = None
+            historical = actions.task_snapshot('chat', 'turn')
+            self.assertEqual([item['id'] for item in historical['calls']], ['legacy-call','ui-call'])
+
     def test_task_inspection_returns_call_details_and_keeps_request_snapshot_scoped(self):
         from types import SimpleNamespace
         from unittest.mock import Mock

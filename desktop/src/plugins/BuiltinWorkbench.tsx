@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useMe
 import {ArrowLeft, ChartColumn, ChevronDown, Copy, ExternalLink, FileDiff, Folder, History, LoaderCircle, PanelRight, RefreshCw, Sparkles, X} from 'lucide-react';
 import type { Conversation, TurnFile } from '../types';
 import { contextRecoveryForRun, displayMessages, messageGroups, isActive, mergeEvents, messageText, runErrorSummary, isUserStopped, unwrapEvents, turnTimings } from '../runtime';
+import {parallelSubcallProgress} from '../parallelTools';
 import PluginSlot from './PluginSlot';
 import Usage, {UsageToolbarButton, type UsageView} from '../Usage';
 import { Drafts, type Draft } from '../drafts';
@@ -138,6 +139,7 @@ export default function BuiltinWorkbench() {
   const usageToolbar = registry.resolve('toolbar','chat')[0]?.extension;
   const activeRunId = current?.run?.status === 'running' ? current.run.id : undefined;
   const timings = useMemo(() => turnTimings(events), [events]);
+  const parallelProgress=useMemo(()=>parallelSubcallProgress(events),[events]);
   const groups = useMemo(() => messageGroups(messages, questions), [messages, questions]);
   const cid = current?.id || '';
   const mediaKey = host.sessionKey('media_tasks', cid);
@@ -318,7 +320,7 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
       setHistoryEdit(null); void refreshList();
     }}/></div> : group.assistant ? <AssistantTurn reviewTask={group.id === activeGroup ? reviewTask : undefined} stopped={group.id === stoppedGroup?.id}
       statusLabel={runLabel} key={current!.id + ':' + group.id} timing={timings.get(message.meta?.turn_id || message.meta?.ui_turn_id)}
-      activeRun={group.id === activeGroup ? current?.run?.id : undefined} questions={group.questions}
+      activeRun={group.id === activeGroup ? current?.run?.id : undefined} questions={group.questions} parallelProgress={parallelProgress}
       interactionRun={active ? current?.run?.id : undefined}
       showDuration={!groups.slice(groupIndex + 1).some(next => next.assistant && (next.messages[0].meta?.turn_id || next.messages[0].meta?.ui_turn_id) === (message.meta?.turn_id || message.meta?.ui_turn_id))}
       onInteractionDone={requestId => finishInteraction(current!.id, requestId)}

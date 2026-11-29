@@ -1,12 +1,62 @@
 import {useEffect, useRef, useState, type ReactNode} from 'react';
-import {ChevronRight, ExternalLink, RefreshCw, Wrench} from 'lucide-react';
+import {BookOpen, Check, ChevronRight, CircleAlert, Clock, ExternalLink, FileText, Folder, Image as ImageIcon, Layers, RefreshCw, Search, Square, Wrench} from 'lucide-react';
 import {useHostField} from './host/context';
 import {formatDuration} from './runtime';
+import ImageAttachments from './ImageAttachment';
+import {parallelOutputText,parallelToolRows,parallelToolTitle,type ParallelToolRow,type SubcallProgress} from './parallelTools';
+import {objectValue} from './subagents';
 
 type Output = {preview:string; path:string; bytes:number; status:string; incomplete:boolean; reason?:string; started_at:number; finished_at?:number; records?:{channel:string;text:string;sequence:number}[]; cursor:number; has_more:boolean};
 const call = <T = any,>(params:any) => window.cowork.call<T>('task.output', params);
 const statusNames:Record<string,string> = {running:'运行中', succeeded:'已完成', failed:'失败', cancelled:'已停止', unknown:'结果未确认'};
 const preview = (text:string) => new TextDecoder().decode(new TextEncoder().encode(text).slice(-8192)).replace(/\r\n?/g,'\n').trimEnd().split('\n').slice(-8);
+
+function ParallelToolItem({row,scope,cid,onFile}:{row:ParallelToolRow;scope:string;cid:string;onFile:(path:string)=>void}) {
+  const [expanded,setExpanded]=useHostField(scope+':'+row.index,false);
+  const icons:Record<string,typeof Wrench>={file:FileText,folder:Folder,search:Search,image:ImageIcon,history:BookOpen};
+  const Icon=icons[row.kind] || Wrench;
+  const StateIcon=row.failed?CircleAlert:row.status==='ok'?Check:row.status==='cancelled'?Square:Clock;
+  return <div className="parallel-item" data-index={row.index}>
+    <div className="parallel-item-heading">
+      <button className="parallel-item-toggle" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
+        <ChevronRight size={12} className={expanded?'rotated':''}/><Icon size={13}/><span>{row.title}</span>
+      </button>
+      {row.paths.length ? row.paths.map(path=><button className="text-link process-path parallel-target" key={path} title={path} onClick={()=>onFile(path)}>{path.split(/[\\/]/).pop() || path}</button>)
+        : row.target && <span className="parallel-target" title={row.target}>{row.target}</span>}
+      <small className="parallel-item-state" data-failed={row.failed || undefined}><StateIcon size={12}/>{row.state}</small>
+      {row.duration!=null && <small className="process-duration">{formatDuration(row.duration)}</small>}
+    </div>
+    {row.failed && row.error && <p className="process-tool-error error-text">{row.error}</p>}
+    {expanded && <div className="parallel-item-output">
+      {row.preview ? <div className="tool-output-preview" aria-label={row.title+'输出'}>{row.preview.split('\n').map((line,index)=><div className="tool-output-line" key={index}>{line || '\u00a0'}</div>)}</div>
+        : !row.images.length && <p className="muted">{row.status==='pending'?'等待结果':row.status==='unknown'?'尚未收到结果':row.status==='cancelled'?'执行前已停止':row.failed?'查看详情了解失败原因':'结果见详情'}</p>}
+      {row.truncated && <small className="muted">摘要已截断，完整内容见详情</small>}
+      {!!row.images.length && <><p className="muted">已查看 {row.images.length} 张图片</p><ImageAttachments cid={cid} files={row.images} onOpen={onFile}/></>}
+    </div>}
+  </div>;
+}
+
+export function ParallelToolProcess({cid,runId,callId,args,result,progress,running,details,onFile}: {
+  cid:string;runId:string;callId:string;args:any;result:any;progress?:SubcallProgress;running:boolean;details:()=>void;onFile:(path:string)=>void;
+}) {
+  const scope='parallel-expanded:'+cid+':'+runId+':'+callId;
+  const [expanded,setExpanded]=useHostField(scope,true);
+  const rows=parallelToolRows(args,result,progress,running),title=parallelToolTitle(rows);
+  const aggregate=objectValue(result);
+  const returned=rows.filter(row=>!['pending','unknown'].includes(row.status)).length,failed=rows.filter(row=>row.failed).length;
+  return <div className="process-step parallel-step">
+    <Layers className="timeline-node" size={14} aria-hidden="true"/>
+    <div className="process-tool-heading">
+      <button className="process-tool parallel-heading" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}><ChevronRight className={expanded?'rotated':''} size={13}/><span>{title}</span>
+        {!!rows.length && <small className="process-tool-state">已返回 {returned}/{rows.length}</small>}{aggregate.status==='cancelled' && <small className="process-tool-state">已停止</small>}{failed>0 && <small className="error-text">· {failed} 项失败</small>}
+      </button>
+      <button className="process-tool-detail" onClick={details} aria-label={'查看'+title+'详情'}>详情 <ExternalLink size={12}/></button>
+    </div>
+    {aggregate.error && <p className="process-tool-error error-text">{parallelOutputText(aggregate.error)}</p>}
+    {expanded ? <div className="parallel-items">{rows.map(row=><ParallelToolItem key={row.index} row={row} scope={scope} cid={cid} onFile={onFile}/>)}{!rows.length && <p className="muted">{running?'正在准备查询':'没有可展示的子项，详情中可查看返回值'}</p>}</div>
+      : <div className="parallel-summary">{rows.map(row=>row.target.split(/[\\/]/).pop() || row.title).join('、')}</div>}
+  </div>;
+}
 
 export function ToolProcess({cid,runId,callId,title,name,state,running,result,failed,details,children,readOnly=false}: {
   cid:string;runId?:string;callId:string;title:string;name:string;state:string;running:boolean;result?:string;failed:boolean;details:()=>void;children?:ReactNode;readOnly?:boolean;

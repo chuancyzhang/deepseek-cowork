@@ -1,8 +1,10 @@
 import json
+import importlib.util
 import os
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -1372,6 +1374,106 @@ class TestSkillManagerToolDiscovery(unittest.TestCase):
         self.assertEqual(result["skills"][0]["preferred_script_name"], "validate_input")
         self.assertEqual(result["skills"][0]["execution_surface"], "skill_script")
         self.assertIn("run_skill_script", result["skills"][0]["execution_hint"])
+
+
+class TestParallelToolProgress(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'skills', 'meta-tools', 'impl.py')
+        spec = importlib.util.spec_from_file_location('parallel_progress_test', path)
+        cls.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.module)
+
+    def setUp(self):
+        self.events = []
+        self.manager = MagicMock()
+        self.manager.validate_tool_run_access.return_value = {'ok': True}
+        self.signal = MagicMock()
+        self.signal.emit.side_effect = self.events.append
+        self.context = {'skill_manager': self.manager, 'observability_signal': self.signal,
+                        'session_id': 'chat', 'run_id': 'request', 'tool_call_id': 'parent'}
+
+    def test_progress_is_emitted_in_completion_order_and_results_keep_input_order(self):
+        published = threading.Event()
+        collector = threading.get_ident()
+        def execute(name, args, **kwargs):
+            if name == 'slow':
+                self.assertTrue(published.wait(3))
+            return {'content': name}
+        def emit(event):
+            self.assertEqual(threading.get_ident(), collector)
+            self.events.append(event)
+            if event['index'] == 1:
+                published.set()
+        self.manager.call_tool.side_effect = execute
+        self.signal.emit.side_effect = emit
+        result = self.module.parallel_tools([{'name': 'slow'}, {'name': 'fast'}, None], _context=self.context)
+        self.assertEqual([event['index'] for event in self.events], [2, 1, 0])
+        self.assertEqual([event['completed_count'] for event in self.events], [1, 2, 3])
+        self.assertEqual([item['index'] for item in result['results']], [0, 1, 2])
+        self.assertEqual(result['status'], 'partial_error')
+        for event in self.events:
+            self.assertEqual((event['run_id'], event['tool_call_id'], event['total_count']), ('request', 'parent', 3))
+            self.assertIn('preview_truncated', event)
+            self.assertIn('duration', event)
+
+    def test_subscriber_failure_preserves_success_denial_and_worker_errors(self):
+        self.manager.validate_tool_run_access.side_effect = lambda name, **kwargs: {'ok': name != 'denied', 'error': '拒绝执行'}
+        def execute(name, args, **kwargs):
+            if name == 'raises':
+                raise ValueError('工具异常')
+            return {'content': '已完成'}
+        self.manager.call_tool.side_effect = execute
+        def emit(event):
+            self.events.append(event)
+            raise RuntimeError('subscriber failed')
+        self.signal.emit.side_effect = emit
+        with self.assertLogs('tools.parallel', level='WARNING') as logs:
+            result = self.module.parallel_tools([{'name': name} for name in ['read', 'denied', 'raises']], _context=self.context)
+        self.assertEqual(result['status'], 'partial_error')
+        self.assertEqual([item['status'] for item in result['results']], ['ok', 'denied', 'error'])
+        self.assertEqual(len(self.events), 3)
+        self.assertEqual(len(logs.output), 3)
+        self.assertTrue(all('parallel_event_failed' in line for line in logs.output))
+
+    def test_stop_skips_queued_calls_and_preserves_completed_result(self):
+        stopped = threading.Event()
+        self.context['abort_check'] = stopped.is_set
+        def execute(*args, **kwargs):
+            stopped.set()
+            return {'content': '已完成成果'}
+        self.manager.call_tool.side_effect = execute
+        result = self.module.parallel_tools([{'name': 'read'}] * 3, max_concurrency=1, _context=self.context)
+        self.assertEqual(self.manager.call_tool.call_count, 1)
+        self.assertEqual([item['status'] for item in result['results']], ['ok', 'cancelled', 'cancelled'])
+        self.assertEqual(result['results'][0]['result']['content'], '已完成成果')
+        self.assertEqual(result['status'], 'cancelled')
+        self.assertEqual(len(self.events), 3)
+
+    def test_preview_limits_utf8_lines_and_preserves_image_result(self):
+        image = {'type': 'input_image', 'path': 'image.png', 'mime_type': 'image/png'}
+        long_text = '中文' * 300 + '\n' + '\n'.join(str(i) for i in range(10))
+        original = {'content': long_text, 'content_parts': [image]}
+        self.manager.call_tool.return_value = original
+        result = self.module.parallel_tools([{'name': 'view_image'}], _context=self.context)
+        event = self.events[0]
+        self.assertLessEqual(len(event['preview'].encode('utf-8')), 1024)
+        self.assertLessEqual(len(event['preview'].splitlines()), 8)
+        self.assertNotIn('\ufffd', event['preview'])
+        self.assertTrue(event['preview_truncated'])
+        self.assertNotIn('mime_type', event['preview'])
+        self.assertEqual(result['results'][0]['result'], original)
+        self.assertEqual(result['content_parts'][-1], image)
+        lines, truncated = self.module._parallel_preview('\n'.join(str(i) for i in range(10)))
+        self.assertEqual(len(lines.splitlines()), 8)
+        self.assertTrue(truncated)
+
+    def test_running_tool_can_report_its_own_cancellation(self):
+        self.manager.call_tool.return_value = {'status':'cancelled','error':'读取已停止'}
+        result = self.module.parallel_tools([{'name':'read'}], _context=self.context)
+        self.assertEqual(result['status'], 'cancelled')
+        self.assertEqual(self.events[0]['status'], 'cancelled')
+        self.assertEqual(result['results'][0]['result'], {'status':'cancelled','error':'读取已停止'})
 
 
 if __name__ == "__main__":

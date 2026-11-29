@@ -15,7 +15,8 @@ import MermaidDiagram from './MermaidDiagram';
 import SnippetPreview from './SnippetPreview';
 import ImageAttachments, {ImagePreviewLink, isImageAttachment} from './ImageAttachment';
 import {reviewTitle, type ReviewSummary} from './reviews';
-import {ToolProcess} from './ToolOutput';
+import {ParallelToolProcess,ToolProcess} from './ToolOutput';
+import {parallelProgressKey,toolRunId,type ParallelProgress} from './parallelTools';
 
 export function MediaResult({file,cid,onFile,onPlayable,taskId,onMissing}: {
   file: FileReference; cid: string; onFile: (path: string) => void; onPlayable?: (playable: boolean) => void;
@@ -252,9 +253,9 @@ export function GenerationTaskStatus({task, statusLabel = '正在处理', durati
   </div>;
 }
 
-export function AssistantTurn({messages, cid, active, onAction, onFile, timing, activeRun, interactionRun = activeRun, showDuration = true, stopped = false, statusLabel = '正在处理', questions = [], onInteractionDone = () => {}, reviewTask, onHistory, onHistoryRetry, readOnly = false, videoFiles, videoTasks}: {
+export function AssistantTurn({messages, cid, active, onAction, onFile, timing, activeRun, interactionRun = activeRun, showDuration = true, stopped = false, statusLabel = '正在处理', questions = [], onInteractionDone = () => {}, reviewTask, onHistory, onHistoryRetry, readOnly = false, videoFiles, videoTasks, parallelProgress}: {
   messages: Message[]; cid: string; active: boolean; onAction: (action: string, message: Message) => void; onFile: (path: string) => void; timing?: TurnTiming; activeRun?: string; interactionRun?: string; showDuration?: boolean; stopped?: boolean; statusLabel?: string; questions?: QuestionRecord[]; onInteractionDone?: (requestId: string) => void; reviewTask?: ReviewSummary; onHistory?: (files: TurnFile[], selected?: string) => void; onHistoryRetry?: () => void; readOnly?: boolean;
-  videoFiles?: ReadonlyMap<string, unknown>; videoTasks?: ReactNode;
+  videoFiles?: ReadonlyMap<string, unknown>; videoTasks?: ReactNode; parallelProgress?:ParallelProgress;
 }) {
   const {answer, results, hasProcess: messageProcess} = replyParts(messages);
   const fileSummary = <FileSummary references={messages.flatMap(message => (message.file_references || []).filter(file => file.references.some(reference => messageText(message.content).includes(reference)))).filter(file => !['image','audio','video'].includes(file.kind))}
@@ -298,7 +299,7 @@ export function AssistantTurn({messages, cid, active, onAction, onFile, timing, 
   }
   function toolRow(message: Message, tool: any, result?: Message) {
     const resultObject = result?.result_obj;
-    const failed = Boolean(resultObject?.error || ['failed', 'error'].includes(resultObject?.status));
+    const failed = Boolean(resultObject?.error || ['failed', 'error', 'partial_error', 'denied'].includes(resultObject?.status));
     const toolName = tool.function?.name || tool.name || result?.meta?.tool_name;
     // Waiting updates the original invocation; its protocol records remain in history/details.
     if (toolName === 'wait_tool') return null;
@@ -319,6 +320,10 @@ export function AssistantTurn({messages, cid, active, onAction, onFile, timing, 
       : running ? toolQuestions.length ? '已发起' : '运行中' : '结果未确认';
     let args = tool.function?.arguments ?? tool.arguments ?? tool.args ?? {};
     if (typeof args === 'string') {try {args = JSON.parse(args);} catch {args = {};}}
+    const runId=toolRunId(message,timing?.id,activeRun);
+    if(toolName==='parallel_tools')return <ParallelToolProcess key={cid+':'+runId+':'+tool.id} cid={cid} runId={runId} callId={tool.id}
+      args={args} result={resultObject ?? result?.content} progress={parallelProgress?.get(parallelProgressKey(runId,tool.id))} running={running}
+      details={()=>onAction('tool',{...message,tool_call_id:tool.id})} onFile={onFile}/>;
     const paths = ['path','file_path','filename','file'].flatMap(key => typeof args?.[key] === 'string' ? [args[key]] : []);
     const images = toolName === 'view_image' && result && !failed ? (resultObject?.content_parts || []).filter((part: any) => part.type === 'input_image' && typeof part.path === 'string') : [];
     if (images.length) return <ViewedImages key={tool.id} cid={cid} callId={tool.id} images={images} onFile={onFile} onDetails={() => onAction('tool', {...message, tool_call_id: tool.id})}/>;

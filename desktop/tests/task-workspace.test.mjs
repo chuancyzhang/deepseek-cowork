@@ -20,6 +20,7 @@ import TaskWorkspace from ${modulePath('TaskWorkspace.tsx')};
 import Workspace,{emptyWorkspace} from ${modulePath('Workspace.tsx')};
 import MessageBubble,{AssistantTurn} from ${modulePath('MessageBubble.tsx')};
 import {MessageProjection,messageGroups,turnTimings} from ${modulePath('runtime.ts')};
+import {parallelSubcallProgress,parallelProgressKey} from ${modulePath('parallelTools.ts')};
 import {StoreContext} from ${modulePath('host/context.tsx')};
 import {HostStore} from ${modulePath('host/store.ts')};
 import ${modulePath('styles.css')};
@@ -102,8 +103,26 @@ function StreamingPreview(){
     <AssistantTurn key={cid} cid={cid} messages={messages} active={running} activeRun={running?'stream-run':undefined} timing={{id:'stream-run',start:now-70,end:running?undefined:now,thinking:{}}} onFile={()=>{}} onAction={(action,message)=>{setDetail(true);setView({section:'calls',callId:message.tool_call_id});}}/>
     <div style={{height:1200}}>继续阅读</div></main>{detail&&<aside style={{width:'46%',display:'flex',minWidth:0}}><TaskWorkspace key={cid} cid={cid} conversation={{id:cid,meta:{},run:{id:'stream-run',status:running?'running':'completed'}}} value={view} change={patch=>setView(value=>({...value,...patch}))} error={()=>{}}/></aside>}</div></StoreContext.Provider>;
 }
-function Fixture(){const [stream,setStream]=useState(false);window.streamingPreview=()=>{window.streamMode=true;setStream(true);};const [context,setContext]=useState(false),[subtasks,setSubtasks]=useState(false),[history,setHistory]=useState(null),[cid,setCid]=useState('c'),[view,setView]=useState(()=>JSON.parse(localStorage.getItem('view')||'null')||{section:'calls'});
+const parallelCall=window.cowork.call;
+window.cowork.call=async(method,p)=>window.parallelMode&&method==='task.inspect'?window.parallelSnapshot:parallelCall(method,p);
+function ParallelPreview(){
+  const [scene,setScene]=useState({events:[],result:null,running:true}),[view,setView]=useState({section:'calls'}),[detail,setDetail]=useState(false);
+  window.parallelUpdate=patch=>setScene(prior=>({...prior,...patch}));
+  const args={calls:[{name:'text_file_read',args:{path:'资料/第一份非常长的文件名称用于窄窗口检查.txt'}},{name:'document_read',args:{path:'report.docx'}}]};
+  const progress=parallelSubcallProgress(scene.events);
+  window.parallelSnapshot={run:{id:'request',status:scene.running?'running':'completed'},calls:[{id:'parallel-call',name:'parallel_tools',arguments:args,result:scene.result,status:scene.result?.status || 'running',subcall_progress:progress.get(parallelProgressKey('request','parallel-call'))}]};
+  const messages=[{id:'parallel-stage',role:'assistant',meta:{request_id:'request',turn_id:'turn'},tool_calls:[{id:'parallel-call',function:{name:'parallel_tools',arguments:JSON.stringify(args)}}]},
+    ...(scene.result?[{id:'parallel-result',role:'tool',tool_call_id:'parallel-call',result_obj:scene.result},{id:'parallel-answer',role:'assistant',content:'最终回答保持可见。'}]:[])];
+  return <StoreContext.Provider value={store}><div className="parallel-fixture" style={{display:'flex',height:'100vh',background:'var(--bg)',color:'var(--text)'}}>
+    <main style={{flex:1,minWidth:0,padding:20,overflow:'auto'}}><AssistantTurn cid="parallel" messages={messages} active={scene.running} activeRun={scene.running?'request':undefined}
+      timing={{id:'request',start:now-30,end:scene.running?undefined:now,thinking:{}}} parallelProgress={progress} onFile={path=>window.openedFile=path}
+      onAction={(action,message)=>{setDetail(true);setView({section:'calls',callId:message.tool_call_id,runId:message.meta.request_id});}}/></main>
+    {detail&&<aside style={{width:'45%',display:'flex',minWidth:0}}><TaskWorkspace cid="parallel" conversation={{id:'parallel',meta:{},run:window.parallelSnapshot.run}} value={view} change={patch=>setView(prior=>({...prior,...patch}))} error={message=>{throw Error(message);}}/></aside>}
+  </div></StoreContext.Provider>;
+}
+function Fixture(){const [parallel,setParallel]=useState(false);window.parallelPreview=()=>{window.parallelMode=true;setParallel(true);};const [stream,setStream]=useState(false);window.streamingPreview=()=>{window.streamMode=true;setStream(true);};const [context,setContext]=useState(false),[subtasks,setSubtasks]=useState(false),[history,setHistory]=useState(null),[cid,setCid]=useState('c'),[view,setView]=useState(()=>JSON.parse(localStorage.getItem('view')||'null')||{section:'calls'});
 window.historyPreview=full=>setHistory({full});window.subtasksPreview=()=>setSubtasks(true);window.contextPreview=()=>{window.contextMode=true;setSubtasks(false);setHistory(null);setContext(true);setView({section:'context',runId:'historical'});};
+if(parallel)return <ParallelPreview/>;
 if(stream)return <StreamingPreview/>;
 if(context)return <StoreContext.Provider value={store}><div style={{height:'100vh',display:'flex',background:'var(--bg)'}}><TaskWorkspace cid="c" conversation={{id:'c',meta:{project_name:'客户研究'},run:{id:'r',status:'completed'}}} value={view} change={patch=>setView(prior=>({...prior,...patch}))} error={message=>{throw Error(message);}}/></div></StoreContext.Provider>;
 if(subtasks)return <SubtasksPreview/>;

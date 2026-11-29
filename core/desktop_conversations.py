@@ -72,9 +72,10 @@ class ConversationActions:
         events = journal.read_events(cid, run['id']) if run and journal.get_run(cid, run['id']) else []
         messages = self.storage.get_messages(cid)
         if run_id or run:
-            identity = run_id or run['id']
-            messages = [message for message in messages if identity in {
-                (message.get('meta') or {}).get('turn_id'), (message.get('meta') or {}).get('ui_turn_id')}]
+            identities = {x for x in (run_id, run['id'] if run else None, payload.get('turn_id')) if x}
+            messages = [message for message in messages if identities & {
+                (message.get('meta') or {}).get('request_id'), (message.get('meta') or {}).get('turn_id'),
+                (message.get('meta') or {}).get('ui_turn_id')}]
         calls = {}
         for group in build_conversation_render_items(messages):
             for item in group.get('tool_calls', []):
@@ -90,9 +91,14 @@ class ConversationActions:
                     'started_at': meta.get('start_time')}
         for event in events:
             value = event.get('payload') or event
+            data = value.get('data') or {}
+            if value.get('type') == 'observability' and data.get('type') == 'parallel_tool_subcall':
+                identity = data['tool_call_id']
+                item = calls.setdefault(identity, {'id': identity, 'name': 'parallel_tools', 'arguments': {}, 'result': None, 'status': 'unknown'})
+                item.setdefault('subcall_progress', {})[data['index']] = data
+                continue
             if value.get('type') not in {'tool_call', 'tool_result'}:
                 continue
-            data = value.get('data') or {}
             identity = data.get('id') or data.get('tool_call_id')
             if not identity:
                 continue

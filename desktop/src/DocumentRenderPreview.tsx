@@ -11,9 +11,10 @@ const pageNumbers = (value: any): number[] => Array.isArray(value) ? value.filte
 export function documentRenderTitle(result: any, args: any) {
   const review = result?.visual_review;
   const overview = (review?.kind || args?.review_kind) === 'overview';
-  const pages = review ? pageNumbers(review.page_numbers) : (result?.pages || []).flatMap((image: any) => pageNumbers(image.page_numbers || [image.page]));
-  const title = overview ? '渲染文档总览' : review ? '渲染并检查文档' : '渲染文档';
-  return title + (pages.length && !overview ? ` · ${pages.length} 页` : '');
+  const pages = (result?.pages || []).flatMap((image: any) => pageNumbers(image.page_numbers || [image.page]));
+  const count = pages.length || pageNumbers(review?.page_numbers).length;
+  const title = overview ? '渲染文档总览' : review?.state === 'completed' ? '渲染并检查文档' : '渲染文档';
+  return title + (count && !overview ? ` · ${count} 页` : '');
 }
 
 export function documentRenderScope(args: any) {
@@ -73,6 +74,11 @@ export default function DocumentRenderPreview({cid, callId, sourcePath, result, 
             if (!active) {release(url); throw new Error('页面预览已关闭');}
             urls.add(url);
             return url;
+          }).catch(error => {
+            if (!batchId && error.message === '文件不存在或已被移动，请恢复原文件后重新打开。') {
+              throw new Error('历史预览图片不存在或已清理。');
+            }
+            throw error;
           });
           requests.set(index, request);
           return request;
@@ -110,13 +116,15 @@ export default function DocumentRenderPreview({cid, callId, sourcePath, result, 
         : <div className="document-render-thumbnails" aria-label="本次生成的图片">
           {images.map((image, index) => {
             const loaded = current.loaded[index];
+            const ready = Boolean(loaded?.url && !loaded.error);
             const opinions = rows(image).reduce((sum, row) => sum + row.issues.length, 0);
             const ratio = image.width > 0 && image.height > 0 ? image.width / image.height : 1;
+            const width = Math.max(96, Math.min(178, 124 * ratio));
             return <button type="button" className="document-render-thumbnail" key={index + ':' + (image.sha256 || image.path || '')}
-              style={{width: Math.min(178, 124 * ratio)}} aria-haspopup="dialog" aria-label={'查看' + label(image, index)}
+              style={{width}} aria-haspopup="dialog" aria-label={'查看' + label(image, index)}
               onClick={event => setSelected({index, url: loaded?.error ? '' : loaded?.url || '', trigger: event.currentTarget})}>
-              <span className="document-render-picture" style={{aspectRatio: ratio}}>
-                {loaded?.url && !loaded.error ? <img src={loaded.url} alt={label(image, index)} onError={() => setGallery(previous => previous?.identity === identity
+              <span className="document-render-picture" data-placeholder={!ready || undefined} style={{height: ready ? Math.min(124, width / ratio) : undefined}}>
+                {ready ? <img src={loaded.url} alt={label(image, index)} onError={() => setGallery(previous => previous?.identity === identity
                   ? {...previous, loaded: {...previous.loaded, [index]: {error: '图片读取失败'}}} : previous)}/>
                   : <span className="document-render-image-status">{loaded?.error ? <CircleAlert size={18}/> : <ImageIcon size={18}/>}<span>{loaded?.error || '正在加载…'}</span></span>}
               </span>

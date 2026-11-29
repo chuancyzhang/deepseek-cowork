@@ -33,12 +33,14 @@ app.whenReady().then(async()=>{
   await until('document.querySelector(".call-detail")?.textContent.includes("调用返回时的结果")');
   assert.match(await read('document.querySelector(".task-detail-heading").textContent'),/已返回/);
   assert.match(await read('document.querySelector(".call-detail").textContent'),/"status": "queued"/);
-  const snapshot=async name=>{
+  const snapshot=async(name,selector)=>{
     if(!process.env.COWORK_TASK_SCREENSHOTS)return;
     await read('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
     await new Promise(resolve=>setTimeout(resolve,150));
     await fs.mkdir(process.env.COWORK_TASK_SCREENSHOTS,{recursive:true});
-    await fs.writeFile(path.join(process.env.COWORK_TASK_SCREENSHOTS,name+'.png'),(await window.webContents.capturePage()).toPNG());
+    const zoom=window.webContents.getZoomFactor();
+    const area=selector?await read(`(()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(),z=${zoom};return{x:Math.floor(r.x*z),y:Math.floor(r.y*z),width:Math.ceil(r.width*z),height:Math.ceil(r.height*z)}})()`):undefined;
+    await fs.writeFile(path.join(process.env.COWORK_TASK_SCREENSHOTS,name+'.png'),(await window.webContents.capturePage(area)).toPNG());
   };
   await read('window.historyPreview(false)');
   await until('Boolean(document.querySelector(".history-fixture"))');
@@ -324,6 +326,62 @@ app.whenReady().then(async()=>{
   await until('document.querySelector(".chat-image-details")?.textContent.includes("第 4 页的检查结论")');
   await read('document.querySelector(".chat-image-preview [aria-label=关闭预览]").click();document.querySelector(".parallel-item-toggle").click()');
   assert.equal(await read('Boolean(document.querySelector(".document-render-preview"))'),false);
+  for(const scene of ['ppt','parallel']) {
+    await read(`window.documentScene(${JSON.stringify(scene)})`);
+    const toggle=scene==='parallel'?'.parallel-item-toggle':'.process-tool';
+    await until(`Boolean(document.querySelector(${JSON.stringify(toggle)}))`);
+    assert.equal(await read(`document.querySelector(${JSON.stringify(toggle)}).getAttribute('aria-expanded')`),'false');
+    const reads=await read('window.documentReads.length');
+    for(const state of ['failed','not_reviewed','interrupted','reviewing']) {
+      await read(`window.documentReviewState(${JSON.stringify(state)})`);
+      await until(`document.querySelector('main').dataset.reviewState===${JSON.stringify(state)}`);
+      await until(`document.querySelector(${JSON.stringify(toggle)}).textContent.startsWith('渲染文档 · 2 页')`);
+      assert.doesNotMatch(await read(`document.querySelector(${JSON.stringify(toggle)}).textContent`),/渲染并检查/);
+    }
+    assert.equal(await read('window.documentReads.length'),reads,'collapsed review status does not load images');
+    if(scene==='ppt')await snapshot('document-render-unchecked');
+    await read('window.documentReviewState("completed")');
+    await until(`document.querySelector(${JSON.stringify(toggle)}).textContent.startsWith('渲染并检查文档 · 2 页')`);
+  }
+  window.setSize(1000,800);window.webContents.setZoomFactor(1);
+  await read('document.documentElement.dataset.theme="light";window.holdDocumentImages=true;window.pendingDocumentImages=[];window.documentScene("geometry")');
+  await until('document.querySelector(".process-tool")?.getAttribute("aria-expanded")==="false"');
+  await read('document.querySelector(".process-tool").click()');
+  await until('window.pendingDocumentImages.length===5');
+  const checkDocumentBoxes=async()=>{
+    const boxes=await read(`Array.from(document.querySelectorAll('.document-render-thumbnail'),button=>{
+      const frame=button.querySelector('.document-render-picture'),content=frame.firstElementChild;
+      const outer=frame.getBoundingClientRect(),inner=content.getBoundingClientRect();
+      return {width:button.getBoundingClientRect().width,height:outer.height,contentWidth:inner.width,contentHeight:inner.height,placeholder:frame.hasAttribute('data-placeholder'),
+        contained:inner.left>=outer.left-1&&inner.right<=outer.right+1&&inner.top>=outer.top-1&&inner.bottom<=outer.bottom+1};
+    })`);
+    assert.equal(boxes.length,5);
+    for(const box of boxes){assert.ok(box.width>=96,JSON.stringify(box));assert.ok(box.contained,JSON.stringify(box));if(box.placeholder)assert.ok(box.height>=76,JSON.stringify(box));}
+    assert.ok(await read('document.documentElement.scrollWidth<=innerWidth+1'));
+  };
+  await checkDocumentBoxes();await snapshot('document-render-loading-shapes');
+  await read('window.holdDocumentImages=false;window.pendingDocumentImages.splice(0).forEach(resolve=>resolve())');
+  await until('document.querySelectorAll(".document-render-picture img").length===2 && document.querySelectorAll(".document-render-image-status").length===3');
+  await until('[...document.querySelectorAll(".document-render-picture img")].every(image=>image.naturalWidth>0)');
+  await checkDocumentBoxes();
+  assert.deepEqual(await read('[...document.querySelectorAll(".document-render-picture img")].map(image=>[image.naturalWidth,image.naturalHeight])'),[[300,1000],[450,100]]);
+  assert.equal(await read('document.querySelectorAll(".document-render-image-status")[0].textContent'),'历史预览图片不存在或已清理。');
+  assert.equal(await read('document.querySelectorAll(".document-render-image-status")[1].textContent'),'历史预览图片不存在或已清理。');
+  assert.equal(await read('document.querySelectorAll(".document-render-image-status")[2].textContent'),'附件不属于当前对话。');
+  await snapshot('document-render-missing-cache','.tool-step');
+  const geometryReads=await read('window.documentReads.length');
+  await read('document.querySelectorAll(".document-render-thumbnail")[2].click()');
+  await until('document.querySelector(".chat-image-error")?.textContent==="历史预览图片不存在或已清理。"');
+  await read('document.querySelector(".chat-image-preview [aria-label=下一张]").click()');
+  await until('document.querySelector(".chat-image-filename")?.textContent.includes("第 10 页")');
+  await until('document.querySelector(".chat-image-error")?.textContent==="历史预览图片不存在或已清理。"');
+  await read('document.querySelector(".chat-image-preview [aria-label=下一张]").click()');
+  await until('document.querySelector(".chat-image-error")?.textContent==="附件不属于当前对话。"');
+  await read('document.querySelector(".chat-image-preview [aria-label=关闭预览]").click()');
+  assert.equal(await read('window.documentReads.length'),geometryReads,'opening errors does not request replacement images');
+  window.setSize(420,1050);window.webContents.setZoomFactor(1.25);
+  await read('document.documentElement.dataset.theme="dark";document.documentElement.style.setProperty("--font-scale","1.5")');
+  await checkDocumentBoxes();await snapshot('document-render-shapes-narrow-dark');
   assert.deepEqual(errors,[]);
   console.log('TASK_WORKSPACE_FIXTURE_OK');
 }).then(()=>{clearTimeout(deadline);window?.destroy();app.exit(0);}).catch(error=>{console.error(error);clearTimeout(deadline);window?.destroy();app.exit(1);});

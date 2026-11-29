@@ -16,6 +16,7 @@ import SnippetPreview from './SnippetPreview';
 import ImageAttachments, {ImagePreviewLink, isImageAttachment} from './ImageAttachment';
 import {reviewTitle, type ReviewSummary} from './reviews';
 import {ParallelToolProcess,ToolProcess} from './ToolOutput';
+import DocumentRenderPreview, {documentRenderScope, documentRenderTitle} from './DocumentRenderPreview';
 import {parallelProgressKey,toolRunId,type ParallelProgress} from './parallelTools';
 
 export function MediaResult({file,cid,onFile,onPlayable,taskId,onMissing}: {
@@ -327,11 +328,16 @@ export function AssistantTurn({messages, cid, active, onAction, onFile, timing, 
     const paths = ['path','file_path','filename','file'].flatMap(key => typeof args?.[key] === 'string' ? [args[key]] : []);
     const images = toolName === 'view_image' && result && !failed ? (resultObject?.content_parts || []).filter((part: any) => part.type === 'input_image' && typeof part.path === 'string') : [];
     if (images.length) return <ViewedImages key={tool.id} cid={cid} callId={tool.id} images={images} onFile={onFile} onDetails={() => onAction('tool', {...message, tool_call_id: tool.id})}/>;
+    const documentRender = toolName === 'document_render';
+    const documentPath = String(args.path || resultObject?.path || '');
     return <ToolProcess key={cid+':'+(message.meta?.turn_id || message.meta?.ui_turn_id || timing?.id || activeRun || '')+':'+tool.id} cid={cid} runId={message.meta?.turn_id || message.meta?.ui_turn_id || timing?.id || activeRun} callId={tool.id}
-      title={title} name={toolName || ''} state={state} running={running} failed={failed} readOnly={readOnly}
+      title={documentRender ? documentRenderTitle(resultObject, args) : title} name={toolName || ''} state={state} running={running} failed={failed} readOnly={readOnly} showName={!documentRender}
       result={result ? messageText(resultObject?.output_preview || resultObject?.content || resultObject?.stdout || result.content).slice(-8192) : ''}
+      expandedContent={documentRender && resultObject && !failed && resultObject.ok !== false
+        ? <DocumentRenderPreview cid={cid} callId={tool.id} sourcePath={documentPath} result={resultObject} onFile={onFile}/> : undefined}
       details={() => onAction('tool', {...message, tool_call_id: tool.id})}>
-      {[...new Set(paths)].map(path => isImageAttachment({path})
+      {documentRender && documentPath ? <div className="document-render-source"><button className="text-link process-path" title={documentPath} onClick={() => onFile(documentPath)}>{documentPath.split(/[\\/]/).pop() || documentPath}</button>
+        {documentRenderScope(args) && <span>{documentRenderScope(args)}</span>}</div> : [...new Set(paths)].map(path => isImageAttachment({path})
         ? <ImagePreviewLink key={path} cid={cid} file={{path, name:path.split(/[\\/]/).pop() || path}} onOpen={onFile}>{path}</ImagePreviewLink>
         : <button className="text-link process-path" key={path} onClick={() => onFile(path)}>{path}</button>)}
       {failed && <p className="process-tool-error error-text">{processError(resultObject?.error)}</p>}

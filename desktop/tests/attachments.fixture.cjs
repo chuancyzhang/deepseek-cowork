@@ -3,10 +3,15 @@ const http=require('node:http'),fs=require('node:fs/promises'),path=require('nod
 const requests=[];let imagePath='',window,server;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const {Backend}=require('../electron/backend.cjs'),backendCall=Backend.prototype.call;
+const {FileHost}=require('../electron/files.cjs'),registerFile=FileHost.prototype.register;
+let hostedFiles,delayTransient=false,finishTransient,lateTransientFinished=false;
+FileHost.prototype.register=function(...args){hostedFiles=this;return registerFile.apply(this,args);};
 let sendWaiting=false;
 Backend.prototype.call=async function(method,params){
   if(method==='conversation.send'){sendWaiting=true;await delay(600);}
-  try{return await backendCall.call(this,method,params);}finally{if(method==='conversation.send')sendWaiting=false;}
+  const delayed=method==='file.open' && params.transient && delayTransient;
+  if(delayed){delayTransient=false;await new Promise(resolve=>finishTransient=resolve);}
+  try{return await backendCall.call(this,method,params);}finally{if(method==='conversation.send')sendWaiting=false;if(delayed)lateTransientFinished=true;}
 };
 const deadline=setTimeout(()=>{console.error('attachment fixture timeout');app.exit(1);},75000);
 // A fixture script is not launched from package.json; provide the real app version.
@@ -140,5 +145,20 @@ app.whenReady().then(async()=>{
   await until("document.querySelector('.chat-image-preview[open] img')?.naturalWidth===320");
   assert.equal(await read("Boolean(document.querySelector('.workspace img'))"),false);
   if(process.env.COWORK_ATTACHMENT_SCREENSHOTS)await fs.writeFile(path.join(process.env.COWORK_ATTACHMENT_SCREENSHOTS,'chat-image-preview.png'),(await window.webContents.capturePage()).toPNG());
+  await read("document.querySelector('.chat-image-preview [aria-label=关闭预览]').click()");
+  const transientArgs={conversation_id:id,path:imagePath,transient:true};
+  const transient=await read(`window.cowork.call('file.open',${JSON.stringify(transientArgs)})`);
+  assert.equal(hostedFiles.files.get(new URL(transient.payload.url).pathname.split('/')[1]).controller.signal.aborted,false);
+  await read("(()=>{const frame=document.createElement('iframe');frame.id='preview-frame-check';frame.srcdoc='<p>Embedded preview</p>';document.body.append(frame);})()");await delay(100);
+  assert.equal((await read(`fetch(${JSON.stringify(transient.payload.url)}).then(response=>response.status)`)),200,'subframe navigation retains image grants');
+  await read("document.querySelector('#preview-frame-check').remove()");
+  delayTransient=true;
+  await read(`window.cowork.call('file.open',${JSON.stringify(transientArgs)}).catch(()=>{});null`);
+  for(let i=0;i<200&&!finishTransient;i++)await delay(10);
+  assert.ok(finishTransient,'the transient image read is pending');
+  await new Promise(resolve=>{window.webContents.once('did-finish-load',resolve);window.webContents.reload();});
+  finishTransient();for(let i=0;i<200&&!lateTransientFinished;i++)await delay(10);await delay(30);
+  assert.ok(lateTransientFinished);
+  assert.equal([...hostedFiles.files.values()].filter(entry=>entry.controller).length,0,'reload releases existing and late transient grants');
   console.log('ATTACHMENTS_FIXTURE_OK',JSON.stringify({platform:process.platform,scale:require('electron').screen.getPrimaryDisplay().scaleFactor,zoom:window.webContents.getZoomFactor(),size:window.getSize()}));
 }).then(async()=>{clearTimeout(deadline);server.close();await window.webContents.executeJavaScript("window.cowork.call('app.quit').catch(()=>{});null");}).catch(async error=>{console.error(error);if(process.env.COWORK_ATTACHMENT_SCREENSHOTS&&window){await fs.mkdir(process.env.COWORK_ATTACHMENT_SCREENSHOTS,{recursive:true});await fs.writeFile(path.join(process.env.COWORK_ATTACHMENT_SCREENSHOTS,'failure.png'),(await window.webContents.capturePage()).toPNG());console.error(await window.webContents.executeJavaScript('JSON.stringify({hidden:document.hidden,images:[...document.querySelectorAll(".image-attachment img")].map(el=>({complete:el.complete,width:el.naturalWidth,rect:el.getBoundingClientRect()}))})'));}clearTimeout(deadline);server?.close();process.exitCode=1;try{await window?.webContents.executeJavaScript("window.cowork.call('app.quit')");}catch{}app.exit(1);});

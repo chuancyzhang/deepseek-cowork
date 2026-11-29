@@ -47,6 +47,7 @@ export function parallelPreview(value:any) {
 
 const actions:Record<string,{title:string;kind:string}> = {
   text_file_read:{title:'读取文件',kind:'file'},read_file:{title:'读取文件',kind:'file'},document_read:{title:'读取文档',kind:'file'},
+  document_render:{title:'渲染文档',kind:'document'},
   workspace_list_files:{title:'查看目录',kind:'folder'},grep:{title:'搜索内容',kind:'search'},glob:{title:'查找文件',kind:'search'},
   view_image:{title:'查看图片',kind:'image'},history_search:{title:'搜索对话历史',kind:'search'},history_read:{title:'读取历史消息',kind:'history'},
 };
@@ -79,6 +80,7 @@ export function parallelToolRows(argumentsValue:any,resultValue:any,progress:Sub
 
 export function parallelToolTitle(rows:ParallelToolRow[]) {
   if(!rows.length)return '并行查询';
+  if(rows.every(row=>row.kind==='document'))return `同时渲染 ${rows.length} 个文档`;
   if(rows.every(row=>row.kind==='file'))return `同时读取 ${rows.length} 个文件`;
   if(rows.every(row=>row.kind==='image'))return `同时查看 ${rows.length} 张图片`;
   return `同时执行 ${rows.length} 项查询`;

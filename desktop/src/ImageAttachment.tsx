@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState, type ReactNode} from 'react';
 import {createPortal} from 'react-dom';
 import {ChevronLeft, ChevronRight, Image as ImageIcon, Minus, Plus, X} from 'lucide-react';
 import {useHost} from './host/context';
@@ -58,8 +58,9 @@ export function ImagePreviewLink({cid, file, onOpen, children}: {
   </>;
 }
 
-export function ImagePreview({cid, files, selected, onClose, onOpen}: {
+export function ImagePreview({cid, files, selected, onClose, onOpen, loadImage, actions, renderDetails}: {
   cid: string; files: ImageFile[]; selected: OpenImage; onClose: () => void; onOpen?: (path: string) => void;
+  loadImage?: (index: number) => Promise<string>; actions?: ReactNode; renderDetails?: (index: number) => ReactNode;
 }) {
   const host = useHost();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -67,7 +68,7 @@ export function ImagePreview({cid, files, selected, onClose, onOpen}: {
   const closeButton = useRef<HTMLButtonElement>(null);
   const [index, setIndex] = useState(selected.index);
   const [source, setSource] = useState({index: selected.index, url: selected.url});
-  const [failure, setFailure] = useState(false);
+  const [failure, setFailure] = useState('');
   const [natural, setNatural] = useState({width:0, height:0});
   const [fit, setFit] = useState(1);
   const [zoom, setZoom] = useState<number | null>(null);
@@ -92,14 +93,14 @@ export function ImagePreview({cid, files, selected, onClose, onOpen}: {
   useEffect(() => {
     if (!file || source.index === index && source.url) return;
     let alive = true;
-    void window.cowork.call('file.open', {conversation_id:cid, path:file.path}).then(result => {
+    const request = loadImage ? loadImage(index) : window.cowork.call('file.open', {conversation_id:cid, path:file.path}).then(result => result.payload?.url);
+    void request.then(url => {
       if (!alive) return;
-      const url = result.payload?.url;
       if (url) setSource({index, url});
-      else setFailure(true);
-    }).catch(() => {if (alive) setFailure(true);});
+      else setFailure('图片预览不可用');
+    }).catch(error => {if (alive) setFailure(error.message || '图片预览不可用');});
     return () => {alive = false;};
-  }, [cid, file?.path, index, source.index, source.url]);
+  }, [cid, file?.path, index, source.index, source.url, loadImage]);
 
   useLayoutEffect(() => {
     const element = stage.current;
@@ -128,7 +129,7 @@ export function ImagePreview({cid, files, selected, onClose, onOpen}: {
     if (!files[next]) return;
     setNatural({width:0, height:0});
     setSource({index:next,url:''});
-    setFailure(false);
+    setFailure('');
     setZoom(null);
     setIndex(next);
   }
@@ -165,6 +166,7 @@ export function ImagePreview({cid, files, selected, onClose, onOpen}: {
       <header className="chat-image-toolbar">
         <div className="chat-image-filename"><ImageIcon size={16}/><span title={file.name}>{file.name}</span></div>
         <div className="chat-image-controls">
+          {actions}
           <button type="button" className="icon-button" aria-label="缩小" title="缩小" disabled={!natural.width || scale <= minimum} onClick={() => changeScale(scale/1.25)}><Minus size={17}/></button>
           <button type="button" className="chat-image-scale" aria-label={`适应窗口，当前 ${Math.round(scale*100)}%`} title="适应窗口" disabled={!natural.width} onClick={() => setZoom(null)}>{Math.round(scale*100)}%</button>
           <button type="button" className="icon-button" aria-label="放大" title="放大" disabled={!natural.width || scale >= 3} onClick={() => changeScale(scale*1.25)}><Plus size={17}/></button>
@@ -187,11 +189,11 @@ export function ImagePreview({cid, files, selected, onClose, onOpen}: {
           }}
           onPointerUp={panEnd} onPointerCancel={panEnd} onLostPointerCapture={panEnd}>
           <div className="chat-image-canvas">
-            {failure ? <div className="chat-image-error"><p role="alert">图片预览不可用</p>
+            {failure ? <div className="chat-image-error"><p role="alert">{failure}</p>
               {onOpen && <button type="button" className="secondary" onClick={() => {onClose();onOpen(file.path);}}>在工作区打开</button>}</div>
               : source.index === index && source.url ? <img key={file.path} src={source.url} alt={file.name} draggable={false}
                 style={{width: natural.width ? Math.round(natural.width*scale) : undefined, visibility:natural.width ? undefined : 'hidden'}}
-                onLoad={event => setNatural({width:event.currentTarget.naturalWidth,height:event.currentTarget.naturalHeight})} onError={() => setFailure(true)}/>
+                onLoad={event => setNatural({width:event.currentTarget.naturalWidth,height:event.currentTarget.naturalHeight})} onError={() => setFailure('图片读取失败')}/>
                 : <p className="muted" role="status">正在读取图片…</p>}
           </div>
         </div>
@@ -201,6 +203,7 @@ export function ImagePreview({cid, files, selected, onClose, onOpen}: {
           <span className="chat-image-count" aria-live="polite">{index+1} / {files.length}</span>
         </>}
       </div>
+      {renderDetails && <div className="chat-image-details">{renderDetails(index)}</div>}
     </div>
   </dialog>, document.body);
 }

@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {build} from 'vite';
 const require=createRequire(import.meta.url),directory=path.dirname(fileURLToPath(import.meta.url));
 
-test('task details and independent subtask tabs preserve process, drafts, retries and session ownership',{timeout:65000},async()=>{
+test('task details, document images and independent subtask tabs preserve process and session ownership',{timeout:90000},async()=>{
   const desktop=path.resolve(directory,'..'),root=path.resolve(desktop,'../.tmp/task-workspace-tests');
   await mkdir(root,{recursive:true});const data=await mkdtemp(path.join(root,'case-'));
   try {
@@ -120,8 +120,42 @@ function ParallelPreview(){
     {detail&&<aside style={{width:'45%',display:'flex',minWidth:0}}><TaskWorkspace cid="parallel" conversation={{id:'parallel',meta:{},run:window.parallelSnapshot.run}} value={view} change={patch=>setView(prior=>({...prior,...patch}))} error={message=>{throw Error(message);}}/></aside>}
   </div></StoreContext.Provider>;
 }
-function Fixture(){const [parallel,setParallel]=useState(false);window.parallelPreview=()=>{window.parallelMode=true;setParallel(true);};const [stream,setStream]=useState(false);window.streamingPreview=()=>{window.streamMode=true;setStream(true);};const [context,setContext]=useState(false),[subtasks,setSubtasks]=useState(false),[history,setHistory]=useState(null),[cid,setCid]=useState('c'),[view,setView]=useState(()=>JSON.parse(localStorage.getItem('view')||'null')||{section:'calls'});
+const documentCall=window.cowork.call;window.documentReads=[];window.documentReleases=[];
+function pageImage(width,height,page){const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,width,height);ctx.fillStyle='#303030';ctx.font='32px sans-serif';ctx.fillText('Page '+page,30,60);return canvas.toDataURL();}
+const landscape=pageImage(640,360,1),portrait=pageImage(240,340,2);
+window.cowork.call=async(method,p)=>{
+  if(!window.documentMode)return documentCall(method,p);
+  if(method==='task.output')return null;
+  if(method==='file.release_preview'){window.documentReleases.push(p.url);return;}
+  if(method==='file.review_batch'){window.documentReads.push({method,p});return structuredClone(window.documentBatch);}
+  if(method==='file.open'||method==='file.review_image'){
+    window.documentReads.push({method,p});if(!p.transient)throw Error('Expected a transient image grant');
+    if(p.sha256==='missing')throw Error('历史检查图片不存在。');if(p.sha256==='changed')throw Error('历史检查图片已变化，校验未通过。');
+    const url=(p.path.endsWith('.png')?portrait:landscape)+'#grant-'+window.documentReads.length;
+    if(window.delayDocumentImage){window.delayDocumentImage=false;window.delayedDocumentUrl=url;await new Promise(resolve=>window.releaseDocumentImage=resolve);}
+    return {payload:{url}};
+  }
+  throw Error('Unexpected document RPC '+method);
+};
+function DocumentPreview(){
+  const [cid,setCid]=useState('document'),[scene,setScene]=useState('ppt'),[delivered,setDelivered]=useState(false);
+  window.documentScene=value=>{setScene(value);setDelivered(true);};window.deliverDocument=()=>setDelivered(true);window.documentSession=setCid;
+  const overview=scene==='overview',plain=['word','excel'].includes(scene),missing=scene==='missing';
+  const numbers=overview?[[1,4,7],[10,13,16]]:missing?[[1],[4],[7]]:[[1],[4]];
+  const source=scene==='word'?'说明.docx':scene==='excel'?'预算.xlsx':overview?'方案.pdf':'产品宣讲.pptx';
+  const args={path:source,...(overview?{review_kind:'overview'}:{}),...(scene==='excel'?{excel_options:{mode:'region',sheet:'项目预算',range:'A1:R80'}}:{})};
+  const images=numbers.map((pages,i)=>({pages,sha256:missing&&i?i===1?'missing':'changed':scene==='ppt'?'repeated-page-digest':'digest-'+i,width:plain?240:640,height:plain?340:360}));
+  const conclusions=numbers.flat().map(page=>({page,summary:'第 '+page+' 页的检查结论',issues:page===4?[{type:'可读性',description:'第 4 页标签较小，建议检查。'}]:[]}));
+  window.documentBatch={id:'batch-'+scene,images};
+  const result={ok:true,path:source,page_count:16,pages:images.map((image,i)=>({page:image.pages[0],...(overview?{page_numbers:image.pages}:{}),width:image.width,height:image.height,...(plain?{path:'page-'+i+'.png'}:{})})),...(!plain?{visual_review:{id:'batch-'+scene,state:'completed',kind:overview?'overview':'details',page_numbers:numbers.flat(),conclusions}}:{}),content:'页面图片与检查记录已保存。'};
+  const nested=scene==='parallel';
+  const messages=[{id:'render-stage',role:'assistant',meta:{turn_id:'render-run'},tool_calls:[{id:'render-'+scene,function:{name:nested?'parallel_tools':'document_render',arguments:JSON.stringify(nested?{calls:[{name:'document_render',args}]}:args)}}]},...(delivered?[{id:'render-result',role:'tool',tool_call_id:'render-'+scene,result_obj:nested?{status:'ok',results:[{index:0,name:'document_render',status:'ok',result}]}:result,meta:{turn_id:'render-run'}}]:[])];
+  store.set('reply:'+cid+':render-stage',true);
+  return <StoreContext.Provider value={store}><main style={{padding:24,maxWidth:840,margin:'0 auto',background:'var(--bg)',color:'var(--text)'}}><AssistantTurn key={cid} cid={cid} messages={messages} active={!delivered} activeRun={!delivered?'render-run':undefined} timing={{id:'render-run',start:now-20,end:delivered?now:undefined,thinking:{}}} onFile={path=>window.documentOpened=path} onAction={(action,message)=>window.documentDetail=message.tool_call_id}/></main></StoreContext.Provider>;
+}
+function Fixture(){const [document,setDocument]=useState(false);window.documentPreview=()=>{window.documentMode=true;setDocument(true);};const [parallel,setParallel]=useState(false);window.parallelPreview=()=>{window.parallelMode=true;setParallel(true);};const [stream,setStream]=useState(false);window.streamingPreview=()=>{window.streamMode=true;setStream(true);};const [context,setContext]=useState(false),[subtasks,setSubtasks]=useState(false),[history,setHistory]=useState(null),[cid,setCid]=useState('c'),[view,setView]=useState(()=>JSON.parse(localStorage.getItem('view')||'null')||{section:'calls'});
 window.historyPreview=full=>setHistory({full});window.subtasksPreview=()=>setSubtasks(true);window.contextPreview=()=>{window.contextMode=true;setSubtasks(false);setHistory(null);setContext(true);setView({section:'context',runId:'historical'});};
+if(document)return <DocumentPreview/>;
 if(parallel)return <ParallelPreview/>;
 if(stream)return <StreamingPreview/>;
 if(context)return <StoreContext.Provider value={store}><div style={{height:'100vh',display:'flex',background:'var(--bg)'}}><TaskWorkspace cid="c" conversation={{id:'c',meta:{project_name:'客户研究'},run:{id:'r',status:'completed'}}} value={view} change={patch=>setView(prior=>({...prior,...patch}))} error={message=>{throw Error(message);}}/></div></StoreContext.Provider>;

@@ -348,18 +348,36 @@ def read_reviews(session, source, *, fingerprint=None, configuration=None):
     return {'batches': batches[:40], 'current': current}
 
 
-def review_image(session, source, batch_id, digest):
-    """Resolve only a referenced immutable image in this conversation's records."""
-    root = session_preview_root(session); key = _source_key(source)
-    for manifest in (root / 'reviews').glob('*.json'):
+def _find_review_batch(session, source, batch_id):
+    key = _source_key(source)
+    for manifest in (session_preview_root(session) / 'reviews').glob('*.json'):
         state = _load(manifest)
         if state.get('session_id') != session: continue
         for batch in state['batches']:
-            if batch['id'] != batch_id or batch['source_key'] != key: continue
-            for image in batch['images']:
-                if image['sha256'] != digest: continue
-                path = Path(image['path']).resolve()
-                if not path.is_relative_to(root) or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-                    raise ValueError('历史检查图片缺失或已变化，不能用最新文件替代。')
-                return path
+            if batch['id'] == batch_id and batch['source_key'] == key:
+                return state, batch
+    raise ValueError('检查批次不存在或不属于当前对话与文档。')
+
+
+def review_batch(session, source, batch_id):
+    """Read one historical batch without the recent-record list's 40-batch limit."""
+    state, batch = _find_review_batch(session, source, batch_id)
+    return {**batch_summary(batch, state), 'images': [
+        {key: image[key] for key in ('sha256', 'pages', 'width', 'height')} for image in batch['images']]}
+
+
+def review_image(session, source, batch_id, digest):
+    """Resolve only a referenced immutable image in this conversation's records."""
+    _, batch = _find_review_batch(session, source, batch_id)
+    root = session_preview_root(session)
+    for image in batch['images']:
+        if image['sha256'] != digest: continue
+        path = Path(image['path']).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError('检查图片不属于当前对话。')
+        if not path.is_file():
+            raise ValueError('历史检查图片不存在。')
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError('历史检查图片已变化，校验未通过，不能用最新文件替代。')
+        return path
     raise ValueError('检查图片不存在或不属于当前对话。')

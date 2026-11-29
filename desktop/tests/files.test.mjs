@@ -78,3 +78,30 @@ test('skill ownership and task search preserve the existing categories', () => {
   assert.equal(skillInMode(user,'mine'),true);
   assert.equal(skillMatches(official,'PDF'),true);
 });
+
+test('transient image grants release without invalidating persistent previews', async () => {
+  const root = new URL('../../.tmp/desktop/files/', import.meta.url);
+  await fs.mkdir(root, {recursive:true});
+  const folder = await fs.mkdtemp(new URL('images-', root));
+  try {
+    const image = path.join(folder, 'page.png');await fs.writeFile(image, 'image');
+    const host = new FileHost(), file = {path:image,payload:{kind:'preview',preview_kind:'image'}};
+    const persistent = host.register(file), transient = host.register(file, true);
+    let signal;
+    const fetch = async (url, options) => {signal=options.signal;return new Response(await fs.readFile(new URL(url)));};
+    assert.equal(await (await host.response(new Request(transient.payload.url),fetch)).text(), 'image');
+    assert.equal(signal.aborted, false);
+    host.release(transient.payload.url);host.release(transient.payload.url);
+    assert.equal(signal.aborted, true);
+    assert.equal(host.files.size, 1);
+    assert.equal((await host.response(new Request(transient.payload.url),fetch)).status,404);
+    host.release(persistent.payload.url);
+    assert.equal(await (await host.response(new Request(persistent.payload.url),fetch)).text(), 'image');
+    const reopened = host.register(file, true);
+    await host.response(new Request(reopened.payload.url), fetch);
+    host.releaseTransient();
+    assert.equal(signal.aborted, true);
+    assert.equal(host.files.size, 1);
+    assert.equal((await host.response(new Request(reopened.payload.url),fetch)).status,404);
+  } finally {await fs.rm(folder,{recursive:true,force:true});}
+});

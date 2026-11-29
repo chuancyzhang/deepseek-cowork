@@ -43,13 +43,18 @@ allowed.add('task.inspect');
 allowed.add('task.output');
 allowed.add('updates.abort_install');
 allowed.add('task.context');
-for (const method of ['file.render', 'file.render_result', 'file.renderers', 'file.review_records', 'file.review_image', 'file.install_renderer']) allowed.add(method);
+for (const method of ['file.render', 'file.render_result', 'file.renderers', 'file.review_records', 'file.review_batch', 'file.review_image', 'file.install_renderer']) allowed.add(method);
 for (const method of ['reviews.create', 'reviews.list', 'reviews.get', 'reviews.update', 'reviews.generate', 'reviews.open', 'reviews.save', 'reviews.rebase']) allowed.add(method);
 allowed.add('host.recovery.get'); allowed.add('host.recovery.save');
 for (const method of ['modes.list', 'modes.enable', 'creation.candidate']) allowed.add(method);
 allowed.add('visualization.get'); allowed.add('visualization.state');
 for (const method of ['workbench.list', 'workbench.profiles', 'workbench.open', 'workbench.close', 'workbench.control', 'workbench.read', 'workbench.input', 'workbench.reply', 'workbench.resize', 'workbench.activate', 'file.save_copy']) allowed.add(method);
 let window, backend, plugins, tray, browserHost, creationPreview, quitting = false, quitPending = false, uiReady = false;
+let filePreviewGeneration = 0;
+function releaseFilePreviews() {
+  filePreviewGeneration++;
+  fileHost.releaseTransient();
+}
 let eventQueue = [], batch;
 const startup = new UpdateStartup({installDir: app.isPackaged ? path.dirname(app.getPath('exe')) : root,
   version:app.getVersion(), call:(...args)=>backend.call(...args), diagnostic:(event,details)=>{
@@ -125,6 +130,10 @@ async function createWindow() {
     Menu.buildFromTemplate(actions).popup({window, frame:params.frame || undefined});
   });
   window.webContents.on('did-start-loading', () => { uiReady = false; startup.ready = false; });
+  window.webContents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) releaseFilePreviews();
+  });
+  window.webContents.on('render-process-gone', releaseFilePreviews);
   window.webContents.on('will-navigate', (event, url) => { if (url !== entry) event.preventDefault(); });
   window.webContents.on('will-frame-navigate', event => {
     const current = event.frame?.url;
@@ -203,11 +212,19 @@ else {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== entry) throw new Error('无效的界面连接。');
       if (typeof method !== 'string' || typeof params !== 'object' || params === null) throw new Error('无效请求。');
       if (method === 'media.preview') {
+        const generation = filePreviewGeneration;
         const file = await backend.call(method, params);
+        if (generation !== filePreviewGeneration) throw new Error('页面已重新载入，请重新打开预览。');
         return file.missing ? file : fileHost.register(file, true);
       }
-      if (method === 'media.release_preview') return fileHost.release(params.url);
-      if (['file.open', 'file.save_copy', 'workspace.create', 'file.render_result', 'file.review_image', 'file.preview', 'reviews.open'].includes(method)) return fileHost.register(await backend.call(method, params));
+      if (method === 'media.release_preview' || method === 'file.release_preview') return fileHost.release(params.url);
+      if (method === 'file.open' || method === 'file.review_image') {
+        const generation = filePreviewGeneration, transient = Boolean(params.transient);
+        const file = await backend.call(method, params);
+        if (transient && generation !== filePreviewGeneration) throw new Error('页面已重新载入，请重新打开预览。');
+        return fileHost.register(file, transient);
+      }
+      if (['file.save_copy', 'workspace.create', 'file.render_result', 'file.preview', 'reviews.open'].includes(method)) return fileHost.register(await backend.call(method, params));
       if (method === 'library.read_result' || (['library.read', 'library.edit_open'].includes(method) && params.source === 'local')) return fileHost.register(await backend.call(method, params));
       if (method === 'project.open_folder') {
         const folder = await backend.call('project.folder', params);

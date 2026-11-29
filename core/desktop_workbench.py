@@ -192,7 +192,7 @@ class DesktopWorkbench:
 
 class DesktopFiles:
     methods = frozenset(['workspace.list', 'workspace.changes', 'workspace.diff', 'workspace.file_history', 'workspace.attach', 'workspace.attach_data', 'workspace.create', 'file.describe', 'file.open', 'file.save', 'file.save_copy',
-                         'file.render', 'file.render_result', 'file.renderers', 'file.review_records', 'file.review_image', 'file.install_renderer', 'file.preview'])
+                         'file.render', 'file.render_result', 'file.renderers', 'file.review_records', 'file.review_batch', 'file.review_image', 'file.install_renderer', 'file.preview'])
 
     def __init__(self, storage, config, jobs=None):
         self.storage, self.config = storage, config
@@ -222,13 +222,17 @@ class DesktopFiles:
             from core.office_renderers import renderer_catalog
             path = self.preview_file(cid, p['path'])
             return renderer_catalog(OFFICE_FAMILIES.get(path.suffix.lower()))
-        if method in {'file.review_records', 'file.review_image'}:
-            from core.document_review import read_reviews, review_image
+        if method in {'file.review_records', 'file.review_batch', 'file.review_image'}:
+            from core.document_review import read_reviews, review_batch, review_image
             root = self.workspace(cid)
             source = Path(p['path'])
             source = (root / source).resolve() if not source.is_absolute() else source.resolve()
             if method == 'file.review_records':
                 return read_reviews(cid, source, fingerprint=p.get('fingerprint'), configuration=p.get('configuration'))
+            if method == 'file.review_batch':
+                batch = review_batch(cid, source, str(p.get('batch_id') or ''))
+                log.info('document_review_batch_read session=%s batch=%s images=%s', cid, batch['id'], len(batch['images']))
+                return batch
             image = review_image(cid, source, str(p.get('batch_id') or ''), str(p.get('sha256') or ''))
             return {'id': uuid.uuid4().hex, 'path': str(image), 'name': '检查时的页面.png', 'fingerprint': p['sha256'],
                 'payload': {'kind': 'preview', 'preview_kind': 'image', 'read_only': True}}

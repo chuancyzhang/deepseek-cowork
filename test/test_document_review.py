@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import time
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -147,6 +147,38 @@ class DocumentReviewTests(unittest.TestCase):
         with patch.dict(review.LIMITS,requests=2):
             self.batch();self.batch();result=self.batch()
         self.assertEqual(result['budget']['requests'],2);self.assertEqual(result['state'],'not_reviewed')
+
+    def test_batch_endpoint_reads_old_evidence_without_source_and_preserves_ownership(self):
+        from core.desktop_workbench import DesktopFiles
+        result = self.batch(page=4)
+        manifest = next((session_preview_root('session-a') / 'reviews').glob('*.json'))
+        state = review._load(manifest)
+        original = copy.deepcopy(state['batches'][0])
+        state['batches'].extend({**original, 'id': f'newer-{index}'} for index in range(45))
+        review._save(manifest, state)
+        self.assertNotIn(result['id'], [batch['id'] for batch in review.read_reviews('session-a', self.source)['batches']])
+        self.source.unlink()
+        storage = SimpleNamespace(get_conversation_record=lambda cid: {'meta': {'workspace_dir': str(self.root)}}
+            if cid in {'session-a', 'session-b'} else None)
+        files = DesktopFiles(storage, None)
+        self.assertIn('file.review_batch', files.methods)
+        params = {'conversation_id': 'session-a', 'path': self.source.name, 'batch_id': result['id']}
+        batch = files.dispatch('file.review_batch', params)
+        self.assertEqual(batch['conclusions'][0]['page'], 4)
+        self.assertEqual(batch['images'], [{key: original['images'][0][key] for key in ('sha256', 'pages', 'width', 'height')}])
+        self.assertNotIn('path', batch['images'][0])
+        image_params = {**params, 'sha256': batch['images'][0]['sha256']}
+        image = files.dispatch('file.review_image', image_params)
+        self.assertTrue(Path(image['path']).is_file())
+        for change in ({'conversation_id': 'session-b'}, {'path': 'other.pdf'}, {'batch_id': 'unknown'}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, '不属于'):
+                files.dispatch('file.review_batch', {**params, **change})
+        with self.assertRaisesRegex(ValueError, '对话不存在'):
+            files.dispatch('file.review_batch', {**params, 'conversation_id': 'removed'})
+        Path(image['path']).unlink()
+        self.assertEqual(files.dispatch('file.review_batch', params)['images'], batch['images'])
+        with self.assertRaisesRegex(ValueError, '不存在'):
+            files.dispatch('file.review_image', image_params)
 
     def test_clock_begins_before_conversion_and_abandoned_review_is_interrupted(self):
         review.begin_review(self.context)

@@ -3,6 +3,7 @@ import {BookOpen, Check, ChevronRight, CircleAlert, Clock, ExternalLink, FileTex
 import {useHostField} from './host/context';
 import {formatDuration} from './runtime';
 import ImageAttachments from './ImageAttachment';
+import DocumentRenderPreview, {documentRenderScope, documentRenderTitle} from './DocumentRenderPreview';
 import {parallelOutputText,parallelToolRows,parallelToolTitle,type ParallelToolRow,type SubcallProgress} from './parallelTools';
 import {objectValue} from './subagents';
 
@@ -13,13 +14,15 @@ const preview = (text:string) => new TextDecoder().decode(new TextEncoder().enco
 
 function ParallelToolItem({row,scope,cid,onFile}:{row:ParallelToolRow;scope:string;cid:string;onFile:(path:string)=>void}) {
   const [expanded,setExpanded]=useHostField(scope+':'+row.index,false);
-  const icons:Record<string,typeof Wrench>={file:FileText,folder:Folder,search:Search,image:ImageIcon,history:BookOpen};
+  const icons:Record<string,typeof Wrench>={file:FileText,document:FileText,folder:Folder,search:Search,image:ImageIcon,history:BookOpen};
   const Icon=icons[row.kind] || Wrench;
   const StateIcon=row.failed?CircleAlert:row.status==='ok'?Check:row.status==='cancelled'?Square:Clock;
+  const documentRender=row.name==='document_render';
+  const documentResult=documentRender && row.hasResult && !row.failed && row.result?.ok!==false;
   return <div className="parallel-item" data-index={row.index}>
     <div className="parallel-item-heading">
       <button className="parallel-item-toggle" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
-        <ChevronRight size={12} className={expanded?'rotated':''}/><Icon size={13}/><span>{row.title}</span>
+        <ChevronRight size={12} className={expanded?'rotated':''}/><Icon size={13}/><span>{documentRender?documentRenderTitle(row.result,row.args):row.title}</span>
       </button>
       {row.paths.length ? row.paths.map(path=><button className="text-link process-path parallel-target" key={path} title={path} onClick={()=>onFile(path)}>{path.split(/[\\/]/).pop() || path}</button>)
         : row.target && <span className="parallel-target" title={row.target}>{row.target}</span>}
@@ -28,9 +31,11 @@ function ParallelToolItem({row,scope,cid,onFile}:{row:ParallelToolRow;scope:stri
     </div>
     {row.failed && row.error && <p className="process-tool-error error-text">{row.error}</p>}
     {expanded && <div className="parallel-item-output">
-      {row.preview ? <div className="tool-output-preview" aria-label={row.title+'输出'}>{row.preview.split('\n').map((line,index)=><div className="tool-output-line" key={index}>{line || '\u00a0'}</div>)}</div>
+      {documentResult ? <>{documentRenderScope(row.args) && <p className="muted">{documentRenderScope(row.args)}</p>}
+        <DocumentRenderPreview cid={cid} callId={scope+':'+row.index} sourcePath={row.args.path || row.result.path || ''} result={row.result} onFile={onFile}/></>
+        : row.preview ? <div className="tool-output-preview" aria-label={row.title+'输出'}>{row.preview.split('\n').map((line,index)=><div className="tool-output-line" key={index}>{line || '\u00a0'}</div>)}</div>
         : !row.images.length && <p className="muted">{row.status==='pending'?'等待结果':row.status==='unknown'?'尚未收到结果':row.status==='cancelled'?'执行前已停止':row.failed?'查看详情了解失败原因':'结果见详情'}</p>}
-      {row.truncated && <small className="muted">摘要已截断，完整内容见详情</small>}
+      {!documentResult && row.truncated && <small className="muted">摘要已截断，完整内容见详情</small>}
       {!!row.images.length && <><p className="muted">已查看 {row.images.length} 张图片</p><ImageAttachments cid={cid} files={row.images} onOpen={onFile}/></>}
     </div>}
   </div>;
@@ -58,8 +63,8 @@ export function ParallelToolProcess({cid,runId,callId,args,result,progress,runni
   </div>;
 }
 
-export function ToolProcess({cid,runId,callId,title,name,state,running,result,failed,details,children,readOnly=false}: {
-  cid:string;runId?:string;callId:string;title:string;name:string;state:string;running:boolean;result?:string;failed:boolean;details:()=>void;children?:ReactNode;readOnly?:boolean;
+export function ToolProcess({cid,runId,callId,title,name,state,running,result,failed,details,children,expandedContent,showName=true,readOnly=false}: {
+  cid:string;runId?:string;callId:string;title:string;name:string;state:string;running:boolean;result?:string;failed:boolean;details:()=>void;children?:ReactNode;expandedContent?:ReactNode;showName?:boolean;readOnly?:boolean;
 }) {
   const [expanded,setExpanded] = useHostField('tool-expanded:'+cid+':'+(runId || '')+':'+callId, false);
   const [output,setOutput] = useState<Output|null>(null), [failure,setFailure]=useState(''), [revision,setRevision]=useState(0);
@@ -91,13 +96,14 @@ export function ToolProcess({cid,runId,callId,title,name,state,running,result,fa
       <button className="process-tool" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}><ChevronRight className={expanded?'rotated':''} size={13} aria-hidden="true"/><span>{title}</span><small className="process-tool-state" data-failed={failed || output?.status==='failed' || undefined}>{state==='正在停止' ? state : output ? statusNames[output.status] || state : state}</small>{duration != null && <small className="process-duration">{formatDuration(duration)}</small>}</button>
       <button className="process-tool-detail" aria-label={'查看'+title+'详情'} onClick={details}>详情 <ExternalLink size={12}/></button>
     </div>
-    {title!==name && <code className="process-tool-name">{name}</code>}
+    {showName && title!==name && <code className="process-tool-name">{name}</code>}
+    {expandedContent && children}
     {expanded && <>
-      {hasOutput && <div className="tool-output-preview" aria-label={name+' 输出'}>{preview(text).map((line,index)=><div className="tool-output-line" key={index}>{line || '\u00a0'}</div>)}</div>}
+      {expandedContent ?? (hasOutput && <div className="tool-output-preview" aria-label={name+' 输出'}>{preview(text).map((line,index)=><div className="tool-output-line" key={index}>{line || '\u00a0'}</div>)}</div>)}
       {output?.reason && <p className={output.incomplete?'muted':'error-text'}>{output.reason}</p>}
       {failure && <p className="error-text" role="alert">{failure}<button className="text-link" onClick={()=>setRevision(value=>value+1)}>重试</button></p>}
     </>}
-    {children}
+    {!expandedContent && children}
   </div>;
 }
 

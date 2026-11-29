@@ -23,6 +23,13 @@ class FileHost {
     this.files.delete(token);
     entry.controller.abort();
   }
+  releaseTransient() {
+    for (const [token, entry] of this.files) {
+      if (!entry.controller) continue;
+      this.files.delete(token);
+      entry.controller.abort();
+    }
+  }
   draft(url, text) {
     const parsed = new URL(url);
     const entry = parsed.protocol === 'cowork-local:' && parsed.host === 'file' && this.files.get(parsed.pathname.split('/')[1]);

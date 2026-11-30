@@ -32,18 +32,24 @@ const zipDir = path.join(root, '.tmp/desktop/download');
 let localZip = false;
 try { localZip = (await fs.stat(path.join(zipDir, `electron-v${pkg.devDependencies.electron}-win32-x64.zip`))).isFile(); }
 catch (error) { if (error.code !== 'ENOENT') throw error; }
-const outputs = await packager({dir:desktop, out:outputDirectory, name:pkg.productName, executableName:'deepseek-cowork', platform:'win32', arch:'x64',
+const outputs = await packager({dir:desktop, out:outputDirectory, name:pkg.productName, executableName:'cowork-app', platform:'win32', arch:'x64',
   electronVersion:pkg.devDependencies.electron, ...(localZip ? {electronZipDir: zipDir} : {}),
   appVersion:version, overwrite:true, asar:true, prune:true, icon:path.join(root,'images/logo.ico'),
   ignore:[/^\/(src|tests|scripts|out)(\/|$)/, /^\/node_modules(\/|$)/, /^\/(tsconfig|vite\.config)/],
   afterCopy:[serialHooks([async (buildPath) => { const target=path.join(buildPath,'package.json'); const value=JSON.parse(await fs.readFile(target,'utf8')); value.version=version; value.dependencies={}; await fs.writeFile(target, JSON.stringify(value,null,2)); }])]
 });
+const recoveryScript = path.join(qa,'installer.ps1');
+run(python,['-B','-c','from core.update_installer import INSTALLER_SCRIPT; from pathlib import Path; import sys; Path(sys.argv[1]).write_text(INSTALLER_SCRIPT,encoding="utf-8-sig")',recoveryScript]);
+const compiler = path.join(process.env.SystemRoot,'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
 for (const output of outputs) {
+  run(compiler,['/nologo','/target:winexe','/platform:x64','/optimize+','/reference:System.Web.Extensions.dll',
+    '/win32icon:'+path.join(root,'images/logo.ico'),'/resource:'+recoveryScript+',installer.ps1',
+    '/out:'+path.join(output,'deepseek-cowork.exe'),path.join(desktop,'scripts/UpdateLauncher.cs')]);
   await fs.cp(path.join(qa,'service-dist/cowork-service'),path.join(output,'resources/service'),{recursive:true});
   await fs.cp(path.join(root,'web/editors/dist'),path.join(output,'resources/web/editors/dist'),{recursive:true});
   await fs.copyFile(path.join(root,'LICENSE'),path.join(output,'LICENSE-Cowork.txt'));
   await fs.copyFile(path.join(root,'images/logo.ico'),path.join(output,'resources/logo.ico'));
-  await fs.writeFile(path.join(output,'desktop-release.json'), JSON.stringify({schema_version:1, app_layout:'electron', target:'windows-x64', version},null,2));
+  await fs.writeFile(path.join(output,'desktop-release.json'), JSON.stringify({schema_version:1, app_layout:'electron', target:'windows-x64', runtime_exe:'cowork-app.exe', version},null,2));
   run(python, ['-X', 'utf8', '-B', 'scripts/package_release.py', '--dist-dir', output,
     '--output', path.join(path.dirname(output), `cowork-desktop-v${version}-windows-x64.zip`)]);
   console.log(`Windows 工作台：${path.join(output,'deepseek-cowork.exe')}`);

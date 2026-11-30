@@ -278,6 +278,9 @@ def install_service(tmp_path, monkeypatch):
             self.code = None
             (self.root / "ready.json").write_text(json.dumps({"id": self.root.name}))
         def poll(self):
+            if (self.root / "show.json").exists() and not (self.root / "visible.json").exists():
+                from core.update_coordinator import atomic_json
+                atomic_json(self.root / "visible.json", {"id": self.root.name, "pid": self.pid})
             if (self.root / "abort.json").exists():
                 self.code = 0
             return self.code
@@ -362,7 +365,7 @@ def test_commit_and_abort_cannot_both_win(install_service):
         assert release.wait(5)
     service.dispatch = shutdown
     result = []
-    thread = threading.Thread(target=lambda: result.append(updates.dispatch("updates.commit_install", request)))
+    thread = threading.Thread(target=lambda: result.append(updates.dispatch("updates.commit_install", {**request, "conversation_id": "active-chat"})))
     thread.start()
     try:
         assert entered.wait(5)
@@ -373,7 +376,8 @@ def test_commit_and_abort_cannot_both_win(install_service):
         release.set(); thread.join(5)
     assert result[0]["phase"] == "committed"
     assert updates.dispatch("updates.commit_install", request)["phase"] == "committed"
-    assert (updates.transaction / "commit.json").exists() and len(launches) == 1
+    assert json.loads((updates.transaction / "commit.json").read_text())["conversation_id"] == "active-chat"
+    assert len(launches) == 1
 
 
 def test_failed_shutdown_cancels_installer_and_unfreezes(install_service):
@@ -386,8 +390,28 @@ def test_failed_shutdown_cancels_installer_and_unfreezes(install_service):
     service.dispatch = fail
     with pytest.raises(RuntimeError, match="save failed"):
         updates.dispatch("updates.commit_install", request)
-    install_wait(updates, "cancelled")
+    install_wait(updates, "failed")
+    assert "save failed" in updates.snapshot()["install"]["error"]
     assert launches[0].poll() == 0 and not service.state.update_preparing
+
+
+def test_commit_write_failure_after_shutdown_stops_uncommitted_helper(install_service, monkeypatch):
+    from core import desktop_updates
+    updates, service, launches = install_service
+    request = {"id": "c" * 32, "host_pid": os.getpid()}
+    updates.dispatch("updates.prepare_install", request)
+    install_wait(updates, "ready")
+    original = desktop_updates.atomic_json
+    def fail_commit(file, value):
+        if file.name == "commit.json":
+            raise OSError("commit disk full")
+        original(file, value)
+    monkeypatch.setattr(desktop_updates, "atomic_json", fail_commit)
+    service.dispatch = lambda *_: {"stopped": True}
+    with pytest.raises(desktop_updates.UpdateServiceStopped, match="commit disk full"):
+        updates.dispatch("updates.commit_install", request)
+    assert launches[0].poll() == 0
+    assert not (updates.transaction / "commit.json").exists()
 
 
 def test_restart_cancels_uncommitted_transaction_and_preserves_result(install_service):

@@ -166,6 +166,9 @@ def prepare_payload(root, zip_path, install_dir, current_version, connection, ca
                         or any(backend._is_update_excluded(path) for path in files)):
                     raise backend.UpdaterError("安装包缺少必要资源或包含用户数据。")
                 release = backend.validate_desktop_identity(json.loads(_read_entry(archive, files["desktop-release.json"], 16384)))
+                if "runtime_exe" in release and (release["runtime_exe"] != "cowork-app.exe" or
+                        "cowork-app.exe" not in files or exe_name != "deepseek-cowork.exe"):
+                    raise backend.UpdaterError("安装包缺少新版启动入口或内部应用。")
                 target_version = release["version"]
                 comparison = backend.compare_versions(target_version, current_version)
                 if comparison < 0 or (version is not None and target_version != version.lstrip("vV")):

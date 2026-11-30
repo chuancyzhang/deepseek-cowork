@@ -19,11 +19,11 @@ export function UpdateNotice() {
     }}>取消准备</button>}
     {failure&&<p role="alert">{failure}</p>}
   </section>;
-  if(!state?.notice)return null;
+  if(!state?.notice)return state?.updated_version ? <section className="update-notice" role="status">已更新至 {state.updated_version}</section> : null;
   return <section className="update-notice" aria-label="可安装的更新">
-    <div className="update-notice-heading"><span role="status">{state.version} 已准备好</span>
+    <div className="update-notice-heading"><span role="status">{state.install?.phase==='failed'?state.install.error:state.version+' 已准备好'}</span>
       <button className="icon-button" title="暂时关闭更新提示" aria-label="暂时关闭更新提示" onClick={()=>void rpc<UpdateState>('updates.dismiss',{identity:state.identity}).then(value=>receiveUpdate(host,value)).catch(error=>setFailure(error.message))}><X size={14}/></button></div>
-    <button className="primary" disabled={busy||!state.can_install} onClick={async()=>{setBusy(true);setFailure('');try{await install();}catch(error){setFailure((error as Error).message);}finally{setBusy(false);}}}><RefreshCw size={14}/>{installLabel(state)}</button>
+    <button className="primary" disabled={busy||!state.can_install} onClick={async()=>{setBusy(true);setFailure('');try{await install();}catch(error){setFailure((error as Error).message);}finally{setBusy(false);}}}><RefreshCw size={14}/>{state.install?.phase==='failed'?'重试更新':installLabel(state)}</button>
     {failure&&<p role="alert">{failure}</p>}
   </section>;
 }

@@ -453,7 +453,7 @@ export function useWorkbenchController() {
       receiveSidebar(value.sidebar);
       setHasMoreConversations(value.conversations.length === 500);
       for(const run of value.active_runs)receiveRun(host,run,run.conversation_id);
-      const id = window.history.state?.conversationId;
+      const id = window.history.state?.conversationId ?? value.update_conversation;
       if (id && value.conversations.some((c: Conversation) => c.id === id && !c.meta.archived)) { selectedId.current = id; await loadConversation(id); }
       else { const entry = drafts.restore('', value.home_draft); applyDraft(entry.value, false); }
       setLoading(false);
@@ -542,9 +542,18 @@ export function useWorkbenchController() {
         const preparation=await call('app.install_update');
         if(preparation.cancelled)return;
         transaction=preparation;
-        try { await saves.preserve('update'); }
-        catch(failure) {await call('updates.abort_install',transaction);throw failure;}
-        await call('app.commit_update',transaction); return;
+        const surface = document.getElementById('root');
+        const wasInert = surface?.inert ?? false;
+        if (surface) surface.inert = true;
+        try {
+          try { await saves.preserve('update'); }
+          catch (failure) {
+            await call('updates.abort_install',transaction);
+            throw failure;
+          }
+          await call('app.commit_update',{...transaction,conversation_id:selectedId.current || ''});
+        } finally { if (surface) surface.inert = wasInert; }
+        return;
       }
       if (unsaved || state.active_runs.length) {
         const choice = await confirm('退出 DeepSeek Cowork？', `${state.active_runs.length ? '进行中的任务将停止，已完成的内容会保留。' : ''}${unsaved ? '未保存的编辑已作为草稿保留，下次打开可以继续。' : ''}`, ['继续工作', '退出应用']);

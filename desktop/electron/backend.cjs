@@ -118,7 +118,7 @@ class Backend {
           const pending = this.pending.get(value.id);
           if (!pending) return;
           clearTimeout(pending.timer); this.pending.delete(value.id);
-          value.error ? pending.reject(new Error(value.error.message)) : pending.resolve(value.result);
+          value.error ? pending.reject(Object.assign(new Error(value.error.message), {code:value.error.code})) : pending.resolve(value.result);
         } else this.publish(value);
       });
       socket.on('error', error => { clearTimeout(timer); if (!initialized) { error.startupConnected=authenticated;reject(error); } });

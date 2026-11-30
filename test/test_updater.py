@@ -463,7 +463,7 @@ class TestUpdater(unittest.TestCase):
         self.assertNotIn("Hidden", args)
         if os.name == "nt":
             self.assertIn("creationflags", kwargs)
-            self.assertIn("startupinfo", kwargs)
+            self.assertNotIn("startupinfo", kwargs)  # SW_HIDE suppresses the first real WinForms window.
         else:
             self.assertNotIn("creationflags", kwargs)
         self.assertEqual(kwargs.get("cwd"), self.temp_dir)

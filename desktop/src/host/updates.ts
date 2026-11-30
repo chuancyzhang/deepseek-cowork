@@ -5,6 +5,7 @@ export type UpdateState = {
   current_version:string; version:string; ready:boolean; can_install:boolean; notice:boolean;
   identity:string; source:string; reinstall:boolean; notes:string; packaged:boolean; local_manifest_verified:boolean;
   install?:{id:string;phase:string;error:string}|null; can_cancel_install?:boolean;
+  updated_version?:string;
   last_install_result?:{phase:string;error?:string}|null;
 };
 

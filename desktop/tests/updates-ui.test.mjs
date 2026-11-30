@@ -46,6 +46,8 @@ app.whenReady().then(async()=>{
  assert.equal(await run('document.documentElement.scrollWidth<=innerWidth'),true);
  assert.equal(await run("document.body.innerText.includes('已恢复原版本')"),true);
  if(process.env.COWORK_UPDATE_SCREENSHOTS)await fs.writeFile(path.join(process.env.COWORK_UPDATE_SCREENSHOTS,'update-recovered-dark.png'),(await window.webContents.capturePage()).toPNG());
+ await run("window.setUpdate({install:null,notice:false,ready:false,updated_version:'5.4.3'})");await delay(50);
+ assert.equal(await run("document.querySelector('aside [role=status]').textContent"),'已更新至 5.4.3');
  console.log('UPDATE_UI_OK');
 }).then(()=>{clearTimeout(deadline);window?.destroy();app.exit(0);}).catch(error=>{console.error(error);clearTimeout(deadline);window?.destroy();app.exit(1);});
 `);

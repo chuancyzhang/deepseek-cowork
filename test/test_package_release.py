@@ -68,7 +68,7 @@ class PackageReleaseTests(unittest.TestCase):
             path = dist / Path(relative)
             path.parent.mkdir(parents=True, exist_ok=True)
             if relative == "desktop-release.json":
-                path.write_text(json.dumps({"schema_version": 1, "app_layout": "electron", "target": "windows-x64", "version": package_release.APP_VERSION}))
+                path.write_text(json.dumps({"schema_version": 1, "app_layout": "electron", "target": "windows-x64", "runtime_exe": "cowork-app.exe", "version": package_release.APP_VERSION}))
             elif relative.startswith("resources/service/_internal/ripgrep_env/"):
                 path.write_bytes(self.rg_fixtures[path.name])
             elif relative == "resources/service/_internal/enterprise_capabilities.json":

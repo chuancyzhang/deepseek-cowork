@@ -98,6 +98,11 @@ async function createWindow() {
     backgroundColor: '#fafafa', title: '', show: false, autoHideMenuBar:true,
     ...(process.platform === 'win32' ? {titleBarStyle:'hidden', titleBarOverlay:{color:'#fafafa',symbolColor:'#303030',height:40}} : {}),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false } });
+  if (app.isPackaged && process.platform === 'win32') {
+    const launcher = path.join(startup.installDir,'deepseek-cowork.exe');
+    window.setAppDetails({appId:'DeepSeek.Cowork', relaunchCommand:'"'+launcher+'"',
+      relaunchDisplayName:'DeepSeek Cowork',appIconPath:launcher});
+  }
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.setMenuBarVisibility(false);
   snippetHost.attach(window.webContents);
@@ -152,7 +157,29 @@ async function createWindow() {
   });
   await window.loadURL(entry);
 }
-if (!app.requestSingleInstanceLock({update:initialStartupRequest})) app.quit();
+const packagedRuntime = process.platform === 'win32' && app.isPackaged && path.basename(process.execPath).toLowerCase() === 'cowork-app.exe';
+if (packagedRuntime) app.setAppUserModelId('DeepSeek.Cowork');
+function forwardUpdateLaunch() {
+  if (!packagedRuntime) return false;
+  const active = path.join(startup.installDir,'.cowork-update','active.json');
+  const disk = require('node:fs');
+  if (!disk.existsSync(active)) return false;
+  if (initialStartupRequest && startup.pending.has(initialStartupRequest.id)) {
+    try {
+      const read = file => JSON.parse(disk.readFileSync(file,'utf8').replace(/^\uFEFF/,''));
+      const index = read(active);
+      const directory = path.join(dataDir,'updates','desktop','transactions',index.id);
+      if (index.id === initialStartupRequest.id && path.resolve(index.root).toLowerCase() === directory.toLowerCase()
+          && path.resolve(initialStartupRequest.receipt).toLowerCase() === path.join(directory,'opened.json').toLowerCase()
+          && ['installed','installed_not_opened','rolled_back','failed'].includes(read(path.join(directory,'transaction.json')).phase)) return false;
+    } catch (error) { console.error('update_relaunch_check_failed',error.message); }
+  }
+  const child = require('node:child_process').spawn(path.join(startup.installDir,'deepseek-cowork.exe'),[],
+    {detached:true,stdio:'ignore',windowsHide:true});
+  child.on('error',error=>console.error('update_launcher_failed',error)); child.unref();
+  return true;
+}
+if (forwardUpdateLaunch() || !app.requestSingleInstanceLock({update:initialStartupRequest})) app.quit();
 else {
   app.on('second-instance', (_event,_argv,_cwd,data) => {
     if (window) { window.restore(); window.show(); window.focus(); }
@@ -295,6 +322,17 @@ else {
         const folder = await backend.call('project.folder', {path:params.project_path});
         return backend.call(method, {workspace_dir:folder.path});
       }
+      if (method === 'app.bootstrap' && initialStartupRequest && /^[0-9a-f]{32}$/.test(initialStartupRequest.id)) {
+        const state = await backend.call(method,params);
+        const directory = path.join(dataDir,'updates','desktop','transactions',initialStartupRequest.id);
+        if (path.resolve(initialStartupRequest.receipt || '').toLowerCase() === path.join(directory,'opened.json').toLowerCase()) {
+          try {
+            const record = JSON.parse(await fs.readFile(path.join(directory,'commit.json'),'utf8'));
+            if (record.id === initialStartupRequest.id) state.update_conversation = record.conversation_id;
+          } catch (error) { console.error('update_view_restore_failed',error.message); }
+        }
+        return state;
+      }
       if (allowed.has(method)) return backend.call(method, params);
       if (['browser.open', 'browser.navigate', 'browser.close', 'browser.command'].includes(method)) return backend.call(method, params);
       if (method === 'browser.surface') return browserHost.show(params);
@@ -406,7 +444,10 @@ else {
         try { return await prepareInstall(backend,process.pid); }
         finally { installPending=false; }
       }
-      if (method === 'app.commit_update') return commitInstall(backend,params,dataDir,quit);
+      if (method === 'app.commit_update') {
+        try { return await commitInstall(backend,params,dataDir,quit); }
+        catch (error) { window?.show(); window?.focus(); throw error; }
+      }
       if (method === 'app.logs') return shell.openPath(path.join(dataDir, 'logs'));
       if (method === 'system.open_path') {
         const base = await fs.realpath(dataDir), target = await fs.realpath(String(params.path || ''));

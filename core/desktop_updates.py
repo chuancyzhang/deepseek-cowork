@@ -18,6 +18,10 @@ OWNER_TIMEOUT = 30
 INSTALLER_READY_TIMEOUT = 30
 
 
+class UpdateServiceStopped(RuntimeError):
+    """The previous service finished shutdown before the install was committed."""
+
+
 def validate_release(value):
     from core.update_manifest import validate_manifest
     validate_manifest(value, layout="electron")
@@ -45,11 +49,13 @@ class DesktopUpdates:
         self.closed = False
         self.coordinator.changed.subscribe(self._changed)
         self.startup_request = {"id": os.environ.pop("COWORK_UPDATE_ID", ""), "receipt": os.environ.pop("COWORK_UPDATE_RECEIPT", ""), "install_dir": str(self.install_dir)}
+        self.updated_version = ""
         self.last_install_result = self._recover_transactions()
 
     def _recover_transactions(self):
         """A restart may observe a transaction, but never resubmits its installation."""
         latest = None
+        self.pending_recovery = None
         for directory in (self.root / "transactions").glob("*"):
             if not re.fullmatch(r"[0-9a-f]{32}", directory.name):
                 continue
@@ -65,6 +71,8 @@ class DesktopUpdates:
                     atomic_json(directory / "transaction.json", {"id": directory.name, "phase": "cancelled",
                                 "error": "上次安装准备已中断，尚未替换文件，可重新准备更新。"})
                     log.info("install_recovered_cancelled transaction=%s", directory.name)
+                if record.get("phase") in {"writing", "rollback_failed"}:
+                    self.pending_recovery = directory.name
                 result_path = directory / "result.json"
                 if result_path.exists():
                     result = json.loads(result_path.read_text(encoding="utf-8-sig"))
@@ -88,7 +96,8 @@ class DesktopUpdates:
         return {"revision": str(self.revision), "phase": state["phase"], "message": state["message"],
                 "error": state.get("error", ""), "percent": state.get("percent", -1), "busy": state["busy"],
                 "current_version": APP_VERSION, "version": version, "ready": ready,
-                "can_install": ready and self.packaged and not state["install_requested"] and not state["busy"],
+                "updated_version": self.updated_version,
+                "can_install": not self.pending_recovery and ready and self.packaged and not state["install_requested"] and not state["busy"],
                 "notice": ready and self.packaged and version not in self.dismissed,
                 "identity": identity, "source": result.get("source_name") or state.get("source_name") or "",
                 "reinstall": bool(version) and compare_versions(version, APP_VERSION) == 0,
@@ -122,7 +131,7 @@ class DesktopUpdates:
 
     def start_automatic(self):
         with self.lock:
-            if self.timer or self.closed or not self.packaged:
+            if self.pending_recovery or self.timer or self.closed or not self.packaged:
                 return
             self._schedule(15, initial=True)
 
@@ -231,6 +240,8 @@ class DesktopUpdates:
         attempt = self.attempt
         def check():
             if attempt["cancel"].is_set():
+                if attempt.get("failure"):
+                    raise ValueError(attempt["failure"])
                 raise updater.UpdateCancelled("已取消安装准备，当前版本继续可用。")
             if time.monotonic() - attempt["last_seen"] > OWNER_TIMEOUT:
                 raise updater.UpdaterError("应用连接已中断，已撤销安装准备。")
@@ -334,24 +345,42 @@ class DesktopUpdates:
             if self.attempt["process"].poll() is not None:
                 raise ValueError("安装器已退出，请重新准备。")
             self._set_install_phase("committing")
+        service_stopped = False
         try:
             # Pin the staged files before yielding the app lock to the next launch.
             from core.desktop_update_payload import stage_dir
             stage = stage_dir(self.install_dir, self.coordinator.prepared["stage_id"])
             backup = updater.platform_runtime.filesystem_path(stage / "backup")
             backup.mkdir(exist_ok=True)
+            atomic_json(self.transaction / "show.json", {"id": self.transaction.name})
+            deadline = time.monotonic() + INSTALLER_READY_TIMEOUT
+            visible = self.transaction / "visible.json"
+            while not visible.exists():
+                if self.attempt["process"].poll() is not None or time.monotonic() >= deadline:
+                    raise ValueError("更新窗口未能显示，当前应用仍然可用。")
+                time.sleep(.05)
+            receipt = json.loads(visible.read_text(encoding="utf-8-sig"))
+            if receipt.get("id") != self.transaction.name or receipt.get("pid") != self.attempt["process"].pid:
+                raise ValueError("更新窗口的显示确认与本次安装不匹配。")
             self.s.dispatch("app.shutdown", {})
-            atomic_json(self.transaction / "commit.json", {"id": self.transaction.name})
-        except Exception:
+            service_stopped = True
+            atomic_json(self.transaction / "commit.json", {"id": self.transaction.name, "conversation_id": p.get("conversation_id") or ""})
+        except Exception as exc:
             with self.lock:
-                self._set_install_phase("ready", "应用尚未完成退出，安装未提交。")
+                self.attempt.update(phase="ready", failure=str(exc))
                 self.attempt["cancel"].set()
+            if self.install_thread:
+                self.install_thread.join(12)
+            if service_stopped:
+                raise UpdateServiceStopped("提交安装失败，请重试更新。" + str(exc)) from exc
             raise
         with self.lock:
             self._set_install_phase("committed")
             return self._attempt_snapshot()
 
     def dispatch(self, method, p):
+        if self.pending_recovery and method in {"updates.check", "updates.local", "updates.prepare_install"}:
+            raise ValueError("上次更新的写入尚未恢复。请从应用启动入口恢复原版本。")
         if method == "updates.get":
             return self.snapshot()
         if method == "updates.acknowledge":
@@ -366,6 +395,7 @@ class DesktopUpdates:
                 recorded = json.loads((transaction / "transaction.json").read_text(encoding="utf-8-sig"))
                 if recorded.get("phase") in {"installed", "installed_not_opened", "complete"}:
                     self.last_install_result = None
+                    self.updated_version = APP_VERSION
                 self.coordinator._select_channel()
                 prepared = Path(self.coordinator.cache_root) / "prepared.json"
                 if prepared.exists() and recorded.get("phase") in {"installed", "installed_not_opened", "complete"}:

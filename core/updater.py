@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 import requests
 
 from core.app_version import APP_VERSION, compare_versions, is_newer_version
-from core.process_utils import subprocess_kwargs_no_window, popen_external_program
+from core.process_utils import popen_external_program
 from core.env_utils import get_app_data_dir
 from core.update_manifest import validate_manifest
 from core.platform_capabilities import desktop_target, is_windows
@@ -956,7 +956,8 @@ def create_windows_update_script(install_dir, staged_app_dir, change_plan_path, 
         raise UpdaterError("更新事务编号无效。")
     return write_installer(install_dir, staged_app_dir, os.path.abspath(change_plan_path), target_dir or updates_dir(), pids, exe_name, theme, version,
                            transaction_id=transaction_id, previous_version=APP_VERSION,
-                           plan_digest=prepared["change_plan_sha256"] if prepared is not None else "")
+                           plan_digest=prepared["change_plan_sha256"] if prepared is not None else "",
+                           previous_inventory=prepared.get("base_build") if prepared is not None else None)
 
 
 def launch_windows_update_script(script_path):
@@ -980,7 +981,8 @@ def launch_windows_update_script(script_path):
             process = popen_external_program(
                 [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", "-File", script_path],
                 close_fds=True, cwd=transaction, stdout=handle, stderr=handle,
-                **subprocess_kwargs_no_window(),
+                # Hide only the console. SW_HIDE would also suppress the first WinForms window.
+                **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
             )
     except Exception as exc:
         log_installer_event(transaction, "installer_launch_failed", error_type=type(exc).__name__,

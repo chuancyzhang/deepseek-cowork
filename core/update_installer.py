@@ -3,15 +3,17 @@ import json
 import os
 import uuid
 
+from core.update_window import WINDOW_SCRIPT
+
 
 def write_installer(install_dir, staged_dir, plan_path, root, wait_pids, exe_name, theme=None, version="", *,
-                    transaction_id=None, previous_version="", plan_digest=""):
+                    transaction_id=None, previous_version="", plan_digest="", previous_inventory=None):
     transaction = os.path.join(root, "transactions", transaction_id or uuid.uuid4().hex)
     os.makedirs(transaction, exist_ok=bool(transaction_id))
     config = {"install_dir": install_dir, "source_dir": staged_dir, "plan_path": plan_path,
               "wait_pids": wait_pids, "exe_name": exe_name, "version": version,
               "theme": theme or {}, "id": os.path.basename(transaction), "previous_version": previous_version,
-              "plan_digest": plan_digest, "same_volume": bool(plan_digest)}
+              "previous_inventory": previous_inventory, "plan_digest": plan_digest, "same_volume": bool(plan_digest)}
     with open(os.path.join(transaction, "config.json"), "w", encoding="utf-8") as handle:
         json.dump(config, handle, ensure_ascii=False)
     script = os.path.join(transaction, "install.ps1")
@@ -25,7 +27,7 @@ def write_installer(install_dir, staged_dir, plan_path, root, wait_pids, exe_nam
     return script
 
 
-INSTALLER_SCRIPT = r'''param([switch]$Headless, [switch]$Recover, [string]$PreviewImage, [double]$PreviewScale=1)
+INSTALLER_SCRIPT = r'''param([switch]$Headless, [switch]$Recover, [switch]$Resume, [string]$TransactionRoot, [string]$ExpectedInstall, [string]$PreviewImage, [double]$PreviewScale=1)
 $ErrorActionPreference = 'Stop'
 # Process-local .NET handling plus extended paths: no system registry change is required.
 [AppContext]::SetSwitch('Switch.System.IO.UseLegacyPathHandling', $false)
@@ -45,7 +47,7 @@ function Remove-File($path) {
   [IO.File]::Delete($native)
  }
 }
-$root = $PSScriptRoot
+$root = if($TransactionRoot){[IO.Path]::GetFullPath($TransactionRoot)}else{$PSScriptRoot}
 $script:diagnosticId = Split-Path -Leaf $root
 $script:diagnosticStage = 'bootstrap'
 $script:readyPublished = $false
@@ -68,16 +70,17 @@ function Write-Diagnostic($phase, $fields=@{}) {
 }
 function Save-Json($name, $value, $durable=$false) {
  $path = Join-Path $root $name
- $temp = $path + '.tmp'
+ $temp = $path + '.' + $PID + '.tmp'
  if($durable) {
   $bytes=[Text.Encoding]::UTF8.GetBytes(($value | ConvertTo-Json -Depth 12 -Compress))
   $stream=[IO.File]::Create((Native-Path $temp))
-  try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
-  [CoworkLocks]::MoveFile((Native-Path $temp),(Native-Path $path),$true)
+  try { $stream.Write($bytes,0,$bytes.Length); $flush=[Diagnostics.Stopwatch]::StartNew(); $stream.Flush($true); $script:flushTicks+=$flush.ElapsedTicks } finally { $stream.Dispose() }
+  [CoworkLocks]::PublishRecord((Native-Path $temp),(Native-Path $path))
   return
  }
  $value | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $temp -Encoding UTF8
- Move-Item -LiteralPath $temp -Destination $path -Force
+ if('CoworkLocks' -as [type]){[CoworkLocks]::PublishRecord((Native-Path $temp),(Native-Path $path))}
+ else{Move-Item -LiteralPath $temp -Destination $path -Force}
 }
 function Error-Details($record) {
  return @{error=$record.Exception.Message; error_type=$record.Exception.GetType().FullName;
@@ -125,13 +128,14 @@ Write-Diagnostic 'installer_start' @{pid=$PID; ps_version=$PSVersionTable.PSVers
  thread_id=[Threading.Thread]::CurrentThread.ManagedThreadId; headless=[bool]$Headless; recover=[bool]$Recover}
 # A delayed security approval must not revive a cancelled transaction or take
 # the installation mutex away from the user's subsequent attempt.
-if(-not $Recover -and (Test-Path -LiteralPath (Join-Path $root 'abort.json'))) { Write-Diagnostic 'installer_cancelled'; exit 0 }
+if(-not ($Recover -or $Resume) -and (Test-Path -LiteralPath (Join-Path $root 'abort.json'))) { Write-Diagnostic 'installer_cancelled'; exit 0 }
 $script:diagnosticStage='assemblies'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $script:diagnosticStage='configuration'
 $cfg = Get-Content -LiteralPath (Join-Path $root 'config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $install = [IO.Path]::GetFullPath($cfg.install_dir).TrimEnd('\')
+if($ExpectedInstall -and ($install -ne [IO.Path]::GetFullPath($ExpectedInstall).TrimEnd('\') -or $cfg.id -ne (Split-Path -Leaf $root))) {throw '事务与当前安装目录不匹配。'}
 $source = [IO.Path]::GetFullPath($cfg.source_dir).TrimEnd('\')
 $stage = [IO.Path]::GetDirectoryName($source)
 $backup = if($cfg.same_volume){Join-Path $stage 'backup'}else{Join-Path $root 'backup'}
@@ -155,7 +159,7 @@ $script:outcome = 'waiting'
 $keyHash=[Security.Cryptography.SHA256]::Create()
 $key=[BitConverter]::ToString($keyHash.ComputeHash([Text.Encoding]::UTF8.GetBytes($install.ToLowerInvariant()))).Replace('-','')
 $keyHash.Dispose()
-if(-not $Recover -and (Test-Path -LiteralPath (Join-Path $root 'abort.json'))) { Write-Diagnostic 'installer_cancelled'; exit 0 }
+if(-not ($Recover -or $Resume) -and (Test-Path -LiteralPath (Join-Path $root 'abort.json'))) { Write-Diagnostic 'installer_cancelled'; exit 0 }
 $script:mutexName='Local\CoworkUpdate'+$key
 $script:diagnosticStage='mutex_create'
 $createdNew=$false; $abandoned=$false
@@ -170,6 +174,11 @@ $mutexWatch.Stop(); $script:mutexAcquired=$acquired
 Write-Diagnostic 'mutex_acquire_result' @{mutex_name=$script:mutexName; created_new=$createdNew; acquired=$acquired;
  abandoned=$abandoned; elapsed_ms=$mutexWatch.Elapsed.TotalMilliseconds; thread_id=[Threading.Thread]::CurrentThread.ManagedThreadId}
 Log-StartupProcesses
+if(-not $acquired -and $Resume) {
+ try { $event=[Threading.EventWaitHandle]::OpenExisting('Local\CoworkUpdateWake'+$key);$event.Set()|Out-Null;$event.Dispose() }
+ catch [Threading.WaitHandleCannotBeOpenedException] { Write-Diagnostic 'recovery_window_starting' }
+ exit 0
+}
 if(-not $acquired) { throw '另一个安装程序仍在运行。请先处理之前的更新窗口；若已失败，请关闭该窗口后重试。' }
 
 $script:diagnosticStage='native_helpers'
@@ -180,10 +189,41 @@ using System.Collections.Generic;
 public static class CoworkLocks {
  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
  static extern bool MoveFileEx(string source, string destination, int flags);
+ [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+ [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window,int command);
+ [DllImport("user32.dll")] static extern IntPtr GetSystemMenu(IntPtr window, bool revert);
+ [DllImport("user32.dll")] static extern uint EnableMenuItem(IntPtr menu, uint item, uint flags);
+ public static void SetCloseEnabled(IntPtr window, bool enabled) {
+  EnableMenuItem(GetSystemMenu(window,false),0xF060,enabled ? 0u : 1u);
+ }
+ [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+ [DllImport("user32.dll")] public static extern bool FlashWindow(IntPtr hwnd, bool invert);
+ public static long HashBytes;
+ public static long MoveTicks;
+ public static string HashFile(string path) {
+  using(var input=System.IO.File.OpenRead(path))
+  using(var hash=System.Security.Cryptography.SHA256.Create()) {
+   string value=BitConverter.ToString(hash.ComputeHash(input)).Replace("-","").ToLowerInvariant();
+   HashBytes+=input.Length;
+   return value;
+  }
+ }
+ // A reader may briefly hold the prior journal without FILE_SHARE_DELETE.
+ public static void PublishRecord(string source,string destination) {
+  for(int attempt=0;;attempt++) {
+   try { MoveFile(source,destination,true); return; }
+   catch(System.ComponentModel.Win32Exception error) {
+    if(attempt>=10 || (error.NativeErrorCode!=32 && error.NativeErrorCode!=5)) throw;
+    System.Threading.Thread.Sleep(25);
+   }
+  }
+ }
  public static void MoveFile(string source, string destination, bool replace) {
   // WRITE_THROUGH, optionally REPLACE_EXISTING. COPY_ALLOWED is clear.
+  long started=System.Diagnostics.Stopwatch.GetTimestamp();
   if(!MoveFileEx(source, destination, 8 | (replace ? 1 : 0)))
    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+  MoveTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-started;
  }
  [StructLayout(LayoutKind.Sequential)] public struct UniqueProcess { public int pid; public System.Runtime.InteropServices.ComTypes.FILETIME start; }
  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] public struct ProcessInfo {
@@ -223,16 +263,18 @@ public static class CoworkLocks {
 function Log($message) {
  $line = ('[{0}] {1}' -f (Get-Date -Format 'o'), $message)
  Write-Diagnostic 'status' @{message=$message}
- if($script:logBox) { $script:logBox.AppendText($line + [Environment]::NewLine) }
+ if($ui -and $ui.logs.Count -lt 200){$ui.logs.Enqueue($line)}
 }
 function Status($message, $percent=-1) {
  Log $message
- if(-not $Headless) {
-  if($finish) { $finish.Enabled=-not $script:busy }
-  $status.Text = $message
-  if($percent -lt 0) { $progress.Style='Marquee' } else { $progress.Style='Continuous'; $progress.Value=[Math]::Max(0,[Math]::Min(100,$percent)) }
-  [Windows.Forms.Application]::DoEvents()
- }
+ if($ui){$ui.progress=@{message=$message;percent=$percent;time=[DateTime]::UtcNow}}
+}
+function Complete-Stage($name,$watch,$count) {
+ $frequency=[Diagnostics.Stopwatch]::Frequency
+ Write-Diagnostic $name @{elapsed_ms=$watch.ElapsedMilliseconds; files=$count; hashed_bytes=[CoworkLocks]::HashBytes;
+  move_ms=[int64](1000*[CoworkLocks]::MoveTicks/$frequency); flush_ms=[int64](1000*$script:flushTicks/$frequency)}
+ [CoworkLocks]::HashBytes=0;[CoworkLocks]::MoveTicks=0;$script:flushTicks=0
+ $watch.Restart()
 }
 function Within($path, $directory) {
  if(-not $path) { return $false }
@@ -267,9 +309,7 @@ function Copy-File($from, $to) {
  [IO.File]::Copy((Native-Path $from), $nativeTo, $true)
 }
 function File-Hash($path) {
- $stream=[IO.File]::OpenRead((Native-Path $path)); $hash=[Security.Cryptography.SHA256]::Create()
- try { return [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-','').ToLowerInvariant() }
- finally { $stream.Dispose(); $hash.Dispose() }
+ return [CoworkLocks]::HashFile((Native-Path $path))
 }
 function Read-Plan {
  if($cfg.same_volume) {
@@ -296,10 +336,11 @@ function Discover-Owned {
  $checked=@{}; $candidates=0; $unavailable=0
  do {
   $changed=$false
+  if(-not $script:committed -and -not ($Recover -or $Resume) -and (Test-Path -LiteralPath (Join-Path $root 'abort.json'))) { Write-Diagnostic 'installer_cancelled'; exit 0 }
   foreach($p in $all) {
-   if(-not $script:committed -and -not $Recover -and (Test-Path -LiteralPath (Join-Path $root 'abort.json'))) { Write-Diagnostic 'installer_cancelled'; exit 0 }
    $id=[int]$p.ProcessId
    if($exclude.ContainsKey($id) -or $checked.ContainsKey($id)) { continue }
+   if($p.ExecutablePath -eq (Join-Path $install 'deepseek-cowork.exe') -and (File-Exists (Join-Path $install 'cowork-app.exe'))){continue}
    $ownedPath=App-Path $p.ExecutablePath
    $parentKnown=$script:owned.ContainsKey([int]$p.ParentProcessId)
    if(-not ($ownedPath -or $parentKnown -or $script:owned.ContainsKey($id))) { continue }
@@ -339,9 +380,9 @@ function Release-Files($paths) {
   $live=@(Live-Owned)
   if($live.Count -eq 0) { break }
   Start-Sleep -Milliseconds 250
-  if(-not $Headless) { [Windows.Forms.Application]::DoEvents() }
+
  } while([DateTime]::UtcNow -lt $deadline)
- Discover-Owned
+ # The preparation census captured descendants. Restart Manager below handles late file owners.
  foreach($p in @(Live-Owned)) {
   Log ('ending application process PID '+$p.Id+' identity '+(Identity $p))
   Stop-Process -Id $p.Id -Force -ErrorAction Stop
@@ -359,6 +400,7 @@ function Release-Files($paths) {
    $id=[int]$b.process.pid
    $p=Get-Process -Id $id -ErrorAction SilentlyContinue
    if(-not $p) { continue }
+   if($p.Path -eq (Join-Path $install 'deepseek-cowork.exe') -and (File-Exists (Join-Path $install 'cowork-app.exe'))){continue}
    if(-not $script:owned.ContainsKey($id) -and $id -ne $PID) {
     # Inspect loaded modules only for actual blockers, not every process on Windows.
     try { foreach($module in $p.Modules) { if(App-Path $module.FileName) { $script:owned[$id]=Identity $p; break } } } catch { Log ('Cannot inspect blocker PID '+$id) }
@@ -390,14 +432,22 @@ function Record-Transaction($phase) {
 }
 function Open-App {
  $exe=Join-Path $install $cfg.exe_name
+ $metadata=Join-Path $install 'desktop-release.json'
+ if((File-Exists $metadata) -and ((Get-Content -Raw -Encoding UTF8 -LiteralPath $metadata | ConvertFrom-Json).runtime_exe -eq 'cowork-app.exe')) {
+  $exe=Join-Path $install 'cowork-app.exe'
+ }
+ if($cfg.exe_name -notin @('deepseek-cowork.exe','Cowork.exe')){throw '应用启动入口无效。'}
  $script:launchedAppPid=$null; $script:launchedAppExitCode=$null
  Write-Diagnostic 'relaunch_requested' @{executable=$exe; expected_version=$cfg.version}
  $receiptPath=Join-Path $root 'opened.json'
  if(Test-Path -LiteralPath $receiptPath) { Remove-Item -LiteralPath $receiptPath -Force }
  $env:COWORK_UPDATE_RECEIPT=Join-Path $root 'opened.json'
  $env:COWORK_UPDATE_ID=$cfg.id
+ $originalData=$env:COWORK_APP_DATA_DIR
+ if($cfg.same_volume -and (Split-Path -Leaf $updatesRoot) -eq 'updates'){$env:COWORK_APP_DATA_DIR=$script:logDataRoot}
  try { $p=Start-Process -FilePath $exe -WorkingDirectory $install -PassThru }
  finally {
+  $env:COWORK_APP_DATA_DIR=$originalData
   Remove-Item Env:COWORK_UPDATE_RECEIPT -ErrorAction SilentlyContinue
   Remove-Item Env:COWORK_UPDATE_ID -ErrorAction SilentlyContinue
  }
@@ -420,7 +470,7 @@ function Wait-AppStartup($opened, $expectedVersion=$cfg.version) {
   }
   if([DateTime]::UtcNow -ge $deadline) { throw '等待应用启动确认超时，请查看运行日志或重新打开应用。' }
   Start-Sleep -Milliseconds 250
-  if(-not $Headless) { [Windows.Forms.Application]::DoEvents() }
+
  }
  $receipt=Get-Content -LiteralPath (Join-Path $root 'opened.json') -Raw -Encoding UTF8 | ConvertFrom-Json
  if($receipt.id -ne $cfg.id) { throw '应用启动确认不属于本次更新。' }
@@ -430,8 +480,8 @@ function Wait-AppStartup($opened, $expectedVersion=$cfg.version) {
 function Reopen-InstalledApp {
  $script:busy=$true; $script:diagnosticStage='relaunch'
  try {
-  if(-not $Headless) { $title.Text='更新已安装'; $subtitle.Text='正在重新打开应用，请稍候。' }
-  Status '更新已安装，正在重新打开应用…' 95
+  $ui.heading='正在打开新版 Cowork'; $ui.subtitle='安装文件已通过校验，新版就绪后此窗口会自动关闭。'
+  Status '正在等待新版窗口确认'
   $opened=Open-App
   Wait-AppStartup $opened
   Record-Transaction 'complete'; $script:outcome='complete'; Status '更新完成' 100
@@ -442,7 +492,7 @@ function Reopen-InstalledApp {
    catch { Write-Diagnostic 'cleanup_failed' (Error-Details $_) }
   }
   $script:busy=$false
-  if(-not $Headless) { $form.Close() }
+  $ui.stop=$true
  } catch {
   $details=Error-Details $_
   $details.app_pid=$script:launchedAppPid; $details.exit_code=$script:launchedAppExitCode
@@ -451,8 +501,8 @@ function Reopen-InstalledApp {
   $details.id=$cfg.id; $details.phase=$script:outcome
   Save-Json 'result.json' $details
   Status ('应用启动未确认：'+$details.error)
-  if(-not $Headless) { $subtitle.Text='安装文件已保留，可重新打开应用或查看详情。'; $retry.Text='重新打开应用'; $retry.Visible=$true }
- } finally { $script:busy=$false; if($finish){$finish.Enabled=$true} }
+  $ui.subtitle='安装文件已保留，可以重新打开应用。'; $ui.action='重新打开应用'
+ } finally { $script:busy=$false }
 }
 function Reopen-PreviousApp {
  $script:busy=$true
@@ -462,12 +512,37 @@ function Reopen-PreviousApp {
   Wait-AppStartup $opened $cfg.previous_version
   Write-Diagnostic 'previous_version_opened' @{version=$cfg.previous_version; outcome=$script:outcome}
   $script:busy=$false
-  if(-not $Headless) { $form.Close() }
+  $ui.stop=$true
  } catch {
   Write-Diagnostic 'previous_version_open_failed' (Error-Details $_)
   Status ('原版本未能确认打开：'+$_.Exception.Message)
-  if(-not $Headless) { $retry.Text='打开原版本'; $retry.Visible=$true }
- } finally { $script:busy=$false; if($finish){$finish.Enabled=$true} }
+  $ui.action='打开原版本'
+ } finally { $script:busy=$false }
+}
+function Verify-Restored($plan) {
+ foreach($item in @($plan.modified)+@($plan.deleted)) {
+  $file=Safe-Path $install $item.path
+  if(-not (File-Exists $file) -or (File-Hash $file) -ne $item.before_sha256){throw ('原版本文件校验失败：'+$item.path)}
+ }
+ foreach($item in @($plan.added)){
+  if(Path-Exists (Safe-Path $install $item.path)){throw ('新增文件尚未撤回：'+$item.path)}
+ }
+ $inventory=Safe-Path $install 'desktop-files.json'
+ $expected=$cfg.previous_inventory
+ if(-not $expected){
+  foreach($item in @($plan.modified)+@($plan.deleted)){if($item.path -eq 'desktop-files.json'){$expected=$item.before_sha256}}
+ }
+ if(-not $expected -and -not (File-Exists $inventory)){
+  $script:recoveryNote='本次更新涉及的文件已恢复。';return
+ }
+ if(-not $expected -or -not (File-Exists $inventory) -or (File-Hash $inventory) -ne $expected){throw '原版本文件清单无法核验。'}
+ $manifest=[IO.File]::ReadAllText((Native-Path $inventory))|ConvertFrom-Json
+ if($manifest.schema_version -ne 1 -or -not $manifest.files){throw '原版本文件清单格式无效。'}
+ foreach($entry in $manifest.files.psobject.Properties){
+  $file=Safe-Path $install $entry.Name
+  if(-not (File-Exists $file) -or (File-Hash $file) -ne $entry.Value.sha256){throw ('原版本清单校验失败：'+$entry.Name)}
+ }
+ $script:recoveryNote='原版本文件已核验。'
 }
 function Rollback($plan) {
  Status '正在恢复原版本…'
@@ -487,6 +562,9 @@ function Rollback($plan) {
    $dest=Safe-Path $install $item.path
    $old=Safe-Path $backup $item.path
    $candidate=Safe-Path $source $item.path
+   if($item.before_sha256 -and (File-Exists $dest) -and (File-Hash $dest) -eq $item.before_sha256){
+    $script:cursor--; Record-Transaction 'writing';continue
+   }
    if($item.sha256 -and -not (File-Exists $candidate)) {
     if(-not (File-Exists $dest) -or (File-Hash $dest) -ne $item.sha256) { throw ('待恢复文件已改变：'+$item.path) }
     Move-UpdateFile $dest $candidate
@@ -495,6 +573,7 @@ function Rollback($plan) {
    $script:cursor--
    Record-Transaction 'writing'
   }
+  Verify-Restored $plan
   Record-Transaction 'rolled_back'
   try { Assert-LocalPath $backup; if([IO.Directory]::Exists((Native-Path $backup))) { [IO.Directory]::Delete((Native-Path $backup),$true) } }
   catch { Write-Diagnostic 'cleanup_failed' (Error-Details $_) }
@@ -518,6 +597,7 @@ function Rollback($plan) {
    if((File-Hash (Safe-Path $install $item.path)) -ne $item.before_sha256) { throw ('原版本恢复校验失败：'+$item.path) }
   }
  }
+ Verify-Restored $plan
  Record-Transaction 'rolled_back'
 }
 function Recover-Update {
@@ -538,15 +618,15 @@ function Recover-Update {
   foreach($relative in $record.removed) { $script:removed.Add([string]$relative) }
   Rollback $plan
   $script:outcome='rolled_back'; Status '已恢复原版本，可以重新打开应用。' 100
-  Save-Json 'result.json' @{id=$cfg.id; phase='rolled_back'; error='更新未完成，已恢复原版本。'}
+  Save-Json 'result.json' @{id=$cfg.id; phase='rolled_back'; error=('更新未完成。'+$script:recoveryNote)}
   Write-Diagnostic 'recovery_complete'
   if(-not $Headless) { Reopen-PreviousApp }
  } catch {
   Write-Diagnostic 'recovery_failed' (Error-Details $_)
   $script:outcome='rollback_failed'
   Status ('恢复未完成：'+$_.Exception.Message+' 备份已保留在：'+$backup)
-  if(-not $Headless) { $retry.Text='重试恢复'; $retry.Visible=$true }
- } finally { $script:busy=$false; if($finish){$finish.Enabled=$true} }
+  $ui.action='恢复原版本'
+ } finally { $script:busy=$false }
 }
 function Apply-Update {
  $script:diagnosticStage='validate_install'
@@ -558,6 +638,8 @@ function Apply-Update {
   if(-not (Test-Path -LiteralPath (Join-Path $root 'commit.json'))) { throw '应用尚未完成保存，未执行安装。' }
   $commit=Get-Content -LiteralPath (Join-Path $root 'commit.json') -Raw -Encoding UTF8 | ConvertFrom-Json
   if($commit.id -ne $cfg.id) { throw '安装许可不匹配。' }
+  $watch=[Diagnostics.Stopwatch]::StartNew()
+  Status '正在校验更新文件…'
   $plan=Read-Plan
   # Validate every path and all source hashes before making any mutation.
   $files=@($plan.added)+@($plan.modified)
@@ -570,13 +652,16 @@ function Apply-Update {
    $from=Safe-Path $source ([string]$item.path)
    if((File-Hash $from) -ne $item.sha256) { throw ('安装包文件校验失败：'+$item.path) }
   }
+  Complete-Stage 'verify_source_complete' $watch $files.Count
   Release-Files ($paths.ToArray())
+  Complete-Stage 'release_files_complete' $watch $paths.Count
   foreach($item in @($files)+@($plan.deleted)) {
    $dest=Safe-Path $install $item.path
    if($item.before_sha256) {
     if(-not (File-Exists $dest) -or (File-Hash $dest) -ne $item.before_sha256) { throw '安装目录在准备期间发生了变化，请重新打开应用后重试更新。' }
-   } elseif(Path-Exists $dest) { throw '安装目录在准备期间出现了新文件，请重新检查更新。' }
+   } elseif(Path-Exists $dest) { throw ('安装目录在准备期间出现了新文件，请重新检查更新：'+$item.path) }
   }
+  Complete-Stage 'verify_install_before_complete' $watch ($files.Count+@($plan.deleted).Count)
   if($cfg.same_volume) {
    Assert-LocalPath $backup
    [IO.Directory]::CreateDirectory((Native-Path $backup)) | Out-Null
@@ -590,8 +675,10 @@ function Apply-Update {
     $script:mutated=$true
     if($item.before_sha256) { Move-UpdateFile $dest (Safe-Path $backup $item.path) }
     if($item.sha256) { Move-UpdateFile (Safe-Path $source $item.path) $dest }
-    $percent=15+[int](65*$script:cursor/$operations.Count)
-    if($percent -ne $lastPercent) { Status '正在安装更新…' $percent; $lastPercent=$percent }
+    $percent=[int](100*$script:cursor/$operations.Count)
+    $message='正在替换文件 · '+$script:cursor+' / '+$operations.Count+' 项'
+    $ui.progress=@{message=$message;percent=$percent;time=[DateTime]::UtcNow}
+    if($percent -ne $lastPercent){Log $message;$lastPercent=$percent}
    }
   } else {
    $script:diagnosticStage='backup'
@@ -607,7 +694,7 @@ function Apply-Update {
    # Journal intent before each operation, so interruption/partial copy is recoverable.
    $script:written.Add([string]$item.path); Record-Transaction 'writing'; $script:mutated=$true
    Copy-File (Safe-Path $source $item.path) (Safe-Path $install $item.path)
-   $index++; Status '正在安装更新…' (15+[int](65*$index/$total))
+   $index++; Status ('正在替换文件 · '+$index+' / '+$total+' 项') ([int](100*$index/$total))
   }
   foreach($item in @($plan.deleted)) {
    $dest=Safe-Path $install $item.path
@@ -615,14 +702,16 @@ function Apply-Update {
     $script:removed.Add([string]$item.path); Record-Transaction 'writing'; $script:mutated=$true
     Remove-File $dest
    }
-   $index++; Status '正在安装更新…' (15+[int](65*$index/$total))
+   $index++; Status ('正在替换文件 · '+$index+' / '+$total+' 项') ([int](100*$index/$total))
   }
   }
    $script:diagnosticStage='verify_install'
-   Status '正在检查安装结果…' 85
+   Complete-Stage 'write_files_complete' $watch ($files.Count+@($plan.deleted).Count)
+   Status '正在检查安装结果…'
   foreach($item in $files) {
    if((File-Hash (Safe-Path $install $item.path)) -ne $item.sha256) { throw ('安装结果校验失败：'+$item.path) }
   }
+  Complete-Stage 'verify_install_complete' $watch $files.Count
   Record-Transaction 'installed'; $script:outcome='installed'
   Reopen-InstalledApp
  } catch {
@@ -637,78 +726,31 @@ function Apply-Update {
   Record-Transaction $script:outcome
   Status $reason
   if(-not $Headless) {
-   $retry.Visible=$true
-   $subtitle.Text='更新未完成。可以处理后重试，或结束更新并保留诊断记录。'
-   $retry.Text=if($script:outcome -in @('rolled_back','failed')) {'打开原版本'} else {'重试恢复'}
+   $ui.subtitle='更新未完成。可以查看详情或使用下方操作继续。'
+   $ui.action=if($script:outcome -in @('rolled_back','failed')) {'打开原版本'} else {'重试恢复'}
    if($script:outcome -in @('rolled_back','failed')) { Reopen-PreviousApp }
   }
- } finally { $script:busy=$false; if($finish){$finish.Enabled=$true} }
+ } finally { $script:busy=$false }
 }
 
+if($cfg.same_volume){
+ $activeDir=Join-Path $install '.cowork-update'
+ $lockPath=Join-Path $activeDir 'active.lock'
+ Assert-LocalPath $lockPath
+ try {$installLease=[IO.File]::Open((Native-Path $lockPath),'OpenOrCreate','ReadWrite','None')}
+ catch [IO.IOException] {throw '当前安装目录正在另一个会话中更新，请稍候。'}
+}
 $script:diagnosticStage='form_initialize'
-if(-not $Headless) {
- $form=New-Object Windows.Forms.Form
- $form.Text='DeepSeek Cowork · 应用更新'; $form.StartPosition='CenterScreen'
- $fontFamily=if($cfg.theme.font){$cfg.theme.font}else{'Microsoft YaHei UI'}
- $fontSize=if($cfg.theme.font_size){[float]$cfg.theme.font_size * 0.75}else{10.5}
- $spacing=if($cfg.theme.spacing){[int]$cfg.theme.spacing}else{24}
- $form.AutoScaleMode='Dpi'; $form.Font=New-Object Drawing.Font($fontFamily,$fontSize)
- $form.ClientSize=New-Object Drawing.Size(520,250); $form.MinimumSize=New-Object Drawing.Size(460,280)
- $form.MaximizeBox=$false; $form.MinimizeBox=$true
- function Color($key,$default) { $value=$cfg.theme.$key; if(-not $value) {$value=$default}; return [Drawing.ColorTranslator]::FromHtml($value) }
- $form.BackColor=Color 'bg' '#f7f7f8'; $form.ForeColor=Color 'text' '#242426'
- $layout=New-Object Windows.Forms.TableLayoutPanel
- $layout.Dock='Fill'; $layout.Padding=New-Object Windows.Forms.Padding($spacing); $layout.ColumnCount=1; $layout.RowCount=6; $layout.AutoScroll=$true
- $layout.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,100))) | Out-Null
- $form.Controls.Add($layout)
- $title=New-Object Windows.Forms.Label; $title.Text='正在安装更新'; $title.AutoSize=$true; $title.Font=New-Object Drawing.Font($fontFamily,14,[Drawing.FontStyle]::Bold)
- $subtitle=New-Object Windows.Forms.Label; $subtitle.Text='完成后会自动重新打开应用，请稍候。'; $subtitle.AutoSize=$true; $subtitle.Dock='Fill'
- $status=New-Object Windows.Forms.Label; $status.Text='正在准备…'; $status.AutoSize=$true; $status.Dock='Fill'; $status.MaximumSize=New-Object Drawing.Size(1000,0)
- $progress=New-Object Windows.Forms.ProgressBar; $progress.Dock='Top'; $progress.Height=12; $progress.Style='Marquee'; $progress.ForeColor=Color 'primary' '#6467ce'
- $buttons=New-Object Windows.Forms.FlowLayoutPanel; $buttons.AutoSize=$true; $buttons.Dock='Fill'
- $details=New-Object Windows.Forms.Button; $details.Text='查看详情'; $details.AutoSize=$true; $details.FlatStyle='Flat'; $details.FlatAppearance.BorderSize=0
- $retry=New-Object Windows.Forms.Button; $retry.Text='重试'; $retry.AutoSize=$true; $retry.Visible=$false
- $finish=New-Object Windows.Forms.Button; $finish.Text='结束更新'; $finish.AutoSize=$true
- $finish.Add_Click({if(-not $script:busy){$form.Close()}})
- $buttons.Controls.Add($details); $buttons.Controls.Add($retry); $buttons.Controls.Add($finish)
- $script:logBox=New-Object Windows.Forms.TextBox; $script:logBox.Multiline=$true; $script:logBox.ReadOnly=$true; $script:logBox.ScrollBars='Vertical'; $script:logBox.Dock='Fill'; $script:logBox.Visible=$false; $script:logBox.Height=180
- $script:logBox.BackColor=$form.BackColor; $script:logBox.ForeColor=$form.ForeColor
- foreach($button in @($details,$retry,$finish)) { $button.BackColor=$form.BackColor; $button.ForeColor=$form.ForeColor; $button.FlatStyle='Flat' }
- $layout.Controls.Add($title); $layout.Controls.Add($subtitle); $layout.Controls.Add($status); $layout.Controls.Add($progress); $layout.Controls.Add($buttons); $layout.Controls.Add($script:logBox)
- foreach($label in @($title,$subtitle,$status)) { $label.Margin=New-Object Windows.Forms.Padding(0,0,0,10) }
- $form.Add_Resize({ foreach($label in @($subtitle,$status)) { $label.MaximumSize=New-Object Drawing.Size([Math]::Max(200,$form.ClientSize.Width-2*$spacing),0) } })
- $details.Add_Click({ $script:logBox.Visible=-not $script:logBox.Visible; $form.Height=if($script:logBox.Visible){490}else{290}; $details.Text=if($script:logBox.Visible){'收起详情'}else{'查看详情'} })
- $retry.Add_Click({
-  $retry.Visible=$false
-  if($script:outcome -eq 'installed_not_opened') { Reopen-InstalledApp }
-  elseif($script:outcome -in @('rolled_back','failed')) { Reopen-PreviousApp }
-  elseif($script:outcome -eq 'rollback_failed') { Recover-Update }
-  else { Apply-Update }
- })
- $form.Add_FormClosing({ param($sender,$event) if($script:busy -or (-not $script:committed -and (Test-Path -LiteralPath (Join-Path $root 'commit.json')))){$event.Cancel=$true} elseif(-not $script:committed){Save-Json 'abort.json' @{id=$cfg.id}} })
-}
-
-if($PreviewImage) {
- $form.Opacity=0; $form.ShowInTaskbar=$false
- $status.Text='正在检查安装结果…'; $progress.Style='Continuous'; $progress.Value=85
- $form.Scale((New-Object Drawing.SizeF($PreviewScale,$PreviewScale)))
- $form.Font=New-Object Drawing.Font($fontFamily,($fontSize*$PreviewScale))
- $title.Font=New-Object Drawing.Font($fontFamily,(14*$PreviewScale),[Drawing.FontStyle]::Bold)
- $form.Show(); $form.PerformLayout(); [Windows.Forms.Application]::DoEvents()
- $bitmap=New-Object Drawing.Bitmap($form.Width,$form.Height)
- $form.DrawToBitmap($bitmap,(New-Object Drawing.Rectangle(0,0,$form.Width,$form.Height)))
- $bitmap.Save($PreviewImage); $bitmap.Dispose(); $form.Dispose(); exit 0
-}
-
+''' + WINDOW_SCRIPT + r'''
 $script:diagnosticStage='process_discovery'
 try {
- if(-not $Recover -and (Test-Path -LiteralPath (Join-Path $root 'abort.json'))) { Write-Diagnostic 'installer_cancelled'; exit 0 }
+ if(-not ($Recover -or $Resume) -and (Test-Path -LiteralPath (Join-Path $root 'abort.json'))) { Write-Diagnostic 'installer_cancelled'; exit 0 }
  # Capture root identities before the application exits. PID reuse cannot expand ownership.
  foreach($id in $cfg.wait_pids) {
   $p=Get-Process -Id ([int]$id) -ErrorAction SilentlyContinue
   if($p -and [int]$id -ne $PID -and (App-Path $p.Path)) { $script:owned[[int]$id]=Identity $p }
  }
- Discover-Owned
+ if(-not ($Recover -or $Resume)){Discover-Owned}
  $launchParent=Get-Process -Id ([int]$cfg.wait_pids[0]) -ErrorAction SilentlyContinue
  $launchParentIdentity=if($launchParent){Identity $launchParent}else{''}
  Save-Json 'ready.json' @{id=$cfg.id; pid=$PID}
@@ -722,45 +764,108 @@ if($Headless) {
  Write-Diagnostic 'installer_exit' @{outcome=$script:outcome}
  exit $(if($script:outcome -eq 'complete'){0}else{1})
 }
-$context=New-Object Windows.Forms.ApplicationContext
-$form.Add_FormClosed({$context.ExitThread()})
 $waitStarted=[Diagnostics.Stopwatch]::StartNew()
 $script:commitObservedAt=$null
-$timer=New-Object Windows.Forms.Timer; $timer.Interval=250
-$timer.Add_Tick({
- if($Recover) { $timer.Stop(); $script:committed=$true; $form.Show(); Recover-Update; return }
- if(-not $script:committed -and (Test-Path -LiteralPath (Join-Path $root 'abort.json'))) { $script:outcome='cancelled'; Write-Diagnostic 'installer_cancelled'; $timer.Stop(); $context.ExitThread(); return }
+$activePath=Join-Path (Join-Path $install '.cowork-update') 'active.json'
+$wake=New-Object Threading.EventWaitHandle($false,[Threading.EventResetMode]::AutoReset,('Local\CoworkUpdateWake'+$key))
+$ui.wake=$wake
+function Show-UpdateWindow {
+ if($ui.show){return}
+ if($cfg.same_volume){
+  Assert-LocalPath $activePath
+  $oldIndex=if(File-Exists $activePath){Get-Content -Raw -Encoding UTF8 -LiteralPath $activePath | ConvertFrom-Json}
+  if($oldIndex -and $oldIndex.id -ne $cfg.id){
+   $oldRecord=Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $oldIndex.root 'transaction.json') | ConvertFrom-Json
+   if($oldRecord.id -ne $oldIndex.id -or $oldRecord.phase -notin @('cancelled','failed','rolled_back','complete','parent_exit_failed')){
+    throw '上次更新尚未处理，请先从应用启动入口恢复。'
+   }
+  }
+  $info=@{id=$cfg.id;root=$root;stage_id=$stageName;plan_sha256=$cfg.plan_digest;pid=$PID;started=(Identity (Get-Process -Id $PID))}
+  $tmp=$activePath+'.'+$cfg.id+'.tmp'
+  [IO.File]::WriteAllText($tmp,($info|ConvertTo-Json -Compress))
+  [CoworkLocks]::MoveFile($tmp,$activePath,$true)
+  $script:indexPublished=$true
+ }
+ $ui.show=$true
+}
+while(-not $ui.closed -and -not $ui.stop) {
+ if($ui.error){throw $ui.error}
+ if(-not ($Recover -or $Resume) -and -not $script:committed -and (Test-Path -LiteralPath (Join-Path $root 'abort.json'))){
+  $script:outcome='cancelled';Write-Diagnostic 'installer_cancelled';break
+ }
+ if($Recover -or $Resume){
+  Show-UpdateWindow
+  $script:committed=$true
+  $record=Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $root 'transaction.json') | ConvertFrom-Json
+  if($record.id -ne $cfg.id){throw '恢复事务不匹配。'}
+  if($Recover){Recover-Update}
+  elseif($record.phase -in @('installed','installed_not_opened')){
+   $script:outcome='installed_not_opened'; $ui.heading='新版尚未确认打开'; $ui.subtitle='更新文件已安装，可以重新打开 Cowork。'
+   Status '等待启动确认'; $ui.action='重新打开应用'
+  } elseif($record.phase -in @('writing','rollback_failed')){
+   $script:outcome='rollback_failed'; $ui.heading='上次更新在写入时中断'; $ui.subtitle='请使用保留的备份恢复原版本。'
+   Status '安装目录有未完成的写入';$ui.action='恢复原版本'
+  } else {throw '该事务没有待处理的安装。'}
+  break
+ }
+ if(Test-Path -LiteralPath (Join-Path $root 'show.json')){
+  if(-not $ui.show){
+   $request=Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $root 'show.json') | ConvertFrom-Json
+   if($request.id -ne $cfg.id){throw '更新窗口请求不匹配。'}
+   Show-UpdateWindow; Status '更新窗口已就绪，正在等待旧版退出'
+  }
+  if($ui.visible -and -not $visiblePublished){
+   Save-Json 'visible.json' @{id=$cfg.id;pid=$PID};$visiblePublished=$true
+   Write-Diagnostic 'installer_window_shown'
+  }
+ }
  $parent=Get-Process -Id ([int]$cfg.wait_pids[0]) -ErrorAction SilentlyContinue
  $parentAlive=$parent -and (Identity $parent) -eq $launchParentIdentity
- if(Test-Path -LiteralPath (Join-Path $root 'commit.json')) {
-  if(-not $script:committed) { $script:commitObservedAt=$waitStarted.Elapsed.TotalSeconds; $script:diagnosticStage='wait_parent_exit'; Write-Diagnostic 'commit_observed' @{parent_pid=[int]$cfg.wait_pids[0]; parent_alive=[bool]$parentAlive} }
+ if(Test-Path -LiteralPath (Join-Path $root 'commit.json')){
+  if(-not $script:committed){$script:commitObservedAt=$waitStarted.Elapsed.TotalSeconds;Write-Diagnostic 'commit_observed' @{parent_alive=[bool]$parentAlive}}
   $script:committed=$true
-  if($parentAlive) {
-   if($waitStarted.Elapsed.TotalSeconds-$script:commitObservedAt -ge 45) {
-    $timer.Stop(); $script:outcome='parent_exit_failed'
-    $reason='应用尚未退出，未替换文件。请结束更新，正常退出应用后重新尝试。'
-    Save-Json 'result.json' @{id=$cfg.id; phase=$script:outcome; error=$reason}
-    Record-Transaction $script:outcome; Status $reason; $form.Show()
-   }
-   return
+  if(-not $parentAlive){Show-UpdateWindow; Apply-Update;break}
+  if($waitStarted.Elapsed.TotalSeconds-$script:commitObservedAt -ge 45){
+   $script:outcome='parent_exit_failed'; $reason='应用尚未退出，未替换文件。请正常退出应用后重试。'
+   Save-Json 'result.json' @{id=$cfg.id;phase=$script:outcome;error=$reason}
+   Record-Transaction $script:outcome; Show-UpdateWindow; Status $reason; break
   }
-  $timer.Stop(); $form.Show(); Log 'installer_window_shown'; Apply-Update; return
+ } elseif(-not $parentAlive -or $waitStarted.Elapsed.TotalSeconds -ge 60){
+  $script:outcome='cancelled';Save-Json 'abort.json' @{id=$cfg.id};Write-Diagnostic 'install_commit_wait_cancelled';break
  }
- if(-not $parentAlive -or $waitStarted.Elapsed.TotalSeconds -ge 60) {
-  $script:outcome='cancelled'; Write-Diagnostic 'install_commit_wait_cancelled' @{parent_alive=[bool]$parentAlive}
-  Save-Json 'abort.json' @{id=$cfg.id}
-  Save-Json 'result.json' @{id=$cfg.id; phase='cancelled'; error='安装准备未提交，未替换文件。'}
-  $timer.Stop(); $context.ExitThread()
+ Start-Sleep -Milliseconds 100
+}
+while($script:committed -and -not $ui.stop -and -not $ui.closed){
+ if($ui.error){throw $ui.error}
+ $ui.canClose=$true
+ if($ui.command){
+  $command=$ui.command;$ui.command='';$ui.canClose=$false
+  switch($command){
+   '恢复原版本' {$ui.heading='正在恢复原版本';Recover-Update}
+   '重试恢复' {Recover-Update}
+   '重新打开应用' {Reopen-InstalledApp}
+   '打开原版本' {Reopen-PreviousApp}
+  }
  }
-})
-# Pump the handshake without showing an installer window over a still-running app.
-$timer.Start()
-[Windows.Forms.Application]::Run($context)
+ Start-Sleep -Milliseconds 100
+}
 Write-Diagnostic 'installer_exit' @{outcome=$script:outcome; committed=$script:committed}
 } finally {
- if($timer){$timer.Stop();$timer.Dispose()}
- if($form){$form.Dispose()}
- if($context){$context.Dispose()}
+ if($windowShell){
+  $ui.stop=$true
+  try{if($windowJob){$null=$windowJob.AsyncWaitHandle.WaitOne(3000)}}finally{$windowShell.Dispose();$windowSpace.Dispose()}
+ }
+ if($wake){$wake.Dispose()}
+ if($Resume -and $TransactionRoot -and (Split-Path -Leaf $PSCommandPath) -match '^cowork-recovery-[0-9a-f]{32}\.ps1$'){Remove-File $PSCommandPath}
+ if($script:indexPublished -and (File-Exists $activePath)){
+  $recordPath=Join-Path $root 'transaction.json'
+  $journal=if(File-Exists $recordPath){Get-Content -Raw -Encoding UTF8 -LiteralPath $recordPath|ConvertFrom-Json}
+  if($journal.phase -notin @('writing','rollback_failed','installed','installed_not_opened')){
+   $owner=Get-Content -Raw -Encoding UTF8 -LiteralPath $activePath|ConvertFrom-Json
+   if($owner.id -eq $cfg.id){Remove-File $activePath}
+  }
+ }
+ if($installLease){$installLease.Dispose()}
  if($acquired){$mutex.ReleaseMutex();Write-Diagnostic 'mutex_released'}
  $mutex.Dispose()
 }

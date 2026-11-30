@@ -62,6 +62,7 @@ WECOM_CLI_SHA256 = "10EC26B4C867945422BBC18604820F534C62814909ABFD6F548BEB77A628
 
 REQUIRED_PATHS = (
     "deepseek-cowork.exe",
+    "cowork-app.exe",
     "resources/app.asar",
     "resources/service/cowork-service.exe",
     "desktop-release.json",
@@ -372,7 +373,7 @@ def audit_distribution(dist_dir: Path) -> dict:
 
     try:
         identity = json.loads((dist_dir / "desktop-release.json").read_text(encoding="utf-8"))
-        if identity != {"schema_version": 1, "app_layout": "electron", "target": "windows-x64", "version": APP_VERSION}:
+        if identity != {"schema_version": 1, "app_layout": "electron", "target": "windows-x64", "runtime_exe": "cowork-app.exe", "version": APP_VERSION}:
             raise ValueError("layout, target or version mismatch")
     except (OSError, ValueError) as exc:
         raise PackageAuditError(f"Invalid Electron release identity: {exc}") from exc

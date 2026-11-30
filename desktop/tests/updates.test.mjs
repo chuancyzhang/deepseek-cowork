@@ -37,6 +37,14 @@ test('lost commit response checks durable commit and does not abort completed wo
   }finally{await fs.rm(root,{recursive:true,force:true});}
 });
 
+test('a stopped service is replaced only after confirming it cannot publish a commit',async()=>{
+  const events=[];
+  const backend={call:async()=>{throw Object.assign(Error('disk full'),{code:'UpdateServiceStopped'});},
+    waitStopped:async()=>events.push('stopped'),start:async()=>events.push('started'),publish:e=>events.push(e.event)};
+  await assert.rejects(commitInstall(backend,{id},path.resolve('../.tmp/update-lifecycle-fix/absent'),()=>assert.fail('must keep old window')),/重试更新/);
+  assert.deepEqual(events,['stopped','started','service_reconnected']);
+});
+
 test('a completed user cancellation returns quietly without attempting commit',async()=>{
   const calls=[];
   const backend={call:async method=>{calls.push(method);return {phase:'cancelled'};}};
@@ -44,11 +52,16 @@ test('a completed user cancellation returns quietly without attempting commit',a
   assert.deepEqual(calls,['updates.prepare_install']);
 });
 
-test('uncertain commit is never converted into an abort or another commit',async()=>{
-  const calls=[];
-  const backend={call:async method=>{calls.push(method);if(method==='updates.commit_install')throw Error('timeout');return {phase:'committing'};}};
-  await assert.rejects(commitInstall(backend,{id},path.resolve('../.tmp/update-lifecycle-fix/absent'),()=>assert.fail('must not quit')),/提交阶段/);
-  assert.deepEqual(calls,['updates.commit_install','updates.install_status']);
+test('lost response waits on the original committing transaction without resubmission',async()=>{
+  const calls=[];let polls=0;
+  const backend={call:async method=>{
+    calls.push(method);
+    if(method==='updates.commit_install')throw Error('timeout');
+    if(method==='updates.install_status')return ++polls===1?{phase:'committing'}:{phase:'failed',error:'cancelled'};
+    return {phase:'cancelled'};
+  }};
+  await assert.rejects(commitInstall(backend,{id},path.resolve('../.tmp/update-lifecycle-fix/absent'),()=>assert.fail('must not quit'),{sleep:async()=>{}}),/timeout/);
+  assert.deepEqual(calls,['updates.commit_install','updates.install_status','updates.install_status','updates.abort_install']);
 });
 
 test('duplicate update launch is queued until the actual window is ready and checked by the service',async()=>{

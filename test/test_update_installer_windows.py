@@ -167,7 +167,7 @@ function Identity($process) { return 'identity-'+$process.Id }
         self.assertEqual((self.install / "_internal" / "data.txt").read_text(), "old")
         self.assertFalse((self.install / "_internal" / "added.txt").exists())
 
-    def test_gui_handshake_is_hidden_until_committed_parent_exits(self):
+    def test_gui_visible_handoff_precedes_commit_and_parent_exit(self):
         parent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **subprocess_kwargs_no_window())
         self.children.append(parent)
         script = self.prepare()
@@ -194,20 +194,24 @@ $context=New-Object Windows.Forms.ApplicationContext
             time.sleep(.05)
         self.assertTrue((script.parent / "ready.json").exists())
         self.assertNotIn("installer_window_shown", json.dumps(self.diagnostic_events(script.parent.name)))
+        (script.parent / "show.json").write_text(json.dumps({"id": script.parent.name}))
+        deadline = time.monotonic() + 10
+        while not (script.parent / "visible.json").exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        visible = json.loads((script.parent / "visible.json").read_text(encoding="utf-8-sig"))
+        self.assertEqual((visible["id"], visible["pid"]), (script.parent.name, child.pid))
         (script.parent / "commit.json").write_text(json.dumps({"id": script.parent.name}))
         time.sleep(.6)
         self.assertIsNone(child.poll())
         self.assertEqual((self.install / "_internal/data.txt").read_text(), "old")
-        self.assertNotIn("installer_window_shown", json.dumps(self.diagnostic_events(script.parent.name)))
+        self.assertIn("installer_window_shown", json.dumps(self.diagnostic_events(script.parent.name)))
         parent.terminate(); parent.wait(timeout=5)
         deadline = time.monotonic() + 20
-        while not (script.parent / "transaction.json").exists() and time.monotonic() < deadline:
+        result = script.parent / "result.json"
+        while not result.exists() and time.monotonic() < deadline:
             time.sleep(.05)
-        while time.monotonic() < deadline:
-            transaction = json.loads((script.parent / "transaction.json").read_text(encoding="utf-8-sig"))
-            if transaction["phase"] == "installed_not_opened":
-                break
-            time.sleep(.05)
+        self.assertTrue(result.exists(), self.diagnostic_events(script.parent.name)[-4:])
+        transaction = json.loads((script.parent / "transaction.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(transaction["phase"], "installed_not_opened",
                          (script.parent / "result.json").read_text(encoding="utf-8-sig") if (script.parent / "result.json").exists() else "no failure result")
         self.assertIn("installer_window_shown", json.dumps(self.diagnostic_events(script.parent.name)))
@@ -347,6 +351,116 @@ $context=New-Object Windows.Forms.ApplicationContext
         self.assertEqual((self.install / "_internal/data.txt").read_text(), "old")
         self.assertFalse((self.install / "_internal/added.txt").exists())
         self.assertEqual((stage / "files/_internal/added.txt").read_text(), "added")
+
+    def test_launcher_wakes_and_recovers_with_original_data_directory(self):
+        import ctypes
+        import shutil
+        from core.update_installer import INSTALLER_SCRIPT
+        from core.update_coordinator import atomic_json
+        csc = Path(os.environ["SystemRoot"], "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
+        launcher = self.install / "deepseek-cowork.exe"
+        helper = self.root / "embedded.ps1"
+        helper.write_text(INSTALLER_SCRIPT, encoding="utf-8-sig")
+        source = Path(__file__).resolve().parents[1] / "desktop/scripts/UpdateLauncher.cs"
+        subprocess.run([str(csc), "/nologo", "/target:winexe", "/reference:System.Web.Extensions.dll",
+                        "/out:" + str(launcher), "/resource:" + str(helper) + ",installer.ps1", str(source)],
+                       check=True, capture_output=True, **subprocess_kwargs_no_window())
+        self.compile_relaunch_fixture(receipt_version="8.0.0")
+        runtime = (self.source / launcher.name).rename(self.source / "cowork-app.exe")
+        shutil.copyfile(runtime, self.install / runtime.name)
+        for folder in (self.source, self.install):
+            (folder / "desktop-release.json").write_text(json.dumps({"runtime_exe":"cowork-app.exe"}))
+        shutil.copyfile(launcher, self.source / launcher.name)
+        script, stage = self.prepare_move()
+        transaction = self.root / "custom/updates/desktop/transactions" / script.parent.name
+        transaction.parent.mkdir(parents=True)
+        script.parent.rename(transaction)
+        identity = transaction.name
+        cfg = json.loads((transaction / "config.json").read_text())
+        cfg["wait_pids"] = [os.getpid()]
+        cfg["previous_version"] = "8.0.0"
+        atomic_json(transaction / "config.json", cfg)
+        atomic_json(transaction / "transaction.json", {"id": identity, "phase": "committing"})
+        owner = launch_windows_update_script(str(transaction / "install.ps1"))
+        self.children.append(owner)
+        def until(predicate):
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                value = predicate()
+                if value:
+                    return value
+                time.sleep(.08)
+            self.fail("update window condition timed out")
+        atomic_json(transaction / "show.json", {"id": identity})
+        until((transaction / "visible.json").exists)
+        index = self.install / ".cowork-update/active.json"
+        env = dict(os.environ)
+        env.pop("COWORK_APP_DATA_DIR", None)
+        def launch():
+            process = subprocess.Popen([str(launcher)], env=env, **subprocess_kwargs_no_window())
+            self.children.append(process)
+            self.assertEqual(process.wait(timeout=5), 0)
+        from ctypes import wintypes
+        user = ctypes.windll.user32
+        callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def window_for(pid):
+            found = []
+            @callback
+            def visit(hwnd, _):
+                actual = wintypes.DWORD()
+                user.GetWindowThreadProcessId(hwnd, ctypes.byref(actual))
+                if actual.value == pid and user.IsWindowVisible(hwnd):
+                    found.append(hwnd)
+                return True
+            user.EnumWindows(visit, 0)
+            return found[0] if found else None
+        window = until(lambda: window_for(owner.pid))
+        user.ShowWindow(window, 6)
+        until(lambda: user.IsIconic(window))
+        launch()
+        until(lambda: not user.IsIconic(window))
+        self.assertEqual(json.loads(index.read_text())["pid"], owner.pid)
+        # The file is already restored, but the durable cursor still includes it.
+        plan = json.loads((stage / "plan.json").read_text())
+        added, modified = plan["added"], plan["modified"]
+        self.assertEqual([item["path"] for item in modified], ["_internal/data.txt"])
+        for item in added:
+            (stage / "files" / item["path"]).rename(self.install / item["path"])
+        atomic_json(transaction / "transaction.json", {"id": identity, "phase":"writing", "cursor":len(added)+1})
+        owner.kill()
+        owner.wait(timeout=5)
+        (transaction / "install.ps1").write_text("exit 98")
+        launch()
+        def recovered_pid():
+            value = json.loads(index.read_text())
+            return value["pid"] if value["pid"] != owner.pid else None
+        recovery = until(recovered_pid)
+        try:
+            window = until(lambda: window_for(recovery))
+            def click_recover():
+                found = []
+                @callback
+                def visit(hwnd, _):
+                    title = ctypes.create_unicode_buffer(80)
+                    user.GetWindowTextW(hwnd, title, len(title))
+                    if title.value == "恢复原版本" and user.IsWindowVisible(hwnd):
+                        found.append(hwnd)
+                    return True
+                user.EnumChildWindows(window, visit, 0)
+                if found:
+                    user.PostMessageW(found[0], 0xF5, 0, 0)
+                    return True
+            until(click_recover)
+            until(lambda: json.loads((transaction / "transaction.json").read_text(encoding="utf-8-sig"))["phase"] == "rolled_back")
+            until(lambda: not index.exists())
+            self.assertEqual(json.loads((transaction / "opened.json").read_text())["version"], "8.0.0")
+            self.assertFalse((self.install / "_internal/added.txt").exists())
+            self.assertEqual((self.install / "_internal/data.txt").read_text(), "old")
+            self.assertEqual((self.install / "user_data/private.txt").read_text(), "keep")
+        finally:
+            # Only this isolated transaction's recovery process is owned by this test.
+            if window_for(recovery):
+                subprocess.run(["taskkill", "/PID", str(recovery), "/F"], capture_output=True, **subprocess_kwargs_no_window())
 
     def test_long_path_copy_delete_backup_and_rollback(self):
         from core.platform_runtime import platform_runtime
@@ -568,7 +682,7 @@ class Program {
     def test_interrupted_write_can_restore_from_persisted_journal(self):
         script = self.prepare()
         interrupted = script.read_text(encoding="utf-8-sig").replace(
-            "   $index++; Status '正在安装更新…'", "   exit 77\n   $index++; Status '正在安装更新…'", 1)
+            "   $index++; Status (", "   exit 77\n   $index++; Status (", 1)
         script.write_text(interrupted, encoding="utf-8-sig")
         result = self.execute(script)
         self.assertEqual(result.returncode, 77)

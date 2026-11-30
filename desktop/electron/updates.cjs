@@ -23,6 +23,13 @@ async function prepareInstall(backend, hostPid, {sleep=delay, id=randomUUID().re
 
 async function commitInstall(backend, transaction, dataDir, quit, {sleep=delay}={}) {
   if (!/^[0-9a-f]{32}$/.test(transaction?.id)) throw new Error('更新事务编号无效。');
+  const directory = path.join(dataDir,'updates/desktop/transactions',transaction.id);
+  async function readRecord(name) {
+    try { return JSON.parse((await fs.readFile(path.join(directory,name),'utf8')).replace(/^\uFEFF/,'')); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  }
+  async function committed() { return (await readRecord('commit.json'))?.id === transaction.id; }
+  backend.upgrading = true;
   try {
     let status = await backend.call('updates.commit_install', transaction);
     while (status.phase === 'committing') {
@@ -31,21 +38,46 @@ async function commitInstall(backend, transaction, dataDir, quit, {sleep=delay}=
     }
     if (status.phase !== 'committed') throw new Error(status.error || '安装未提交。');
   } catch (error) {
-    // A lost response can follow a successful shutdown. The durable commit is authority.
-    let committed = false;
-    try {
-      const record = JSON.parse(await fs.readFile(path.join(dataDir,'updates/desktop/transactions',transaction.id,'commit.json'),'utf8'));
-      committed = record.id === transaction.id;
-    } catch (readError) { if (readError.code !== 'ENOENT') throw new Error(`无法核对安装提交结果：${readError.message}`); }
-    if (!committed) {
+    if (!await committed()) {
       let status;
-      try { status = await backend.call('updates.install_status', transaction); }
-      catch { throw new Error(`安装提交结果尚未确认，请查看更新窗口或诊断日志。${error.message}`); }
-      if (['committing','committed'].includes(status.phase)) throw new Error('安装已进入提交阶段，请等待更新窗口处理，勿重复安装。');
-      await backend.call('updates.abort_install', transaction);
-      throw error;
+      if (error.code !== 'UpdateServiceStopped') {
+        try { status = await backend.call('updates.install_status', transaction); }
+        catch { /* A stopped writer can no longer publish a late commit. */ }
+      }
+      const deadline = Date.now()+90000;
+      while (status?.phase === 'committing' && Date.now() < deadline) {
+        await sleep(250);
+        try { status = await backend.call('updates.install_status', transaction); }
+        catch { status = null; }
+      }
+      if (status) {
+        if (status.phase === 'committed' && await committed()) return quit({serviceStopped:true});
+        if (['committing','committed'].includes(status.phase)) throw new Error('安装已进入提交阶段，请等待更新窗口处理。');
+        await backend.call('updates.abort_install', transaction);
+        throw error;
+      }
+      await backend.waitStopped();
+      if (!await committed()) {
+        // The service monitor normally closes its helper before returning the error.
+        // A lost connection or process exit can leave it waiting for its timeout.
+        const ready = await readRecord('ready.json');
+        if (ready?.id === transaction.id && Number.isSafeInteger(ready.pid) && ready.pid > 0) {
+          try { await fs.writeFile(path.join(directory,'abort.json'),JSON.stringify(transaction),{flag:'wx'}); }
+          catch (writeError) { if (writeError.code !== 'EEXIST') console.error('install_abort_write_failed',writeError.message); }
+          const deadline = Date.now()+65000;
+          while (true) {
+            try { process.kill(ready.pid,0); } catch (probe) { if (probe.code === 'ESRCH') break; throw probe; }
+            if (Date.now() >= deadline) throw new Error('更新窗口尚未退出，请查看更新详情。');
+            await sleep(150);
+          }
+        }
+        backend.ready = backend.start();
+        await backend.ready;
+        backend.publish({event:'service_reconnected'});
+        throw new Error('安装未提交，当前版本已重新连接。请重试更新。'+error.message);
+      }
     }
-  }
+  } finally { backend.upgrading = false; }
   await quit({serviceStopped:true});
   return {accepted:true};
 }

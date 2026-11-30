@@ -1,4 +1,4 @@
-import { createContext, useContext, memo, useRef, useState, useEffect, useLayoutEffect, type ReactNode } from 'react';
+import { Component, createContext, createRef, useContext, memo, useRef, useState, useEffect, useLayoutEffect, type ReactNode } from 'react';
 import ReactMarkdown, {type Components, type UrlTransform} from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { BookOpen, Check, ChevronDown, ChevronRight, CircleHelp, Copy, ExternalLink, FileText, GitBranch, Image as ImageIcon, Link, LoaderCircle, MessageSquare, MoreHorizontal, Pencil, Puzzle, RefreshCw, Sparkles, Trash2, Users, Wrench } from 'lucide-react';
@@ -254,6 +254,27 @@ export function GenerationTaskStatus({task, statusLabel = '正在处理', durati
   </div>;
 }
 
+type ProcessScrollSnapshot = {viewport: HTMLElement; anchor: Element; top: number} | null;
+class ProcessScrollAnchor extends Component<{open: boolean; children: ReactNode}> {
+  private section = createRef<HTMLElement>();
+  getSnapshotBeforeUpdate(previous: Readonly<{open: boolean; children: ReactNode}>): ProcessScrollSnapshot {
+    if (!previous.open || this.props.open) return null;
+    const section = this.section.current, viewport = section?.closest<HTMLElement>('.message-scroll');
+    if (!section || !viewport || !viewport.clientHeight) return null;
+    const bounds = viewport.getBoundingClientRect(), top = section.getBoundingClientRect().top;
+    if (top >= bounds.bottom) return null;
+    const answer = section.querySelector(':scope > .message');
+    // Measure before React removes the process; native anchoring may pick a disappearing step.
+    return answer && answer.getBoundingClientRect().top < bounds.bottom
+      ? {viewport, anchor: answer, top: answer.getBoundingClientRect().top}
+      : {viewport, anchor: section, top: Math.max(bounds.top, top)};
+  }
+  componentDidUpdate(_previous: unknown, _state: unknown, snapshot: ProcessScrollSnapshot) {
+    if (snapshot) snapshot.viewport.scrollTop += snapshot.anchor.getBoundingClientRect().top - snapshot.top;
+  }
+  render() {return <section className="assistant-turn" ref={this.section}>{this.props.children}</section>;}
+}
+
 export function AssistantTurn({messages, cid, active, onAction, onFile, timing, activeRun, interactionRun = activeRun, showDuration = true, stopped = false, statusLabel = '正在处理', questions = [], onInteractionDone = () => {}, reviewTask, onHistory, onHistoryRetry, readOnly = false, videoFiles, videoTasks, parallelProgress}: {
   messages: Message[]; cid: string; active: boolean; onAction: (action: string, message: Message) => void; onFile: (path: string) => void; timing?: TurnTiming; activeRun?: string; interactionRun?: string; showDuration?: boolean; stopped?: boolean; statusLabel?: string; questions?: QuestionRecord[]; onInteractionDone?: (requestId: string) => void; reviewTask?: ReviewSummary; onHistory?: (files: TurnFile[], selected?: string) => void; onHistoryRetry?: () => void; readOnly?: boolean;
   videoFiles?: ReadonlyMap<string, unknown>; videoTasks?: ReactNode; parallelProgress?:ParallelProgress;
@@ -272,7 +293,8 @@ export function AssistantTurn({messages, cid, active, onAction, onFile, timing, 
     const seconds = thinkingTime(timing, message.meta?.ui_source_message_id || message.id, running ? now : undefined);
     return seconds == null ? null : <small className="process-duration">{formatDuration(seconds)}</small>;
   }
-  const [expanded, setExpanded] = useHostField<boolean | null>('reply:' + cid + ':' + messages[0].id, null);
+  // A recorded run end starts a fresh disclosure choice, including after a background run.
+  const [expanded, setExpanded] = useHostField<boolean | null>('reply:' + cid + ':' + messages[0].id + (timing?.end != null ? ':finished' : ''), null);
   const task = activeRun && reviewTask?.run_id === activeRun ? reviewTask : undefined;
   useEffect(() => {if (running && !task && expanded === null) setExpanded(true);}, [running, task, expanded, setExpanded]);
   const previousTask = useRef(task);
@@ -344,7 +366,7 @@ export function AssistantTurn({messages, cid, active, onAction, onFile, timing, 
       {toolQuestions.map(questionRow)}
     </ToolProcess>;
   }
-  return <section className="assistant-turn">
+  return <ProcessScrollAnchor open={hasProcess && open}>
     {expert && !readOnly && <div className="assistant-name">{expert.meta?.conversation_agent?.name || expert.meta?.ui_conversation_agent?.name}</div>}
     {(hasProcess || task) && <div className="reply-process">
       {task ? <GenerationTaskStatus task={task} statusLabel={statusLabel} duration={duration} expanded={open} toggle={hasProcess && !pending ? () => setExpanded(!open) : undefined}/>
@@ -364,5 +386,5 @@ export function AssistantTurn({messages, cid, active, onAction, onFile, timing, 
       : durationLabel && <div className="process-duration">{durationLabel}</div>)}
     {answer ? <MessageBubble message={answer} cid={cid} active={active} onAction={onAction} onFile={onFile} answerOnly readOnly={readOnly} changeSummary={fileSummary} videoFiles={videoFiles}/> : fileSummary}
     {videoTasks}
-  </section>;
+  </ProcessScrollAnchor>;
 }

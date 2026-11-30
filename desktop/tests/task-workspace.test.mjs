@@ -103,6 +103,28 @@ function StreamingPreview(){
     <AssistantTurn key={cid} cid={cid} messages={messages} active={running} activeRun={running?'stream-run':undefined} timing={{id:'stream-run',start:now-70,end:running?undefined:now,thinking:{}}} onFile={()=>{}} onAction={(action,message)=>{setDetail(true);setView({section:'calls',callId:message.tool_call_id});}}/>
     <div style={{height:1200}}>继续阅读</div></main>{detail&&<aside style={{width:'46%',display:'flex',minWidth:0}}><TaskWorkspace key={cid} cid={cid} conversation={{id:cid,meta:{},run:{id:'stream-run',status:running?'running':'completed'}}} value={view} change={patch=>setView(value=>({...value,...patch}))} error={()=>{}}/></aside>}</div></StoreContext.Provider>;
 }
+function CollapsePreview(){
+  const [cid,setCid]=useState('collapse'),[runs,setRuns]=useState({}),[visible,setVisible]=useState(true),[long,setLong]=useState(true);
+  const run=runs[cid] || {id:'first',ended:false},running=!run.ended;
+  window.collapseSession=setCid;window.collapseVisible=setVisible;window.collapseLong=setLong;
+  window.collapseUpdate=(patch,id=cid)=>setRuns(previous=>({...previous,[id]:{id:'first',ended:false,...previous[id],...patch}}));
+  const stage={id:run.id+'-stage',role:'assistant',content:Array.from({length:long?24:1},(_,i)=>'已核对第 '+(i+1)+' 份资料及其来源。').join('\\n\\n'),
+    tool_calls:[{id:run.id+'-call',function:{name:'read_file',arguments:'{}'}}],meta:{turn_id:run.id}};
+  const answer={id:run.id+'-answer',role:'assistant',content:(long?Array.from({length:18},(_,i)=>'第 '+(i+1)+' 项结论：资料已整理，原始来源和已完成内容保持可查看。').join('\\n\\n'):'已整理资料并生成报告，可以继续核对或补充要求。')+'\\n\\n[资料报告.docx](资料报告.docx)',
+    file_references:[{path:'资料报告.docx',name:'资料报告.docx',kind:'document',references:['资料报告.docx']}],meta:{turn_id:run.id}};
+  const messages=[stage,...(run.guided?[{id:run.id+'-guidance',role:'user',content:'继续保留资料来源。',meta:{turn_id:run.id}},
+    {...stage,id:run.id+'-next',content:'正在继续整理后续资料。',tool_calls:[]}]:[]),answer],groups=messageGroups(messages);
+  return <StoreContext.Provider value={store}><main className="collapse-fixture conversation" style={{height:'100vh',maxWidth:840,margin:'auto',background:'var(--bg)',color:'var(--text)'}}>
+    <h2 style={{padding:'16px 24px',fontSize:16}}>整理项目资料</h2>
+    <div className="message-scroll" style={{overflow:'auto',flex:1}}><div className="messages">
+      {long&&<div style={{height:1200,flexShrink:0}}>之前的对话内容</div>}
+      <MessageBubble message={{id:'question',role:'user',content:'整理资料并生成一份报告。'}} cid={cid} active={running} onAction={()=>{}} onFile={()=>{}}/>
+      {visible&&groups.map((group,index)=>group.assistant?<AssistantTurn key={cid+':'+group.id} cid={cid} messages={group.messages} active={running}
+        activeRun={running&&index===groups.length-1?run.id:undefined} timing={{id:run.id,start:100,end:run.ended?323:undefined,thinking:{}}}
+        onAction={()=>{}} onFile={path=>window.collapseOpened=path}/>:<MessageBubble key={cid+':'+group.id} cid={cid} message={group.messages[0]} active={running} onAction={()=>{}} onFile={()=>{}}/>)}
+    </div></div><div style={{padding:24}}><textarea id="collapse-input" aria-label="继续补充" defaultValue="保留我的后续要求" style={{width:'100%'}}/></div>
+  </main></StoreContext.Provider>;
+}
 const parallelCall=window.cowork.call;
 window.cowork.call=async(method,p)=>window.parallelMode&&method==='task.inspect'?window.parallelSnapshot:parallelCall(method,p);
 function ParallelPreview(){
@@ -157,8 +179,9 @@ function DocumentPreview(){
   store.set('reply:'+cid+':render-stage',true);
   return <StoreContext.Provider value={store}><main data-review-state={reviewState} style={{padding:24,maxWidth:840,margin:'0 auto',background:'var(--bg)',color:'var(--text)'}}><AssistantTurn key={cid} cid={cid} messages={messages} active={!delivered} activeRun={!delivered?'render-run':undefined} timing={{id:'render-run',start:now-20,end:delivered?now:undefined,thinking:{}}} onFile={path=>window.documentOpened=path} onAction={(action,message)=>window.documentDetail=message.tool_call_id}/></main></StoreContext.Provider>;
 }
-function Fixture(){const [document,setDocument]=useState(false);window.documentPreview=()=>{window.documentMode=true;setDocument(true);};const [parallel,setParallel]=useState(false);window.parallelPreview=()=>{window.parallelMode=true;setParallel(true);};const [stream,setStream]=useState(false);window.streamingPreview=()=>{window.streamMode=true;setStream(true);};const [context,setContext]=useState(false),[subtasks,setSubtasks]=useState(false),[history,setHistory]=useState(null),[cid,setCid]=useState('c'),[view,setView]=useState(()=>JSON.parse(localStorage.getItem('view')||'null')||{section:'calls'});
+function Fixture(){const [collapse,setCollapse]=useState(false);window.collapsePreview=setCollapse;const [document,setDocument]=useState(false);window.documentPreview=()=>{window.documentMode=true;setDocument(true);};const [parallel,setParallel]=useState(false);window.parallelPreview=()=>{window.parallelMode=true;setParallel(true);};const [stream,setStream]=useState(false);window.streamingPreview=()=>{window.streamMode=true;setStream(true);};const [context,setContext]=useState(false),[subtasks,setSubtasks]=useState(false),[history,setHistory]=useState(null),[cid,setCid]=useState('c'),[view,setView]=useState(()=>JSON.parse(localStorage.getItem('view')||'null')||{section:'calls'});
 window.historyPreview=full=>setHistory({full});window.subtasksPreview=()=>setSubtasks(true);window.contextPreview=()=>{window.contextMode=true;setSubtasks(false);setHistory(null);setContext(true);setView({section:'context',runId:'historical'});};
+if(collapse)return <CollapsePreview/>;
 if(document)return <DocumentPreview/>;
 if(parallel)return <ParallelPreview/>;
 if(stream)return <StreamingPreview/>;

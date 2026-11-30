@@ -7,7 +7,7 @@ export function createSlideReader({session, deck, render, release, view, report,
   const {width, height} = deck.canvasSize;
   const last = deck.slides.length - 1;
   const titles = deck.slides.map(slide => slide.elements.find(element =>
-    ['title','ctrTitle'].includes(element.placeholderType) && element.text?.trim())?.text.replace(/\s+/g,' ').trim());
+    ['title','ctrtitle'].includes(element.placeholderType?.toLowerCase()) && element.text?.trim())?.text.replace(/\s+/g,' ').trim());
   let page = Math.max(0, Math.min(last, (view.page || 1) - 1));
   let offset = page + 1 === view.page ? view.offset || 0 : 0;
   let layout = view.layout || 'auto', strip = view.strip !== false, overview = false;
@@ -20,7 +20,7 @@ export function createSlideReader({session, deck, render, release, view, report,
   document.body.style.setProperty('--slide-ratio', width + ' / ' + height);
 
   function state() {
-    return {page:page + 1, layout, mode, strip, offset, compact:document.documentElement.clientWidth < 420};
+    return {page:page + 1, layout, mode, strip, offset};
   }
   function scaleNode(slot, node) {
     node.style.transform = 'scale(' + (slot.getBoundingClientRect().width / width) + ')';

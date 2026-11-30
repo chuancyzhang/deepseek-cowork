@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {ChevronDown, ChevronLeft, ChevronRight, ChevronUp, GalleryHorizontal, Grid2X2, Minus, PanelLeft, Plus, Printer, Search, Sun, X} from 'lucide-react';
 import type {FileSession} from './types';
 import {useHostField} from './host/context';
@@ -7,7 +7,7 @@ import type {MenuAction} from './MoreActions';
 import {rpc} from './managementApi';
 import './native-office-preview.css';
 
-type View = {page:number;pages:number;zoom:string|number;outline:boolean;canOutline:boolean;matches:number;hit:number;scrollY?:number;layout?:string;mode?:string;strip?:boolean;offset?:number;compact?:boolean};
+type View = {page:number;pages:number;zoom:string|number;outline:boolean;canOutline:boolean;matches:number;hit:number;scrollY?:number;layout?:string;mode?:string;strip?:boolean;offset?:number};
 const initialView:View={page:1,pages:0,zoom:'fit',outline:false,canOutline:false,matches:0,hit:0};
 const release=(url:string)=>url&&void rpc('file.release_preview',{url}).catch(error=>console.warn('native_preview_release_failed',error.message));
 
@@ -78,6 +78,17 @@ export default function NativeOfficePreview({file,scope,onPrint,active=true,rele
   useEffect(()=>{if(finding)search.current?.focus();},[finding]);
   useEffect(()=>{const timer=setTimeout(()=>send({type:'find',query}),150);return()=>clearTimeout(timer);},[query]);
   const ppt=file.payload.native_format==='pptx';
+  const reader=useRef<HTMLDivElement>(null);
+  const [compact,setCompact]=useState(false);
+  useLayoutEffect(()=>{
+    const node=reader.current;
+    if(!ppt||!active||!node)return;
+    const measure=()=>{const width=node.clientWidth;if(width)setCompact(width<420);};
+    measure();
+    const observer=new ResizeObserver(measure);
+    observer.observe(node);
+    return ()=>observer.disconnect();
+  },[ppt,active]);
   const printButton=onPrint&&<button className="native-print-button" onClick={onPrint}><Printer size={15}/>打印版式</button>;
   const lightButton=<button className="icon-button" aria-label="阅读亮度" title="阅读亮度" aria-expanded={brightnessOpen} onClick={()=>setBrightnessOpen(value=>!value)}><Sun size={15}/></button>;
   const controls=useMemo(()=><>
@@ -85,19 +96,33 @@ export default function NativeOfficePreview({file,scope,onPrint,active=true,rele
       <select className="ppt-layout" aria-label="阅读布局" value={view.layout||'auto'} onChange={event=>send({type:'layout',value:event.target.value})}>
         <option value="auto">自动布局</option><option value="flow">连续阅读</option><option value="stage">单页阅读</option>
       </select>
-      <button className={view.compact?"icon-button":"file-toolbar-action"} aria-label="页面总览" title="页面总览" aria-pressed={view.mode==='grid'} onKeyDown={event=>{if(event.key==='Escape'&&view.mode==='grid')send({type:'overview'});}} onClick={()=>send({type:'overview'})}><Grid2X2 size={16}/>{!view.compact&&<span>总览</span>}</button>
+      <button className={compact?"icon-button":"file-toolbar-action"} aria-label="页面总览" title="页面总览" aria-pressed={view.mode==='grid'} onClick={()=>send({type:'overview'})}><Grid2X2 size={16}/>{!compact&&<span>总览</span>}</button>
     </>}
     {!sheet&&!ppt&&<button className="icon-button" aria-label="文档目录" title="文档目录" aria-pressed={view.outline} disabled={!view.canOutline} onClick={()=>send({type:'outline'})}><PanelLeft size={16}/></button>}
     <button className="icon-button" title="查找 · Ctrl+F" aria-label="查找文档" onClick={()=>setFinding(value=>!value)}><Search size={16}/></button>
     <span className="native-toolbar-space"/>
-    {(!ppt||!view.compact)&&printButton}
-  </>,[sheet,ppt,view.layout,view.mode,view.compact,view.outline,view.canOutline,onPrint,pending,display]);
+    {(!ppt||!compact)&&printButton}
+  </>,[sheet,ppt,view.layout,view.mode,compact,view.outline,view.canOutline,onPrint,pending,display]);
   const menu=useMemo<MenuAction[]>(()=>ppt?[
-    ...(view.compact&&onPrint?[['打印版式',Printer,async()=>onPrint()] as MenuAction]:[]),
+    ...(compact&&onPrint?[['打印版式',Printer,async()=>onPrint()] as MenuAction]:[]),
     ['阅读亮度（'+saved.brightness+'%）',Sun,async()=>setBrightnessOpen(value=>!value)],
-  ]:[],[ppt,view.compact,onPrint,saved.brightness]);
+  ]:[],[ppt,compact,onPrint,saved.brightness]);
   const contribution=useMemo(()=>active?{controls,menu}:null,[active,controls,menu]);
   const integrated=useFileToolbarContribution(contribution);
+  const frameKey=display?.key||candidateKey;
+  useEffect(()=>{
+    if(!active||!ppt||view.mode!=='grid'||!reader.current)return;
+    // The workspace toolbar is a sibling of the reader inside this file preview.
+    const scope=integrated?reader.current.closest('.file-preview')||reader.current:reader.current;
+    const onEscape=(event:KeyboardEvent)=>{
+      if(event.key==='Escape'&&!event.defaultPrevented&&scope.contains(event.target as Node)){
+        event.preventDefault();
+        commands.current.get(frameKey)?.({type:'escape'});
+      }
+    };
+    document.addEventListener('keydown',onEscape);
+    return ()=>document.removeEventListener('keydown',onEscape);
+  },[active,ppt,view.mode,frameKey,integrated]);
   function state(value:Partial<View>){
     setView(previous=>({...previous,...value}));
     setSaved(previous=>({...previous,
@@ -111,10 +136,10 @@ export default function NativeOfficePreview({file,scope,onPrint,active=true,rele
     setDisplay({file:candidate,key});setFailed('');state(frameViews.current.get(key)||{});
   }
   const diagnostics=[...new Set([...((display?.file||file).payload.warnings || []),...(warnings[display?.key||candidateKey]||[])])];
-  return <div className="native-office-reader" onKeyDown={event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f'){event.preventDefault();setFinding(true);}}}>
-    {!integrated&&<div className="file-toolbar native-office-tools">{controls}{ppt&&lightButton}{ppt&&view.compact&&printButton}</div>}
+  return <div ref={reader} className="native-office-reader" tabIndex={ppt?-1:undefined} onKeyDown={event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f'){event.preventDefault();setFinding(true);}}}>
+    {!integrated&&<div className="file-toolbar native-office-tools">{controls}{ppt&&lightButton}{ppt&&compact&&printButton}</div>}
     {ppt&&brightnessOpen&&<div className="pdf-reader-options"><label>阅读亮度 <input autoFocus type="range" aria-label="阅读亮度" min={85} max={100} value={saved.brightness} onChange={event=>{const value=Number(event.target.value);setSaved(previous=>({...previous,brightness:value}));send({type:'brightness',value});}}/><output>{saved.brightness}%</output></label><button className="text-link" onClick={()=>setBrightnessOpen(false)}>收起</button></div>}
-    {finding&&<div className="native-office-find"><Search size={15}/><input ref={search} type="search" aria-label="在文档中查找" placeholder="查找" value={query} onChange={event=>setQuery(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();send({type:'find',query,step:event.shiftKey?-1:1});}if(event.key==='Escape')setFinding(false);}}/>
+    {finding&&<div className="native-office-find"><Search size={15}/><input ref={search} type="search" aria-label="在文档中查找" placeholder="查找" value={query} onChange={event=>setQuery(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();send({type:'find',query,step:event.shiftKey?-1:1});}if(event.key==='Escape'){event.preventDefault();setFinding(false);reader.current?.focus();}}}/>
       <span role="status">{query?(view.matches?`${view.hit} / ${view.matches}`:'无结果'):''}</span>
       <button className="icon-button" aria-label="上一个结果" onClick={()=>send({type:'find',query,step:-1})}><ChevronUp size={15}/></button><button className="icon-button" aria-label="下一个结果" onClick={()=>send({type:'find',query,step:1})}><ChevronDown size={15}/></button>
       <button className="icon-button" aria-label="关闭查找" onClick={()=>{setFinding(false);setQuery('');send({type:'find',query:''});}}><X size={15}/></button></div>}

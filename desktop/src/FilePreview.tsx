@@ -17,7 +17,7 @@ export default function FilePreview({file, text, change, toolbar, cid, register,
   const flush = useRef<(() => Promise<string>) | undefined>(undefined);
   const kind = file.payload.preview_kind;
   const html = file.payload.kind === 'html';
-  return <div className="file-preview">
+  return <div className="file-preview" tabIndex={file.payload.native_format==='pptx'?-1:undefined}>
     <div className="file-toolbar">{toolbar}{html && <button className="secondary" disabled={switching} onClick={async () => {
       if (!source) {setSource(true); return;}
       setSwitching(true);

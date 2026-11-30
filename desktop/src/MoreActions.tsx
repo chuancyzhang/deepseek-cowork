@@ -24,7 +24,7 @@ export default function MoreActions({label, actions, error, triggerRef, onOpenCh
     return () => {document.removeEventListener('pointerdown', dismiss);window.removeEventListener('blur', blur);};
   }, [open]);
   return <div className="file-actions" ref={root} onBlur={event => {if (!event.currentTarget.contains(event.relatedTarget as Node)) setOpen(false);}} onKeyDown={event => {
-    if(event.key === 'Escape'){event.preventDefault();setOpen(false);trigger.current?.focus();}
+    if(open && event.key === 'Escape'){event.preventDefault();setOpen(false);trigger.current?.focus();}
     if(open && ['ArrowDown','ArrowUp'].includes(event.key)){event.preventDefault();const buttons=[...root.current!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')],index=buttons.indexOf(document.activeElement as HTMLButtonElement);buttons[(index+(event.key==='ArrowDown'?1:buttons.length-1))%buttons.length]?.focus();}
   }}><button ref={trigger} className="icon-button" title={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><MoreHorizontal size={17}/></button>
     {open && <div className="file-actions-menu" role="menu">{items.map(([label,Icon,action]) => <button role="menuitem" key={label} onClick={() => {setOpen(false);trigger.current?.focus();void action().catch(failure => error(failure.message));}}><Icon size={15}/>{label}</button>)}</div>}

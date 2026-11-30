@@ -175,6 +175,7 @@ window.coworkEditor={load,dispose,
     if(value.type==='brightness'){brightness=value.value;document.documentElement.style.setProperty('--reading-brightness',String(brightness/100));}
     if(value.type==='outline'){outline.hidden=!outline.hidden;resize();reportState();}
     if(value.type==='page')slides?.go(value.value-1);
+    if(value.type==='escape')slides?.escape();
     if(['layout','overview','strip','jump'].includes(value.type))slides?.command(value);
     if(value.type==='find')search(value.query,value.step || 0);
   },getViewState(){return {session,page:1,zoom,brightness,scrollY:viewport.scrollTop/scale,...slides?.state()};}

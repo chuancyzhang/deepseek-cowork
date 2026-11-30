@@ -6,7 +6,8 @@ protocol.registerSchemesAsPrivileged(['cowork-editor','cowork-local'].map(scheme
 app.setPath('userData',path.join(data,'browser'));const deadline=setTimeout(()=>{console.error('Native fixture timeout');app.exit(2);},100000);
 app.whenReady().then(async()=>{
   protocol.handle('cowork-editor',request=>net.fetch(pathToFileURL(path.join(root,'web/editors/dist',new URL(request.url).pathname.slice(1))).href));
-  protocol.handle('cowork-local',request=>host.response(request,net.fetch));
+  let pendingFile;
+  protocol.handle('cowork-local',async request=>{if(pendingFile)await pendingFile;return host.response(request,net.fetch);});
   const external=[];session.defaultSession.webRequest.onBeforeRequest((details,callback)=>{if(/^https?:/.test(details.url)){external.push(details.url);callback({cancel:true});}else callback({});});
   // Test normal compositing as well: offscreen mode runs animation frames in
   // visibility:hidden iframes and masks the pending-preview readiness deadlock.
@@ -46,7 +47,18 @@ app.whenReady().then(async()=>{
   await snapshot('word-native');
   await word.executeJavaScript('document.getElementById("viewport").scrollTop=500');await delay(150);
   const wordScroll=await word.executeJavaScript('window.coworkEditor.getViewState().scrollY');assert(wordScroll>100);
-  await read('window.selectFile(1)');await ready(1);const ppt=await frameFor(1);
+  let releaseFile;
+  pendingFile=new Promise(resolve=>{releaseFile=resolve;});
+  const panel='.native-office-surface:not([hidden])>.file-preview';
+  const narrowStyle=await window.webContents.insertCSS('.file-preview:has(iframe[title="预览 slides.pptx"]){max-width:380px!important}');
+  await read('window.selectFile(1)');
+  await until(`Boolean(document.querySelector("${panel} iframe[data-pending=true]")&&document.querySelector("${panel} [aria-label=页面总览]"))`);
+  assert.equal(await read(`document.querySelector("${panel} .native-office-reader").clientWidth`),380);
+  assert.equal(await read(`document.querySelector("${panel} [aria-label=页面总览]").textContent`),'');
+  assert.equal(await read(`Boolean(document.querySelector("${panel} .native-print-button"))`),false);
+  await window.webContents.removeInsertedCSS(narrowStyle);
+  releaseFile();pendingFile=undefined;
+  await ready(1);const ppt=await frameFor(1);
   await ppt.executeJavaScript('window.nativeTestRetained=true');
   assert.match(await ppt.executeJavaScript('document.getElementById("document").textContent'),/第 1 页/);
   await ppt.executeJavaScript(`document.getElementById('viewport').dispatchEvent(new WheelEvent('wheel',{deltaY:120,bubbles:true,cancelable:true}));`);
@@ -69,6 +81,7 @@ app.whenReady().then(async()=>{
   await command({type:'strip'});
 
   await panelWidth(639,'flow');
+  assert.equal(await ppt.executeJavaScript('document.querySelector("#document .slide-caption").textContent'),'第 1 页　演示文稿 第 1 页');
   await command({type:'page',value:3});
   await ppt.executeJavaScript('document.querySelector("#viewport").scrollTop+=100');
   await delay(120);
@@ -80,6 +93,15 @@ app.whenReady().then(async()=>{
   await command({type:'overview'});
   await ppt.executeJavaScript('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
   assert.equal((await slideState()).mode,'flow');assert.equal((await slideState()).page,4);
+  for(const selector of ['.ppt-layout','.native-office-footer .ppt-page-number']){
+    await command({type:'overview'});
+    await until(`document.querySelector("${panel} [aria-label=页面总览]").getAttribute("aria-pressed")==="true"`);
+    await read(`document.querySelector("${panel} ${selector}").focus()`);
+    window.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
+    window.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
+    await until(`document.querySelector("${panel} [aria-label=页面总览]").getAttribute("aria-pressed")==="false"`);
+    assert.equal((await slideState()).page,4);
+  }
   await command({type:'find',query:'正文验证'});
   await command({type:'find',query:'正文验证',step:1});
   assert.equal(await ppt.executeJavaScript('Array.from(CSS.highlights.get("office-current"))[0]?.startContainer.parentElement.closest("[data-slide-index]")?.dataset.slideIndex'),'1');
@@ -134,10 +156,10 @@ app.whenReady().then(async()=>{
   const canvasColor=await themed.executeJavaScript('getComputedStyle(document.getElementById("viewport")).backgroundColor');
   assert.equal(canvasColor,await read('getComputedStyle(document.querySelector(".native-office-surface:not([hidden])>.file-preview .native-office-pages")).backgroundColor'),'reader canvas follows the host theme');
   window.webContents.setZoomFactor(1.5);
-  await until('events.filter(e=>e.method==="previewState"&&e.args[0]===fileInputs['+themedIndex+'].id).at(-1)?.args[1].compact===true');
+  await until(`document.querySelector("${panel} [aria-label=页面总览]").textContent===""`);
   assert.equal(await themed.executeJavaScript('document.querySelector("#viewport").scrollWidth<=document.querySelector("#viewport").clientWidth+1'),true,'fit width stays within the narrow canvas');
   window.webContents.setZoomFactor(1.25);
-  await until('events.filter(e=>e.method==="previewState"&&e.args[0]===fileInputs['+themedIndex+'].id).at(-1)?.args[1].compact===false');
+  await until(`document.querySelector("${panel} [aria-label=页面总览]").textContent==="总览"`);
   assert.equal(await read('calls.some(c=>c.method==="file.renderers")'),false);assert.deepEqual(external,[],'native preview must make no network requests');
   await read(`[...document.querySelectorAll('button')].find(button=>button.offsetParent&&button.textContent==='打印版式').click()`);await until('calls.some(c=>c.method==="file.renderers")');
   await read('window.showReview()');await until('Boolean(document.querySelector(".review-file iframe[data-pending=false]"))');

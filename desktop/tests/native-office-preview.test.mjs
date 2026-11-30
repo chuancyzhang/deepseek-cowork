@@ -24,7 +24,7 @@ for i in range(32):doc.add_paragraph('正文验证 第 '+str(i+1)+' 段：内容
 doc.save(folder/'guide.docx')
 deck=Presentation()
 for i in range(5):
-    slide=deck.slides.add_slide(deck.slide_layouts[1]);slide.shapes.title.text='演示文稿 第 '+str(i+1)+' 页';slide.placeholders[1].text='正文验证：滚轮翻页，保留原有内容。'
+    slide=deck.slides.add_slide(deck.slide_layouts[0 if i==0 else 1]);slide.shapes.title.text='演示文稿 第 '+str(i+1)+' 页';slide.placeholders[1].text='正文验证：滚轮翻页，保留原有内容。'
 deck.save(folder/'slides.pptx')
 book=Workbook();book.active.append(['项目','金额']);book.active.append(['预算',120]);book.save(folder/'budget.xlsx')
 paths=[folder/'guide.docx',folder/'slides.pptx',folder/'budget.xlsx']

@@ -12,7 +12,7 @@ app.whenReady().then(async()=>{
   // visibility:hidden iframes and masks the pending-preview readiness deadlock.
   const offscreen=process.env.COWORK_NATIVE_OFFSCREEN==='1';
   const window=new BrowserWindow({width:1200,height:850,show:false,webPreferences:{offscreen,backgroundThrottling:false}}),read=code=>window.webContents.executeJavaScript(code);
-  window.webContents.on('console-message',(_event,...args)=>{if(String(args).includes('native_preview_ready'))console.log(String(args));});
+  window.webContents.on('console-message',(_event,...args)=>{if(/native_preview_ready|Uncaught|Error/.test(String(args)))console.log(String(args));});
   await window.loadFile(path.join(data,'dist/index.html'));
   const inputs=JSON.parse(await fs.readFile(path.join(data,'inputs.json'),'utf8')).map(file=>host.register(file));
   async function until(code,timeout=20000){const start=Date.now();while(Date.now()-start<timeout){if(await read(code))return;await delay(20);}throw Error('timeout '+code+' '+JSON.stringify(await read('({events,calls})')));}
@@ -27,7 +27,10 @@ app.whenReady().then(async()=>{
     for(let i=0;i<inputs.length;i++){
       const started=performance.now();if(i)await read('window.selectFile('+i+')');await ready(i);
       const frame=await frameFor(i);
-      if(['docx','pptx'].includes(inputs[i].payload.native_format))assert((await frame.executeJavaScript('document.getElementById("document").textContent')).trim().length>20);
+      if(['docx','pptx'].includes(inputs[i].payload.native_format)){
+        const rendered=await frame.executeJavaScript('({text:document.getElementById("document").textContent,body:document.body.dataset.slideMode,width:document.documentElement.clientWidth,height:document.getElementById("viewport").clientHeight})');
+        assert(rendered.text.trim().length>20,JSON.stringify(rendered));
+      }
       else assert(await frame.executeJavaScript('Boolean(window.coworkEditor.getViewState().session)'));
       timings.push({format:inputs[i].payload.native_format,total_ms:performance.now()-started});
     }
@@ -51,6 +54,48 @@ app.whenReady().then(async()=>{
   await ppt.executeJavaScript(`document.getElementById('viewport').dispatchEvent(new WheelEvent('wheel',{deltaY:-100,ctrlKey:true,bubbles:true,cancelable:true,clientX:500,clientY:300}));`);
   assert.equal(typeof await ppt.executeJavaScript('window.coworkEditor.getViewState().zoom'),'number');
   await snapshot('ppt-native');
+  const slideState=()=>ppt.executeJavaScript('window.coworkEditor.getViewState()');
+  const command=value=>ppt.executeJavaScript('window.coworkEditor.command('+JSON.stringify(value)+')');
+  async function panelWidth(width,mode) {
+    await read('document.querySelector(".native-office-surface:not([hidden])>.file-preview .native-office-reader").style.width='+JSON.stringify(width+'px'));
+    await read('document.querySelector(".native-office-surface:not([hidden])>.file-preview .native-office-reader").style.flex="none"');
+    await until('events.filter(e=>e.method==="previewState"&&e.args[0]===fileInputs[1].id).at(-1)?.args[1].mode==='+JSON.stringify(mode));
+  }
+  await command({type:'zoom',value:'fit'});
+  const stageHeight=()=>ppt.executeJavaScript('document.querySelector("#document .slide-surface").getBoundingClientRect().height');
+  const withStrip=await stageHeight();
+  await command({type:'strip'});
+  assert((await stageHeight())>withStrip+10,'height-limited slide grows when its filmstrip closes');
+  await command({type:'strip'});
+
+  await panelWidth(639,'flow');
+  await command({type:'page',value:3});
+  await ppt.executeJavaScript('document.querySelector("#viewport").scrollTop+=100');
+  await delay(120);
+  const anchor=await slideState();assert.equal(anchor.page,3);assert(anchor.offset>0.1);
+  await panelWidth(640,'stage');assert.equal((await slideState()).page,3);
+  await panelWidth(639,'flow');assert(Math.abs((await slideState()).offset-anchor.offset)<0.01);
+  await panelWidth(640,'stage');await command({type:'page',value:4});
+  await panelWidth(639,'flow');assert.equal((await slideState()).page,4);assert.equal((await slideState()).offset,0);
+  await command({type:'overview'});
+  await ppt.executeJavaScript('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
+  assert.equal((await slideState()).mode,'flow');assert.equal((await slideState()).page,4);
+  await command({type:'find',query:'正文验证'});
+  await command({type:'find',query:'正文验证',step:1});
+  assert.equal(await ppt.executeJavaScript('Array.from(CSS.highlights.get("office-current"))[0]?.startContainer.parentElement.closest("[data-slide-index]")?.dataset.slideIndex'),'1');
+  await command({type:'find',query:''});
+  await command({type:'jump'});
+  await ppt.executeJavaScript('document.querySelector("#slide-jump").lastElementChild.click()');
+  assert.equal((await slideState()).page,5);
+  await panelWidth(380,'flow');
+  await until('!Array.from(document.querySelectorAll("button.native-print-button")).some(b=>b.offsetParent)');
+  await read('document.querySelector(".native-office-surface:not([hidden])>.file-preview [title=更多文件操作]").click()');
+  await until('Array.from(document.querySelectorAll("[role=menuitem]")).some(b=>b.textContent==="打印版式")');
+  await read('Array.from(document.querySelectorAll("[role=menuitem]")).find(b=>b.textContent.startsWith("阅读亮度")).click()');
+  await until('Boolean(document.querySelector(".pdf-reader-options input[aria-label=阅读亮度]"))');
+  await read('document.querySelector(".pdf-reader-options button").click()');
+  await read('document.querySelector(".native-office-surface:not([hidden])>.file-preview .native-office-reader").removeAttribute("style")');
+
   const count=await read('events.filter(e=>e.method==="previewLoaded").length'),start=performance.now();
   await read('window.selectFile(0)');await until(`document.querySelector('nav button[aria-current=true]').textContent===${JSON.stringify(inputs[0].name)}`);
   const warm=performance.now()-start;assert(warm<500,`warm return ${warm} ms`);assert.equal(await read('events.filter(e=>e.method==="previewLoaded").length'),count);
@@ -69,12 +114,30 @@ app.whenReady().then(async()=>{
     await read('window.selectFile('+i+')');await ready(i);const frame=await frameFor(i);
     if(['xls','xlsx'].includes(inputs[i].payload.native_format))assert(await frame.executeJavaScript('Boolean(document.querySelector("#sheet-root canvas"))'));
     else assert((await frame.executeJavaScript('document.getElementById("document").textContent')).trim().length>20);
+    if(inputs[i].name==='long.pptx'){
+      const longCommand=value=>frame.executeJavaScript('window.coworkEditor.command('+JSON.stringify(value)+')');
+      assert(await frame.executeJavaScript('document.querySelector("#document .slide-surface").clientWidth > 768'),'fit can enlarge beyond the slide’s native width');
+      await longCommand({type:'layout',value:'flow'});
+      await longCommand({type:'page',value:75});await delay(120);
+      const mounted=await frame.executeJavaScript('({stages:document.querySelectorAll("#document .pptxv-stage").length,slots:document.querySelectorAll("#document .slide-surface").length,page:window.coworkEditor.getViewState().page,first:!!document.querySelector("#document figure:first-child .pptxv-stage")})');
+      assert.equal(mounted.slots,80);assert(mounted.stages>0&&mounted.stages<10);assert.equal(mounted.first,false);assert.equal(mounted.page,75);
+      await longCommand({type:'layout',value:'auto'});
+    }
     await snapshot('real-'+inputs[i].payload.native_format);
   }
   const themedIndex=inputs.findLastIndex(file=>file.payload.native_format==='pptx');
   await read('window.selectFile('+themedIndex+')');await ready(themedIndex);
-  window.setSize(620,780);window.webContents.setZoomFactor(1.25);await read('document.documentElement.dataset.theme="dark"');await snapshot('narrow-dark');
-  const themed=await frameFor(themedIndex);assert.match(await themed.executeJavaScript('getComputedStyle(document.getElementById("outline")).backgroundColor'),/rgb\((?:2[0-9]|3[0-9]),/,'reader chrome follows dark theme');
+  window.setSize(620,780);window.webContents.setZoomFactor(1.25);await read('document.documentElement.dataset.theme="dark"');
+  await until('events.filter(e=>e.method==="previewState"&&e.args[0]===fileInputs['+themedIndex+'].id).at(-1)?.args[1].mode==="flow"');
+  await snapshot('narrow-dark');
+  const themed=await frameFor(themedIndex);
+  const canvasColor=await themed.executeJavaScript('getComputedStyle(document.getElementById("viewport")).backgroundColor');
+  assert.equal(canvasColor,await read('getComputedStyle(document.querySelector(".native-office-surface:not([hidden])>.file-preview .native-office-pages")).backgroundColor'),'reader canvas follows the host theme');
+  window.webContents.setZoomFactor(1.5);
+  await until('events.filter(e=>e.method==="previewState"&&e.args[0]===fileInputs['+themedIndex+'].id).at(-1)?.args[1].compact===true');
+  assert.equal(await themed.executeJavaScript('document.querySelector("#viewport").scrollWidth<=document.querySelector("#viewport").clientWidth+1'),true,'fit width stays within the narrow canvas');
+  window.webContents.setZoomFactor(1.25);
+  await until('events.filter(e=>e.method==="previewState"&&e.args[0]===fileInputs['+themedIndex+'].id).at(-1)?.args[1].compact===false');
   assert.equal(await read('calls.some(c=>c.method==="file.renderers")'),false);assert.deepEqual(external,[],'native preview must make no network requests');
   await read(`[...document.querySelectorAll('button')].find(button=>button.offsetParent&&button.textContent==='打印版式').click()`);await until('calls.some(c=>c.method==="file.renderers")');
   await read('window.showReview()');await until('Boolean(document.querySelector(".review-file iframe[data-pending=false]"))');
@@ -90,6 +153,11 @@ app.whenReady().then(async()=>{
   const beforeLate=await releases();
   await read('window.closeReview();window.resolveReviewOpen()');
   await until(`calls.filter(c=>c.method==='file.release_preview'&&c.params.url===${JSON.stringify(inputs[0].payload.url)}).length===${beforeLate+1}`);
+  await read('window.reviewSlide=true;window.holdReviewOpen=false;window.showReview()');
+  await until('Boolean(document.querySelector(".review-file .ppt-layout"))');
+  await read('document.querySelector(".review-file [aria-label=阅读亮度]").click()');
+  await until('Boolean(document.querySelector(".review-file .pdf-reader-options input"))');
+  assert(await read('Boolean(document.querySelector(".review-file .native-print-button"))'));
   await fs.writeFile(path.join(data,'metrics.json'),JSON.stringify({offscreen,warm_ms:warm,events:await read('events.filter(e=>e.method==="previewLoaded")'),network_requests:external.length},null,2));
   clearTimeout(deadline);window.destroy();console.log('NATIVE_OFFICE_PREVIEW_OK '+JSON.stringify({offscreen,warm_ms:warm,data}));app.exit(0);
 }).catch(error=>{console.error(error?.stack||error);clearTimeout(deadline);app.exit(1);});

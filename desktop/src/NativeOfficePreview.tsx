@@ -1,12 +1,13 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
-import {ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Minus, PanelLeft, Plus, Printer, Search, Sun, X} from 'lucide-react';
+import {ChevronDown, ChevronLeft, ChevronRight, ChevronUp, GalleryHorizontal, Grid2X2, Minus, PanelLeft, Plus, Printer, Search, Sun, X} from 'lucide-react';
 import type {FileSession} from './types';
 import {useHostField} from './host/context';
 import {useFileToolbarContribution} from './FileToolbar';
+import type {MenuAction} from './MoreActions';
 import {rpc} from './managementApi';
 import './native-office-preview.css';
 
-type View = {page:number;pages:number;zoom:string|number;outline:boolean;canOutline:boolean;matches:number;hit:number;scrollY?:number};
+type View = {page:number;pages:number;zoom:string|number;outline:boolean;canOutline:boolean;matches:number;hit:number;scrollY?:number;layout?:string;mode?:string;strip?:boolean;offset?:number;compact?:boolean};
 const initialView:View={page:1,pages:0,zoom:'fit',outline:false,canOutline:false,matches:0,hit:0};
 const release=(url:string)=>url&&void rpc('file.release_preview',{url}).catch(error=>console.warn('native_preview_release_failed',error.message));
 
@@ -61,7 +62,7 @@ function ReaderFrame({file,frameKey,shown,view,onLoad,onState,onError,onFind,onW
 export default function NativeOfficePreview({file,scope,onPrint,active=true,releaseOnUnmount=false}: {
   file:FileSession;scope:string;onPrint?:()=>void;active?:boolean;releaseOnUnmount?:boolean;
 }) {
-  const [saved,setSaved]=useHostField('native-reader:'+scope+':'+file.path,{page:1,zoom:'fit' as string|number,brightness:100,scrollY:0});
+  const [saved,setSaved]=useHostField('native-reader:'+scope+':'+file.path,{page:1,zoom:'fit' as string|number,brightness:100,scrollY:0,offset:0,layout:'auto',strip:true});
   const [display,setDisplay]=useState<{file:FileSession;key:string}|null>(null),[failed,setFailed]=useState(''),[retry,setRetry]=useState(0),[cancelled,setCancelled]=useState(false);
   const [view,setView]=useState<View>(initialView),[finding,setFinding]=useState(false),[query,setQuery]=useState('');
   const [warnings,setWarnings]=useState<Record<string,string[]>>({}),[brightnessOpen,setBrightnessOpen]=useState(false);
@@ -76,15 +77,34 @@ export default function NativeOfficePreview({file,scope,onPrint,active=true,rele
   useEffect(()=>()=>{owned.current.forEach(url=>{if(releaseOnUnmount||url!==latest.current.payload.url)release(url);});},[releaseOnUnmount]);
   useEffect(()=>{if(finding)search.current?.focus();},[finding]);
   useEffect(()=>{const timer=setTimeout(()=>send({type:'find',query}),150);return()=>clearTimeout(timer);},[query]);
+  const ppt=file.payload.native_format==='pptx';
+  const printButton=onPrint&&<button className="native-print-button" onClick={onPrint}><Printer size={15}/>打印版式</button>;
+  const lightButton=<button className="icon-button" aria-label="阅读亮度" title="阅读亮度" aria-expanded={brightnessOpen} onClick={()=>setBrightnessOpen(value=>!value)}><Sun size={15}/></button>;
   const controls=useMemo(()=><>
-    {!sheet&&<button className="icon-button" aria-label={file.payload.native_format==='pptx'?'缩略图':'文档目录'} title={file.payload.native_format==='pptx'?'缩略图':'文档目录'} aria-pressed={view.outline} disabled={!view.canOutline} onClick={()=>send({type:'outline'})}><PanelLeft size={16}/></button>}
+    {ppt&&<>
+      <select className="ppt-layout" aria-label="阅读布局" value={view.layout||'auto'} onChange={event=>send({type:'layout',value:event.target.value})}>
+        <option value="auto">自动布局</option><option value="flow">连续阅读</option><option value="stage">单页阅读</option>
+      </select>
+      <button className={view.compact?"icon-button":"file-toolbar-action"} aria-label="页面总览" title="页面总览" aria-pressed={view.mode==='grid'} onKeyDown={event=>{if(event.key==='Escape'&&view.mode==='grid')send({type:'overview'});}} onClick={()=>send({type:'overview'})}><Grid2X2 size={16}/>{!view.compact&&<span>总览</span>}</button>
+    </>}
+    {!sheet&&!ppt&&<button className="icon-button" aria-label="文档目录" title="文档目录" aria-pressed={view.outline} disabled={!view.canOutline} onClick={()=>send({type:'outline'})}><PanelLeft size={16}/></button>}
     <button className="icon-button" title="查找 · Ctrl+F" aria-label="查找文档" onClick={()=>setFinding(value=>!value)}><Search size={16}/></button>
     <span className="native-toolbar-space"/>
-    {onPrint&&<button className="native-print-button" onClick={onPrint}><Printer size={15}/>打印版式</button>}
-  </>,[sheet,view.outline,view.canOutline,onPrint,pending,display]);
-  const contribution=useMemo(()=>active?{controls}:null,[active,controls]);
+    {(!ppt||!view.compact)&&printButton}
+  </>,[sheet,ppt,view.layout,view.mode,view.compact,view.outline,view.canOutline,onPrint,pending,display]);
+  const menu=useMemo<MenuAction[]>(()=>ppt?[
+    ...(view.compact&&onPrint?[['打印版式',Printer,async()=>onPrint()] as MenuAction]:[]),
+    ['阅读亮度（'+saved.brightness+'%）',Sun,async()=>setBrightnessOpen(value=>!value)],
+  ]:[],[ppt,view.compact,onPrint,saved.brightness]);
+  const contribution=useMemo(()=>active?{controls,menu}:null,[active,controls,menu]);
   const integrated=useFileToolbarContribution(contribution);
-  function state(value:Partial<View>){setView(previous=>({...previous,...value}));setSaved(previous=>({...previous,...(value.page?{page:value.page}:{}),...(value.zoom?{zoom:value.zoom}:{}),...(value.scrollY!==undefined?{scrollY:value.scrollY}:{})}));}
+  function state(value:Partial<View>){
+    setView(previous=>({...previous,...value}));
+    setSaved(previous=>({...previous,
+      page:value.page??previous.page, zoom:value.zoom??previous.zoom, scrollY:value.scrollY??previous.scrollY,
+      layout:value.layout??previous.layout, strip:value.strip??previous.strip, offset:value.offset??previous.offset,
+    }));
+  }
   function loaded(candidate:FileSession,key:string){
     if(latest.current.id!==candidate.id)return;
     if(display&&display.file.payload.url!==candidate.payload.url){release(display.file.payload.url);owned.current.delete(display.file.payload.url);}
@@ -92,7 +112,8 @@ export default function NativeOfficePreview({file,scope,onPrint,active=true,rele
   }
   const diagnostics=[...new Set([...((display?.file||file).payload.warnings || []),...(warnings[display?.key||candidateKey]||[])])];
   return <div className="native-office-reader" onKeyDown={event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f'){event.preventDefault();setFinding(true);}}}>
-    {!integrated&&<div className="file-toolbar native-office-tools">{controls}</div>}
+    {!integrated&&<div className="file-toolbar native-office-tools">{controls}{ppt&&lightButton}{ppt&&view.compact&&printButton}</div>}
+    {ppt&&brightnessOpen&&<div className="pdf-reader-options"><label>阅读亮度 <input autoFocus type="range" aria-label="阅读亮度" min={85} max={100} value={saved.brightness} onChange={event=>{const value=Number(event.target.value);setSaved(previous=>({...previous,brightness:value}));send({type:'brightness',value});}}/><output>{saved.brightness}%</output></label><button className="text-link" onClick={()=>setBrightnessOpen(false)}>收起</button></div>}
     {finding&&<div className="native-office-find"><Search size={15}/><input ref={search} type="search" aria-label="在文档中查找" placeholder="查找" value={query} onChange={event=>setQuery(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();send({type:'find',query,step:event.shiftKey?-1:1});}if(event.key==='Escape')setFinding(false);}}/>
       <span role="status">{query?(view.matches?`${view.hit} / ${view.matches}`:'无结果'):''}</span>
       <button className="icon-button" aria-label="上一个结果" onClick={()=>send({type:'find',query,step:-1})}><ChevronUp size={15}/></button><button className="icon-button" aria-label="下一个结果" onClick={()=>send({type:'find',query,step:1})}><ChevronDown size={15}/></button>
@@ -105,12 +126,13 @@ export default function NativeOfficePreview({file,scope,onPrint,active=true,rele
       {pending&&!failed&&!cancelled&&<div className={'native-office-loading'+(display?' native-office-refreshing':'')} role="status"><span>{display?'正在刷新…':'正在打开文档…'}</span><button className="text-link" onClick={()=>setCancelled(true)}>取消</button></div>}
     </div>
     {!sheet&&<footer className="native-office-footer">
-      {view.pages>0&&<div className="native-page-navigation"><button className="icon-button" aria-label="上一页" disabled={view.page<=1} onClick={()=>send({type:'page',value:view.page-1})}><ChevronLeft size={15}/></button><span>{view.page} / {view.pages}</span><button className="icon-button" aria-label="下一页" disabled={view.page>=view.pages} onClick={()=>send({type:'page',value:view.page+1})}><ChevronRight size={15}/></button></div>}
-      <div className="native-reading-controls"><button className="icon-button" aria-label="阅读亮度" title="阅读亮度" aria-expanded={brightnessOpen} onClick={()=>setBrightnessOpen(value=>!value)}><Sun size={15}/></button>
-        {brightnessOpen&&<label>亮度<input type="range" min={85} max={100} value={saved.brightness} onChange={event=>{const value=Number(event.target.value);setSaved(previous=>({...previous,brightness:value}));send({type:'brightness',value});}}/></label>}
+      {view.pages>0&&<div className="native-page-navigation"><button className="icon-button" aria-label="上一页" disabled={view.page<=1} onClick={()=>send({type:'page',value:view.page-1})}><ChevronLeft size={15}/></button><button className="ppt-page-number" title="跳转到指定页" aria-label={'跳转到指定页，当前 '+view.page+' / '+view.pages} onClick={()=>send({type:'jump'})}>{view.page} / {view.pages}<ChevronDown size={12}/></button><button className="icon-button" aria-label="下一页" disabled={view.page>=view.pages} onClick={()=>send({type:'page',value:view.page+1})}><ChevronRight size={15}/></button></div>}
+      {ppt&&view.mode==='stage'&&<button className="icon-button" aria-label="底部缩略图" title="底部缩略图" aria-pressed={view.strip} onClick={()=>send({type:'strip'})}><GalleryHorizontal size={15}/></button>}
+      {view.mode!=='grid'&&<div className="native-reading-controls">{!ppt&&lightButton}
+        {!ppt&&brightnessOpen&&<label>亮度<input type="range" min={85} max={100} value={saved.brightness} onChange={event=>{const value=Number(event.target.value);setSaved(previous=>({...previous,brightness:value}));send({type:'brightness',value});}}/></label>}
         <button className="icon-button" aria-label="缩小" onClick={()=>send({type:'zoom',step:-10})}><Minus size={15}/></button>
-        <select aria-label="缩放比例" value={view.zoom} onChange={event=>send({type:'zoom',value:event.target.value==='fit'?'fit':Number(event.target.value)})}><option value="fit">适应页面</option>{[...new Set([50,75,100,125,150,200,300,...(typeof view.zoom==='number'?[view.zoom]:[])])].sort((a,b)=>a-b).map(value=><option key={value} value={value}>{value}%</option>)}</select>
-        <button className="icon-button" aria-label="放大" onClick={()=>send({type:'zoom',step:10})}><Plus size={15}/></button></div>
+        <select aria-label="缩放比例" value={view.zoom} onChange={event=>send({type:'zoom',value:event.target.value==='fit'?'fit':Number(event.target.value)})}><option value="fit">{view.mode==='flow'?'适应宽度':'适应页面'}</option>{[...new Set([50,75,100,125,150,200,300,...(typeof view.zoom==='number'?[view.zoom]:[])])].sort((a,b)=>a-b).map(value=><option key={value} value={value}>{value}%</option>)}</select>
+        <button className="icon-button" aria-label="放大" onClick={()=>send({type:'zoom',step:10})}><Plus size={15}/></button></div>}
     </footer>}
   </div>;
 }

@@ -364,6 +364,7 @@ async function run(){
     await fs.writeFile(path.join(process.env.COWORK_NATIVE_TEST_DATA,'native-open-metrics.json'),JSON.stringify(openTimings,null,2));
     assert.equal(await read('document.querySelectorAll(".workspace-tabs").length'),1,'native preview must reuse workspace tabs');
     assert.equal(await read(`Boolean([...document.querySelectorAll('button')].find(button=>!button.closest('[hidden]')&&button.textContent==='打开应用编辑'))`),true);
+    await snapshot('native-ppt-split','.workspace');
     await read('document.querySelector(".workspace-bar [title=展开工作区]").click()');
     await snapshot('native-office-workspace','.workspace');
     window.setSize(900,820);window.webContents.setZoomFactor(1.25);await rpc('themes.appearance',{value:{mode:'dark',reading:{}}});
@@ -372,7 +373,7 @@ async function run(){
     window.setSize(1400,932);window.webContents.setZoomFactor(1);await rpc('themes.appearance',{value:{mode:'light',reading:{}}});
     await click('资料库');await until('Boolean(document.querySelector(".library-source-select"))');
     await click('公共资料','.library-spaces');
-    const imported=await rpc('library.import',{source:'local',collection:'public',paths:[docPath]});
+    const imported=await rpc('library.import',{source:'local',collection:'public',paths:[docPath,deckPath]});
     await until('window.cowork.call("jobs.get",{id:'+JSON.stringify(imported.job_id)+'}).then(job=>job.status==="completed")');
     await click('刷新资料');await open(source.name);
     await until('Boolean(document.querySelector(".library-document-content .native-office-frame[data-pending=false]"))');
@@ -384,6 +385,12 @@ async function run(){
     for(let i=0;i<100&&!blocked;i++)await delay(20);
     assert.equal(blocked,true,'native reader cross-origin navigation must be blocked');assert.equal(reader.url,readerUrl);
     await click('返回列表');assert.equal(officeDetections.length,0,'normal workspace/library preview must not detect Office');
+    await open(deck.name);
+    await until('Boolean(document.querySelector(".library-document-content .native-office-frame[data-pending=false]"))');
+    await read('document.querySelector(".library-document-content [aria-label=阅读亮度]").click()');
+    await until('Boolean(document.querySelector(".library-document-content .pdf-reader-options input"))');
+    assert.equal(await read('Boolean(document.querySelector(".library-document-content .native-print-button"))'),false);
+    await click('返回列表');
     pendingReviewPath=docPath;
     await read(`window.lateReview=window.cowork.call('reviews.open',{conversation_id:${JSON.stringify(cid)},id:'late-review'}).catch(()=>{});true`);
     for(let i=0;i<300&&!finishReview;i++)await delay(20);

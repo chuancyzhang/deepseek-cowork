@@ -28,6 +28,11 @@ for i in range(5):
 deck.save(folder/'slides.pptx')
 book=Workbook();book.active.append(['项目','金额']);book.active.append(['预算',120]);book.save(folder/'budget.xlsx')
 paths=[folder/'guide.docx',folder/'slides.pptx',folder/'budget.xlsx']
+from pptx.util import Inches
+long_deck=Presentation();long_deck.slide_width=Inches(8);long_deck.slide_height=Inches(4.5)
+for i in range(80):
+    slide=long_deck.slides.add_slide(long_deck.slide_layouts[5]);slide.shapes.title.text=f'连续阅读验证 第 {i+1} 页'
+long_deck.save(folder/'long.pptx');paths.append(folder/'long.pptx')
 if os.environ.get('COWORK_NATIVE_XLS_FILE'):
     legacy=folder/'历史台账.xls';shutil.copyfile(os.environ['COWORK_NATIVE_XLS_FILE'],legacy);paths.append(legacy)
 for value in json.loads(os.environ.get('COWORK_NATIVE_TEST_FILES','[]')):
@@ -39,16 +44,17 @@ print(json.dumps([prepare_native_preview(p,'native-ui') for p in paths],ensure_a
   await writeFile(path.join(data,'entry.tsx'),`
 import React,{useState} from 'react';import {createRoot} from 'react-dom/client';
 import {NativePreviewCache} from ${modulePath('FilePreview.tsx')};
+import MoreActions from ${modulePath('MoreActions.tsx')};
 import ReviewWorkspace from ${modulePath('ReviewWorkspace.tsx')};
 import {FileToolbarProvider,FileToolbarControls} from ${modulePath('FileToolbar.tsx')};
 import {StoreContext} from ${modulePath('host/context.tsx')};import {HostStore} from ${modulePath('host/store.ts')};
 import ${modulePath('styles.css')};import ${modulePath('workspace.css')};import ${modulePath('management.css')};
 const store=new HostStore();window.events=[];window.calls=[];window.fileInputs=[];
 window.addEventListener('message',e=>{if(e.data?.channel==='cowork-editor-v1')window.events.push(e.data);});
-window.cowork={onEvents:()=>()=>{},call:async(method,params)=>{window.calls.push({method,params});if(method==='file.renderers')return {candidates:[]};if(method==='file.release_preview')return;if(method==='reviews.get')return {id:'review',kind:'office',status:'ready',format:'docx',title:'审阅文档',revision:1,content:{},file_path:window.fileInputs[0].path};if(method==='reviews.open'){if(window.holdReviewOpen)await new Promise(resolve=>window.resolveReviewOpen=resolve);return window.fileInputs[0];}throw Error('Unexpected RPC '+method);}};
+window.cowork={onEvents:()=>()=>{},call:async(method,params)=>{window.calls.push({method,params});if(method==='file.renderers')return {candidates:[]};if(method==='file.release_preview')return;if(method==='reviews.get')return {id:'review',kind:'office',status:'ready',format:window.reviewSlide?'pptx':'docx',title:'审阅文档',revision:1,content:{},file_path:window.fileInputs[window.reviewSlide?1:0].path};if(method==='reviews.open'){if(window.holdReviewOpen)await new Promise(resolve=>window.resolveReviewOpen=resolve);return window.fileInputs[window.reviewSlide?1:0];}throw Error('Unexpected RPC '+method);}};
 function Fixture(){const [files,setFiles]=useState([]),[selected,setSelected]=useState(''),[review,setReview]=useState(false);window.loadFiles=value=>{window.fileInputs=value;setFiles(value);setSelected(value[0].path);};window.selectFile=index=>setSelected(files[index].path);window.replaceFile=file=>setFiles(rows=>rows.map(row=>row.path===file.path?file:row));window.showReview=()=>setReview(true);window.closeReview=()=>setReview(false);
 if(review)return <StoreContext.Provider value={store}><ReviewWorkspace cid="native-ui" id="review" conversation={{}} change={()=>{}} confirm={async()=>1} register={()=>{}} saved={()=>{}} openReview={()=>{}} openFile={async()=>{}}/></StoreContext.Provider>;
-return <StoreContext.Provider value={store}><main style={{height:'100vh',display:'flex',flexDirection:'column',background:'var(--bg)'}}><nav style={{display:'flex',background:'var(--soft)',padding:'10px 14px',gap:12,flexWrap:'wrap'}}>{files.map(file=><button key={file.path} onClick={()=>setSelected(file.path)} aria-current={selected===file.path} style={{padding:'8px 12px',background:selected===file.path?'var(--bg)':'transparent',borderRadius:6,maxWidth:260,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{file.name}</button>)}</nav><FileToolbarProvider><NativePreviewCache files={files} selected={selected} cid="native-ui" register={()=>{}} toolbar={<><FileToolbarControls/><button className="secondary">打开应用编辑</button></>}/></FileToolbarProvider></main></StoreContext.Provider>;}
+return <StoreContext.Provider value={store}><main style={{height:'100vh',display:'flex',flexDirection:'column',background:'var(--bg)'}}><nav style={{display:'flex',background:'var(--soft)',padding:'10px 14px',gap:12,flexWrap:'wrap'}}>{files.map(file=><button key={file.path} onClick={()=>setSelected(file.path)} aria-current={selected===file.path} style={{padding:'8px 12px',background:selected===file.path?'var(--bg)':'transparent',borderRadius:6,maxWidth:260,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{file.name}</button>)}</nav><FileToolbarProvider><NativePreviewCache files={files} selected={selected} cid="native-ui" register={()=>{}} toolbar={<><FileToolbarControls/><button className="secondary">打开应用编辑</button><MoreActions label="更多文件操作" editorMenu actions={[]} error={message=>{throw Error(message)}}/></>}/></FileToolbarProvider></main></StoreContext.Provider>;}
 createRoot(document.getElementById('root')).render(<Fixture/>);`);
   await writeFile(path.join(data,'index.html'),'<meta charset="utf-8"><div id="root"></div><script type="module" src="./entry.tsx"></script>');
   await build({configFile:false,root:data,base:'./',logLevel:'silent',resolve:{alias:{react:path.join(desktop,'node_modules/react'),'react-dom':path.join(desktop,'node_modules/react-dom')}},esbuild:{jsx:'automatic'},build:{outDir:path.join(data,'dist')}});

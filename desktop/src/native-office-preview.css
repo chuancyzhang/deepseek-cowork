@@ -8,3 +8,10 @@
 .native-office-loading{position:absolute;inset:0;display:flex;gap:12px;align-items:center;justify-content:center;background:var(--soft);font-size:13px;color:var(--muted)}.native-office-refreshing{inset:0 0 auto;justify-content:flex-start;padding:8px 14px;border-bottom:1px solid var(--line)}
 .native-office-surface{display:flex;flex:1;min-height:0;min-width:0}.native-office-surface[hidden]{display:none}.native-office-cache{display:flex;flex:1;min-height:0;min-width:0}.native-office-cache[hidden]{display:none}
 .library-document-content:has(.native-office-reader){display:flex;flex-direction:column;padding:0;min-height:420px}.library-document-content>.native-office-reader{height:100%}
+
+.ppt-layout {max-width:92px;min-width:0;border:0;border-radius:5px;background:var(--soft);color:var(--text);padding:4px;font:inherit;font-size:12px}
+.ppt-page-number {display:inline-flex;align-items:center;gap:4px;padding:4px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.native-office-tools:has(.ppt-layout){flex-wrap:wrap}
+/* Leave room for the fixed workbench recovery button. */
+.workspace-file-editor .native-office-footer:has(.ppt-page-number){padding-inline-end:42px}
+@container file-editor (max-width:419px){.file-toolbar:has(.ppt-layout){flex-wrap:wrap;gap:3px}}

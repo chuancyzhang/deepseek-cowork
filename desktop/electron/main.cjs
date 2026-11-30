@@ -107,7 +107,7 @@ async function createWindow() {
   window.setMenuBarVisibility(false);
   snippetHost.attach(window.webContents);
   window.webContents.on('console-message', details => {
-    if (!['workbench_render_failed ', 'message_projection_unplaced ', 'native_preview_started ', 'native_preview_ready ', 'native_preview_failed '].some(prefix=>details.message?.startsWith(prefix))) return;
+    if (!['workbench_render_failed ', 'message_projection_unplaced ', 'native_preview_started ', 'native_preview_ready ', 'native_preview_failed ', 'native_preview_layout ', 'native_preview_warning '].some(prefix=>details.message?.startsWith(prefix))) return;
     // Persist explicit renderer diagnostics only, never general page console output.
     void fs.mkdir(path.join(dataDir, 'logs'), {recursive:true})
       .then(() => fs.appendFile(path.join(dataDir, 'logs', 'desktop-renderer.log'), `${new Date().toISOString()} ${details.message}\n`))

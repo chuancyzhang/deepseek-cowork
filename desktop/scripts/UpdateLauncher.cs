@@ -10,6 +10,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32.SafeHandles;
 
 // This executable stays short-lived. The installer retains the real app handle.
 internal static class UpdateLauncher {
@@ -35,7 +36,9 @@ internal static class UpdateLauncher {
         }
     }
     private static Dictionary<string, object> Read(string file) {
-        return Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(file));
+        var record=Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(file));
+        if(record==null) throw new InvalidDataException("更新记录为空。");
+        return record;
     }
     private static string Field(Dictionary<string, object> record, string name) {
         object result;
@@ -45,12 +48,38 @@ internal static class UpdateLauncher {
         return !String.IsNullOrEmpty(a) && !String.IsNullOrEmpty(b)
             && String.Equals(Path.GetFullPath(a).TrimEnd('\\'), Path.GetFullPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
     }
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern SafeFileHandle CreateFile(string path,uint access,uint share,IntPtr security,uint mode,uint flags,IntPtr template);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle,StringBuilder path,uint size,uint flags);
+    private static string DirectoryIdentity(string path) {
+        using(var handle=CreateFile(path,0,7,IntPtr.Zero,3,0x02000000,IntPtr.Zero)) {
+            if(handle.IsInvalid) {
+                int error=Marshal.GetLastWin32Error();
+                if(error==2 || error==3) return null;
+                throw new System.ComponentModel.Win32Exception(error);
+            }
+            var result=new StringBuilder(32768);
+            uint length=GetFinalPathNameByHandle(handle,result,(uint)result.Capacity,0);
+            if(length==0 || length>=result.Capacity) throw new IOException("暂时无法核对安装路径，请检查权限后重试。");
+            return result.ToString();
+        }
+    }
+    private static bool SameDirectory(string a,string b) {
+        if(SamePath(a,b)) return true;
+        if(String.IsNullOrEmpty(a) || String.IsNullOrEmpty(b) || !Path.IsPathRooted(a) || !Path.IsPathRooted(b)) return false;
+        string identity=DirectoryIdentity(a);
+        return identity!=null && String.Equals(identity,DirectoryIdentity(b),StringComparison.OrdinalIgnoreCase);
+    }
     private static string Phase(string root) {
         var id = Path.GetFileName(root);
         if (!Regex.IsMatch(id, "^[0-9a-f]{32}$") || !String.Equals(Path.GetFileName(Path.GetDirectoryName(root)), "transactions", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("更新记录位置无效。");
+        string boundary=Directory.GetParent(root).Parent.FullName;
+        CheckLocal(Path.Combine(root,"config.json"),boundary);
+        CheckLocal(Path.Combine(root,"transaction.json"),boundary);
         var config = Read(Path.Combine(root, "config.json"));
-        if (!SamePath(Field(config,"install_dir"), Install)) return "";
+        if (!SameDirectory(Field(config,"install_dir"),Install)) return "";
         if (Field(config,"id") != id) throw new InvalidDataException("安装配置的事务编号不匹配。");
         var journal = Read(Path.Combine(root,"transaction.json"));
         if (Field(journal,"id") != id) throw new InvalidDataException("安装记录的事务编号不匹配。");
@@ -64,7 +93,7 @@ internal static class UpdateLauncher {
         return "\"" + Regex.Replace(Regex.Replace(value, "(\\\\*)\"", "$1$1\\\""), "(\\\\+)$", "$1$1") + "\"";
     }
     private const string Reinstall = "请将完整安装包解压到空目录后使用；便携版请保留原 user_data。";
-    private static void StartApp(string[] args, string interruptedRoot = null) {
+    private static void StartApp(string[] args, string interruptedRoot = null, bool staleIndex = false) {
         var info = new ProcessStartInfo(Path.Combine(Install,"cowork-app.exe"), String.Join(" ",Array.ConvertAll(args,Quote)));
         info.UseShellExecute=false; info.WorkingDirectory=Install;
         if(interruptedRoot!=null) {
@@ -75,7 +104,7 @@ internal static class UpdateLauncher {
         }
         try { using (Process p=Process.Start(info)) {} }
         catch(System.ComponentModel.Win32Exception e) {
-            if(interruptedRoot==null && e.NativeErrorCode!=2 && e.NativeErrorCode!=3) throw;
+            if(!staleIndex && interruptedRoot==null && e.NativeErrorCode!=2 && e.NativeErrorCode!=3) throw;
             throw new IOException("无法启动 Cowork。"+Reinstall,e);
         }
     }
@@ -93,61 +122,67 @@ internal static class UpdateLauncher {
         if (Directory.Exists(transactions)) {
             foreach (string dir in Directory.GetDirectories(transactions)) {
                 if (!Regex.IsMatch(Path.GetFileName(dir),"^[0-9a-f]{32}$") || !File.Exists(Path.Combine(dir,"config.json")) || !File.Exists(Path.Combine(dir,"transaction.json"))) continue;
-                if (Pending(Phase(dir))) return dir;
+                try {
+                    if(Pending(Phase(dir))) { VerifyPlan(dir,null); return dir; }
+                }
+                catch(Exception error) { if(!InvalidRecord(error)) throw; }
             }
         }
         return null;
     }
-    private static void CheckLocal(string path) {
-        for(string part=Path.GetFullPath(path); part!=null; part=Path.GetDirectoryName(part)) {
+    private static bool InvalidRecord(Exception error) {
+        return error is InvalidDataException || error is ArgumentException || error is InvalidOperationException
+            || error is FileNotFoundException || error is DirectoryNotFoundException;
+    }
+    private static void CheckLocal(string path,string boundary) {
+        for(string part=Path.GetFullPath(path); part!=null && !SamePath(part,boundary); part=Path.GetDirectoryName(part)) {
             if((File.Exists(part) || Directory.Exists(part)) && (File.GetAttributes(part)&FileAttributes.ReparsePoint)!=0)
                 throw new InvalidDataException("更新路径包含链接，无法核验原安装。");
         }
     }
-    private static void VerifyPlan(string root, Dictionary<string,object> active) {
-        CheckLocal(root);
+    private static string VerifyPlan(string root, Dictionary<string,object> active) {
         string configPath=Path.Combine(root,"config.json");
-        CheckLocal(configPath);
         var config=Read(configPath);
         if(!config.ContainsKey("same_volume") || !Object.Equals(config["same_volume"],true)) throw new InvalidDataException("需要同卷更新记录才能独立恢复。");
         string plan=Field(config,"plan_path");
         if(String.IsNullOrEmpty(plan)) throw new InvalidDataException("恢复计划缺失。");
         string stage=Path.GetFileName(Path.GetDirectoryName(plan));
-        if(!Regex.IsMatch(stage,"^[0-9a-f]{32}$") || !SamePath(plan,Path.Combine(Install,".cowork-update",stage,"plan.json")))
+        string recordedInstall=Field(config,"install_dir");
+        if(!SameDirectory(recordedInstall,Install) || !Regex.IsMatch(stage,"^[0-9a-f]{32}$") || !SamePath(plan,Path.Combine(recordedInstall,".cowork-update",stage,"plan.json")))
             throw new InvalidDataException("恢复计划不属于当前安装目录。");
-        CheckLocal(plan);
+        CheckLocal(plan,recordedInstall);
         using(var stream=File.OpenRead(plan))
         using(var hash=SHA256.Create()) {
             string digest=BitConverter.ToString(hash.ComputeHash(stream)).Replace("-","").ToLowerInvariant();
             if(digest!=Field(config,"plan_digest") || (active!=null && (stage!=Field(active,"stage_id") || digest!=Field(active,"plan_sha256"))))
                 throw new InvalidDataException("无法核对更新计划，请确认原数据目录并保留备份。");
         }
+        return recordedInstall;
     }
-    private static bool OtherSessionBusy() {
+    private static FileStream OpenLease() {
         string lease=Path.Combine(Path.GetDirectoryName(Index),"active.lock");
-        if(!File.Exists(lease)) return false;
-        try {using(File.Open(lease,FileMode.Open,FileAccess.Read,FileShare.ReadWrite)) return false;}
-        catch(IOException e) {
-            if((e.HResult&0xffff)==32 || (e.HResult&0xffff)==33) return true;
-            throw;
-        }
+        try {return File.Open(lease,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);}
+        catch(FileNotFoundException) {return null;}
+        catch(DirectoryNotFoundException) {return null;}
     }
-    private static void Resume(string root) {
+    private static void Resume(string root,string recordedInstall) {
         // Execute only the recovery code embedded in this build, including for old journals.
         string helper=Path.Combine(Path.GetTempPath(),"cowork-recovery-"+Guid.NewGuid().ToString("N")+".ps1");
         using (Stream source=Assembly.GetExecutingAssembly().GetManifestResourceStream("installer.ps1"))
         using (Stream dest=new FileStream(helper,FileMode.CreateNew,FileAccess.Write,FileShare.None)) source.CopyTo(dest);
         string powershell=Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe");
         var info=new ProcessStartInfo(powershell,"-NoProfile -ExecutionPolicy Bypass -STA -File "+Quote(helper)
-            +" -Resume -TransactionRoot "+Quote(root)+" -ExpectedInstall "+Quote(Install));
+            +" -Resume -TransactionRoot "+Quote(root)+" -ExpectedInstall "+Quote(recordedInstall));
         info.WorkingDirectory=Path.GetDirectoryName(helper); info.UseShellExecute=false; info.CreateNoWindow=true;
         try { using(Process p=Process.Start(info)) { AllowSetForegroundWindow(p.Id); } }
         catch { File.Delete(helper); throw; }
     }
     private static bool InstallerLaunch(string root, string phase) {
+        string receipt=Environment.GetEnvironmentVariable("COWORK_UPDATE_RECEIPT");
         return (phase=="installed" || phase=="installed_not_opened" || phase=="rolled_back" || phase=="failed")
             && Environment.GetEnvironmentVariable("COWORK_UPDATE_ID")==Path.GetFileName(root)
-            && SamePath(Environment.GetEnvironmentVariable("COWORK_UPDATE_RECEIPT"),Path.Combine(root,"opened.json"));
+            && String.Equals(Path.GetFileName(receipt),"opened.json",StringComparison.OrdinalIgnoreCase)
+            && SameDirectory(Path.GetDirectoryName(receipt),root);
     }
     private static void Dispatch(string[] args) {
         string key;
@@ -155,16 +190,38 @@ internal static class UpdateLauncher {
         // Sharing the installer's mutex also serializes simultaneous user launches and recovery selection.
         using(var gate=new Mutex(false,@"Local\CoworkUpdate"+key)) {
             bool owned;
+            FileStream lease=null;
             try { owned=gate.WaitOne(150); } catch(AbandonedMutexException) { owned=true; }
             try {
-                if(owned && OtherSessionBusy()) {
-                    MessageBox.Show("当前安装目录正在另一个会话中更新，请稍候。","DeepSeek Cowork");
-                    return;
+                if(owned) {
+                    try { lease=OpenLease(); }
+                    catch(IOException e) {
+                        if((e.HResult&0xffff)!=32 && (e.HResult&0xffff)!=33) throw;
+                        MessageBox.Show("当前安装目录正在另一个会话中更新，请稍候。","DeepSeek Cowork");return;
+                    }
                 }
-                CheckLocal(Index);
-                var active=File.Exists(Index) ? Read(Index) : null;
-                string root=active==null ? null : Field(active,"root");
-                if(active!=null && Field(active,"id")!=Path.GetFileName(root)) throw new InvalidDataException("活动事务不匹配。");
+                CheckLocal(Index,Install);
+                Dictionary<string,object> active=null;
+                string root=null,phase=null;
+                bool staleIndex=false;
+                try {
+                    try { active=Read(Index); }
+                    catch(FileNotFoundException) {} catch(DirectoryNotFoundException) {}
+                    if(active!=null) {
+                        root=Field(active,"root");
+                        if(String.IsNullOrEmpty(root) || !Path.IsPathRooted(root) || Field(active,"id")!=Path.GetFileName(root))
+                            throw new InvalidDataException("活动事务不匹配。");
+                        if(owned) {
+                            phase=Phase(root);
+                            if(String.IsNullOrEmpty(phase)) throw new InvalidDataException("活动事务不属于当前安装。");
+                        }
+                    }
+                } catch(Exception error) {
+                    if(!owned || !InvalidRecord(error)) throw;
+                    File.Move(Index,Path.Combine(Path.GetDirectoryName(Index),"active.invalid-"+Guid.NewGuid().ToString("N")+".json"));
+                    staleIndex=true;
+                    root=null;active=null;phase=null;
+                }
                 if(!owned) {
                     if(active!=null) {
                         int pid=Convert.ToInt32(active["pid"]);
@@ -186,25 +243,27 @@ internal static class UpdateLauncher {
                 }
                 if(root==null) root=FindOlderTransaction();
                 if(root!=null) {
-                    string phase=Phase(root);
-                    if(String.IsNullOrEmpty(phase)) throw new InvalidDataException("活动更新属于另一份安装。");
+                    if(phase==null) phase=Phase(root);
                     if(Pending(phase) && !InstallerLaunch(root,phase)) {
-                        try { VerifyPlan(root,active); }
+                        string recordedInstall;
+                        try { recordedInstall=VerifyPlan(root,active); }
                         catch(Exception e) {
                             if(!(e is InvalidDataException || e is FileNotFoundException || e is DirectoryNotFoundException
                                 || e is ArgumentException || e is InvalidOperationException)) throw;
                             StartApp(args,root);return;
                         }
-                        Resume(root);return;
+                        Resume(root,recordedInstall);return;
                     }
                     if(active!=null && !Pending(phase)) File.Delete(Index);
                 }
-                StartApp(args);
-            } finally { if(owned) gate.ReleaseMutex(); }
+                StartApp(args,null,staleIndex);
+            } finally { if(lease!=null) lease.Dispose(); if(owned) gate.ReleaseMutex(); }
         }
     }
     [STAThread] private static int Main(string[] args) {
         try {
+            AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling",false);
+            AppContext.SetSwitch("Switch.System.IO.BlockLongPaths",false);
             if(args.Length==2 && args[0]=="--recover-install") {
                 Install=Path.GetFullPath(args[1]).TrimEnd('\\');
                 if(!Directory.Exists(Path.Combine(Install,".cowork-update"))) throw new InvalidDataException("指定位置没有同卷更新暂存目录。"+Reinstall);
@@ -213,6 +272,11 @@ internal static class UpdateLauncher {
             }
             Dispatch(args);return 0;
         }
-        catch(Exception error) { MessageBox.Show(error.Message,"DeepSeek Cowork · 启动",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1; }
+        catch(Exception error) {
+            string message=error.Message;
+            int code=error.HResult & 0xffff;
+            if(code==5 || code==32 || code==33) message+=" 请关闭占用程序或检查读取权限后重试。";
+            MessageBox.Show(message,"DeepSeek Cowork · 启动",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1;
+        }
     }
 }

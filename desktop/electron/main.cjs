@@ -11,7 +11,7 @@ const { BrowserHost } = require('./browser.cjs');
 const { FileHost } = require('./files.cjs');
 const fileHost = new FileHost({releaseNative: lease => backend.call('file.release_native', {lease})});
 const { resolveDataDirectory } = require('./data-path.cjs');
-const {prepareInstall,commitInstall,startupRequest,UpdateStartup} = require('./updates.cjs');
+const {prepareInstall,commitInstall,startupRequest,UpdateStartup,sameDirectory} = require('./updates.cjs');
 protocol.registerSchemesAsPrivileged([{ scheme: 'cowork-local', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }, require('./plugins.cjs').PLUGIN_SCHEME, { scheme: 'cowork-editor', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 const visualizationPages = new Map();
 const {SnippetHost} = require('./snippets.cjs');
@@ -228,8 +228,9 @@ function forwardUpdateLaunch() {
       const read = file => JSON.parse(disk.readFileSync(file,'utf8').replace(/^\uFEFF/,''));
       const index = read(active);
       const directory = path.join(dataDir,'updates','desktop','transactions',index.id);
-      if (index.id === initialStartupRequest.id && path.resolve(index.root).toLowerCase() === directory.toLowerCase()
-          && path.resolve(initialStartupRequest.receipt).toLowerCase() === path.join(directory,'opened.json').toLowerCase()
+      if (index.id === initialStartupRequest.id && sameDirectory(index.root,directory)
+          && path.basename(initialStartupRequest.receipt).toLowerCase() === 'opened.json'
+          && sameDirectory(path.dirname(initialStartupRequest.receipt),directory)
           && ['installed','installed_not_opened','rolled_back','failed'].includes(read(path.join(directory,'transaction.json')).phase)) return false;
     } catch (error) { console.error('update_relaunch_check_failed',error.message); }
   }

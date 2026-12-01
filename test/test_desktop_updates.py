@@ -504,6 +504,58 @@ def test_recovery_uses_cursor_and_original_contents(tmp_path):
     assert issue()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction and extended-length paths")
+def test_redirected_data_root_and_long_backup(install_service):
+    import _winapi
+    from core.update_coordinator import atomic_json
+    from core.update_recovery import recovery_issue, same_update_path
+    updates, service, _ = install_service
+    data = updates.root.parents[1]
+    actual = data / "redirected"
+    actual.mkdir()
+    alias = data / "企业数据"
+    _winapi.CreateJunction(str(actual), str(alias))
+    service.config.data_dir = str(alias)
+    identity = "b" * 32
+    directory = actual / "updates/desktop/transactions" / identity
+    stage = updates.install_dir / ".cowork-update" / identity
+    plan = stage / "plan.json"
+    relative = "nested-segment/" * 20 + "original.bin"
+    original = platform_runtime.filesystem_path(stage / "backup" / relative)
+    original.parent.mkdir(parents=True)
+    original.write_bytes(b"original")
+    atomic_json(plan, {"format_version": 1, "added": [], "deleted": [], "modified": [
+        {"path": relative, "before_sha256": hashlib.sha256(b"original").hexdigest()}]})
+    config = {"id": identity, "install_dir": str(updates.install_dir), "same_volume": True,
+              "plan_path": str(plan), "plan_digest": hashlib.sha256(plan.read_bytes()).hexdigest()}
+    journal = {"id": identity, "phase": "writing", "cursor": 1}
+    atomic_json(directory / "config.json", config)
+    atomic_json(directory / "transaction.json", journal)
+    assert len(str(stage / "backup" / relative)) > 260
+    assert not recovery_issue(updates.install_dir, directory, config, journal)
+    assert same_update_path(alias / "updates/desktop/transactions" / identity / "opened.json", directory / "opened.json")
+    original.unlink()
+    index = stage.parent / "active.json"
+    index.write_bytes(b"{invalid")
+    recovered = DesktopUpdates(service)
+    try:
+        assert recovered.snapshot()["interrupted_ids"] == [identity]
+        assert not recovered.dispatch("updates.end_interrupted", {"ids": [identity]})["recovery_message"]
+        assert json.loads((directory / "transaction.json").read_bytes())["phase"] == "abandoned_reinstalled"
+        assert [p.read_bytes() for p in index.parent.glob("active.invalid-*.json")] == [b"{invalid"]
+        from core.update_startup import acknowledge_update_request
+        next_id = "c" * 32
+        next_dir = directory.parent / next_id
+        atomic_json(next_dir / "config.json", {**config, "id": next_id})
+        atomic_json(next_dir / "transaction.json", {"id": next_id, "phase": "installed"})
+        atomic_json(next_dir / "commit.json", {"id": next_id})
+        request = {"id": next_id, "install_dir": str(updates.install_dir), "receipt": str(next_dir / "opened.json")}
+        assert acknowledge_update_request(request, recovered.root, updates.install_dir, APP_VERSION)
+        assert json.loads((next_dir / "opened.json").read_bytes())["version"] == APP_VERSION
+    finally:
+        recovered.close()
+
+
 def test_desktop_installer_and_channel_logs_are_in_the_application_inventory(tmp_path):
     from core.update_diagnostics import log_installer_event
     from core.update_coordinator import update_log

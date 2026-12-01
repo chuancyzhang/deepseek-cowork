@@ -87,6 +87,13 @@ function startupRequest(env, installDir) {
   return {id:env.COWORK_UPDATE_ID, receipt:env.COWORK_UPDATE_RECEIPT, install_dir:installDir};
 }
 
+function sameDirectory(left, right) {
+  if (path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase()) return true;
+  const realpath = require('node:fs').realpathSync.native;
+  try { return realpath(left).toLowerCase() === realpath(right).toLowerCase(); }
+  catch { return false; }
+}
+
 class UpdateStartup {
   constructor({installDir, version, call, diagnostic=()=>{}}) {
     this.installDir=path.resolve(installDir);this.version=version;this.call=call;this.diagnostic=diagnostic;
@@ -95,7 +102,7 @@ class UpdateStartup {
   accept(request) {
     if (!request) return;
     if (!/^[0-9a-f]{32}$/.test(request.id) || typeof request.receipt !== 'string' ||
-        typeof request.install_dir !== 'string' || path.resolve(request.install_dir).toLowerCase() !== this.installDir.toLowerCase()) {
+        typeof request.install_dir !== 'string' || !sameDirectory(request.install_dir,this.installDir)) {
       this.diagnostic('update_startup_rejected',{reason:'installation_or_transaction_mismatch'});return;
     }
     this.pending.set(request.id, request);
@@ -119,4 +126,4 @@ class UpdateStartup {
     finally {this.flushing=null;}
   }
 }
-module.exports={prepareInstall,commitInstall,startupRequest,UpdateStartup};
+module.exports={prepareInstall,commitInstall,startupRequest,UpdateStartup,sameDirectory};

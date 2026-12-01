@@ -549,10 +549,14 @@ function Test-RollbackOriginals($operations, $cursor) {
   for($i=0; $i -lt $cursor; $i++) {
    $item=$operations[$i]
    if($item.before_sha256) {
-    $old=Safe-Path $backup $item.path
-    if((File-Exists $old) -and (File-Hash $old) -eq $item.before_sha256) { continue }
-    $old=Safe-Path $install $item.path
-    if(-not (File-Exists $old) -or (File-Hash $old) -ne $item.before_sha256) { return $false }
+    $found=$false
+    foreach($folder in @($backup,$install)){
+     try { $found=(File-Hash (Safe-Path $folder $item.path)) -eq $item.before_sha256 }
+     catch [IO.FileNotFoundException] { continue }
+     catch [IO.DirectoryNotFoundException] { continue }
+     if($found){break}
+    }
+    if(-not $found){return $false}
    }
   }
   return $true
@@ -805,7 +809,11 @@ while(-not $ui.closed -and -not $ui.stop) {
    $plan=Read-Plan
    $operations=@($plan.added)+@($plan.modified)+@($plan.deleted)
    try { $intact=Test-RollbackOriginals $operations $record.cursor }
-   catch [IO.IOException] { Write-Diagnostic 'recovery_probe_busy' (Error-Details $_); $intact=$true }
+   catch [IO.IOException], [UnauthorizedAccessException] {
+    Write-Diagnostic 'recovery_probe_unreadable' (Error-Details $_)
+    $probeMessage='暂时无法读取恢复文件，请关闭占用程序或检查读取权限后重试。'
+    $intact=$true
+   }
    if(-not $intact){
     Write-Diagnostic 'recovery_material_missing' @{transaction=$cfg.id}
     $env:COWORK_INTERRUPTED_UPDATE=$cfg.id
@@ -823,7 +831,7 @@ while(-not $ui.closed -and -not $ui.stop) {
    Status '等待启动确认'; $ui.action='重新打开应用'
   } elseif($record.phase -in @('writing','rollback_failed')){
    $script:outcome='rollback_failed'; $ui.heading='上次更新在写入时中断'; $ui.subtitle='请使用保留的备份恢复原版本。'
-   Status '安装目录有未完成的写入';$ui.action='恢复原版本'
+   Status $(if($probeMessage){$probeMessage}else{'安装目录有未完成的写入'});$ui.action='恢复原版本'
   } else {throw '该事务没有待处理的安装。'}
   break
  }

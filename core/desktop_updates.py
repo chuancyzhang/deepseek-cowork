@@ -12,7 +12,7 @@ import time
 from core import updater
 from core.app_version import APP_VERSION, compare_versions
 from core.update_coordinator import UpdateCoordinator, atomic_json, release_notes_text, verify_enterprise_recommendation
-from core.update_recovery import recovery_issue, retirement_lock
+from core.update_recovery import local_update_file, native_path, recovery_issue, reconcile_active_index, retirement_lock, same_update_path
 
 log = logging.getLogger("desktop.updates")
 OWNER_TIMEOUT = 30
@@ -36,8 +36,9 @@ class DesktopUpdates:
     def __init__(self, service):
         self.s = service
         self.root = Path(service.config.data_dir) / "updates" / "desktop"
-        self.root.mkdir(parents=True, exist_ok=True)
-        self.install_dir = Path(os.environ.get("COWORK_DESKTOP_INSTALL_DIR") or Path(__file__).resolve().parents[1]).resolve()
+        native_path(self.root).mkdir(parents=True, exist_ok=True)
+        # The installer's mutex uses the launched path spelling, including a redirected root.
+        self.install_dir = Path(os.path.abspath(os.environ.get("COWORK_DESKTOP_INSTALL_DIR") or Path(__file__).resolve().parents[1]))
         self.packaged = updater.is_windows() and updater._is_valid_app_dir(self.install_dir, layout="electron")
         self.coordinator = UpdateCoordinator(str(self.install_dir), self.packaged, root=str(self.root), layout="electron")
         self.lock = threading.RLock()
@@ -57,14 +58,15 @@ class DesktopUpdates:
         """A restart may observe a transaction, but never resubmits its installation."""
         latest = None
         pending = {}
-        for directory in (self.root / "transactions").glob("*"):
+        for entry in native_path(self.root / "transactions").glob("*"):
+            directory = self.root / "transactions" / entry.name
             if not re.fullmatch(r"[0-9a-f]{32}", directory.name):
                 continue
             try:
-                config = json.loads((directory / "config.json").read_text(encoding="utf-8-sig"))
-                if Path(config["install_dir"]).resolve() != self.install_dir:
+                config = json.loads(local_update_file(self.root, directory / "config.json").read_text(encoding="utf-8-sig"))
+                if not same_update_path(config["install_dir"], self.install_dir):
                     continue
-                record = json.loads((directory / "transaction.json").read_text(encoding="utf-8-sig"))
+                record = json.loads(local_update_file(self.root, directory / "transaction.json").read_text(encoding="utf-8-sig"))
                 if config.get("id") != directory.name or record.get("id") != directory.name:
                     continue
                 phase = record.get("phase")
@@ -78,7 +80,7 @@ class DesktopUpdates:
                 if phase in {"writing", "rollback_failed", "installed", "installed_not_opened"}:
                     awaiting_receipt = (phase in {"installed", "installed_not_opened"}
                                         and self.startup_request["id"] == directory.name
-                                        and Path(self.startup_request["receipt"]) == directory / "opened.json")
+                                        and same_update_path(self.startup_request["receipt"], directory / "opened.json"))
                     if not awaiting_receipt:
                         try:
                             issue = recovery_issue(self.install_dir, directory, config, record)
@@ -88,7 +90,7 @@ class DesktopUpdates:
                         pending[directory.name] = issue
                         if startup and issue:
                             log.info("install_recovery_unavailable transaction=%s phase=%s reason=%s", directory.name, phase, issue)
-                result_path = directory / "result.json"
+                result_path = native_path(directory / "result.json")
                 if result_path.exists():
                     result = json.loads(result_path.read_text(encoding="utf-8-sig"))
                     if result.get("id") == directory.name and (latest is None or result_path.stat().st_mtime > latest[0]):
@@ -105,24 +107,22 @@ class DesktopUpdates:
             if set(ids).intersection(self.pending_recovery) != obsolete:
                 self._changed(None)
                 raise ValueError("更新恢复状态已变化，请按当前提示继续。")
-            index = self.install_dir / ".cowork-update" / "active.json"
+            index = local_update_file(self.install_dir, self.install_dir / ".cowork-update" / "active.json")
             try:
+                active = reconcile_active_index(index, self.install_dir)
                 for identity in sorted(obsolete):
                     directory = self.root / "transactions" / identity
                     path = directory / "transaction.json"
-                    if path.resolve() != path:
-                        raise ValueError("更新记录位置已改变，请核对原数据目录。")
-                    record = json.loads(path.read_text(encoding="utf-8-sig"))
+                    record = json.loads(local_update_file(self.root, path).read_text(encoding="utf-8-sig"))
                     atomic_json(path, {**record, "phase": "abandoned_reinstalled", "previous_phase": record["phase"],
                                       "reason": "用户确认已在空目录重新解压完整包", "confirmed_at": time.time()})
                     log.info("install_abandoned_reinstalled transaction=%s previous_phase=%s", identity, record["phase"])
-                if index.is_file() and index.resolve() == index:
-                    active = json.loads(index.read_text(encoding="utf-8-sig"))
+                if active:
                     identity = active.get("id")
                     if identity in ids:
                         directory = self._transaction_path(identity)
-                        if Path(active.get("root", "")) == directory:
-                            journal = json.loads((directory / "transaction.json").read_text(encoding="utf-8-sig"))
+                        if same_update_path(active.get("root"), directory):
+                            journal = json.loads(local_update_file(self.root, directory / "transaction.json").read_text(encoding="utf-8-sig"))
                             if journal.get("id") == identity and journal.get("phase") == "abandoned_reinstalled":
                                 index.unlink()
             except Exception:
@@ -278,6 +278,14 @@ class DesktopUpdates:
         host_pid = int(p["host_pid"])
         if host_pid <= 0:
             raise ValueError("应用进程编号无效。")
+        index = local_update_file(self.install_dir, self.install_dir / ".cowork-update" / "active.json")
+        if index.exists():
+            with retirement_lock(self.install_dir):
+                reconcile_active_index(index, self.install_dir)
+                self.last_install_result = self._recover_transactions(startup=False)
+                if self.pending_recovery:
+                    self._changed(None)
+                    raise ValueError(self._recovery_message())
         with self.s.state.lock:
             if self.s.store.active_runs() or self.s.jobs.active or self.s.state.update_requests:
                 raise ValueError("请等后台任务和操作结束后再更新；已有内容已保留。")

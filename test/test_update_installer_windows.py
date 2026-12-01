@@ -383,16 +383,64 @@ $context=New-Object Windows.Forms.ApplicationContext
                     "stage_id": stage.name, "plan_sha256": config["plan_digest"]})
         (self.install / "_internal/data.txt").write_bytes(b"partial replacement")
         marker = self.install / "interrupted.txt"
-        for missing in ("backup", "plan"):
+        for missing in ("backup", "index", "plan"):
+            if missing == "index":
+                (stage.parent / "active.json").write_text("{broken")
             if missing == "plan":
+                atomic_json(stage.parent / "active.json", {"id": directory.name, "root": str(directory)})
                 plan.unlink()
-            subprocess.run([str(launcher)], check=True, timeout=6, **subprocess_kwargs_no_window())
+            env = dict(os.environ, COWORK_APP_DATA_DIR=str(self.root / "custom"))
+            subprocess.run([str(launcher)], check=True, timeout=6, env=env, **subprocess_kwargs_no_window())
             deadline = time.monotonic() + 15
             while not marker.exists() and time.monotonic() < deadline:
                 time.sleep(.05)
             self.assertEqual(marker.read_text(), directory.name)
             marker.unlink()
             self.assertEqual(json.loads((directory / "transaction.json").read_bytes())["phase"], "writing")
+        self.assertEqual([p.read_text() for p in stage.parent.glob("active.invalid-*.json")], ["{broken"])
+
+    def test_abandoned_index_launches_current_install_without_modifying_foreign_journal(self):
+        from core.update_coordinator import atomic_json
+        import shutil
+        launcher = self.compile_launcher()
+        self.compile_relaunch_fixture()
+        shutil.copyfile(self.source / launcher.name, self.install / "cowork-app.exe")
+        index = self.install / ".cowork-update/active.json"
+        foreign = self.root / "data/updates/desktop/transactions" / ("6" * 32)
+        for present in (False, True):
+            if present:
+                atomic_json(foreign / "config.json", {"id": foreign.name, "install_dir": str(self.source)})
+                atomic_json(foreign / "transaction.json", {"id": foreign.name, "phase": "writing"})
+            atomic_json(index, {"id": foreign.name, "root": str(foreign)})
+            subprocess.run([self.ps, "-NoProfile", "-Command",
+                            "exit (Start-Process .\\deepseek-cowork.exe -Wait -PassThru).ExitCode"],
+                           cwd=self.install, check=True, timeout=10, **subprocess_kwargs_no_window())
+            self.assertEqual((self.install / ".exited").read_text(), "ready")
+            (self.install / ".exited").unlink()
+            self.assertFalse(index.exists())
+        self.assertEqual(len(list(index.parent.glob("active.invalid-*.json"))), 2)
+        self.assertEqual(json.loads((foreign / "transaction.json").read_bytes())["phase"], "writing")
+
+    def test_access_denied_during_resume_keeps_recovery_window_available(self):
+        from core.update_coordinator import atomic_json
+        script, stage = self.prepare_move()
+        plan = json.loads((stage / "plan.json").read_bytes())
+        item = plan["modified"][0]
+        # Win32 denies opening a directory as a regular file, even for an administrator.
+        (stage / "backup" / item["path"]).mkdir(parents=True)
+        journal = {"id": script.parent.name, "phase": "writing", "cursor": len(plan["added"]) + 1}
+        atomic_json(script.parent / "transaction.json", journal)
+        child = subprocess.Popen([self.ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-STA",
+                                  "-File", str(script), "-Resume", "-TransactionRoot", str(script.parent),
+                                  "-ExpectedInstall", str(self.install)], **subprocess_kwargs_no_window())
+        self.children.append(child)
+        deadline = time.monotonic() + 12
+        while child.poll() is None and not (stage.parent / "active.json").exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertTrue((stage.parent / "active.json").exists(), self.diagnostic_events(script.parent.name))
+        self.assertIn("recovery_probe_unreadable", [event["phase"] for event in self.diagnostic_events(script.parent.name)])
+        self.assertFalse((script.parent / "result.json").exists())
+        self.assertEqual(json.loads((script.parent / "transaction.json").read_bytes()), journal)
 
     def test_retirement_respects_file_lease_without_creating_staging(self):
         from core.update_recovery import retirement_lock
@@ -492,6 +540,8 @@ $context=New-Object Windows.Forms.ApplicationContext
             value = json.loads(index.read_text())
             return value["pid"] if value["pid"] != owner.pid else None
         recovery = until(recovered_pid)
+        import _winapi
+        recovery_handle = _winapi.OpenProcess(0x00100000, False, recovery)  # SYNCHRONIZE
         try:
             window = until(lambda: window_for(recovery))
             def click_recover():
@@ -508,7 +558,12 @@ $context=New-Object Windows.Forms.ApplicationContext
                     user.PostMessageW(found[0], 0xF5, 0, 0)
                     return True
             until(click_recover)
-            until(lambda: json.loads((transaction / "transaction.json").read_text(encoding="utf-8-sig"))["phase"] == "rolled_back")
+            def rolled_back():
+                try:
+                    return json.loads((transaction / "transaction.json").read_bytes().decode("utf-8-sig"))["phase"] == "rolled_back"
+                except PermissionError:
+                    return False  # The installer is still publishing its cursor.
+            until(rolled_back)
             until(lambda: not index.exists())
             self.assertEqual(json.loads((transaction / "opened.json").read_text())["version"], "8.0.0")
             self.assertFalse((self.install / "_internal/added.txt").exists())
@@ -518,6 +573,10 @@ $context=New-Object Windows.Forms.ApplicationContext
             # Only this isolated transaction's recovery process is owned by this test.
             if window_for(recovery):
                 subprocess.run(["taskkill", "/PID", str(recovery), "/F"], capture_output=True, **subprocess_kwargs_no_window())
+            try:
+                self.assertEqual(_winapi.WaitForSingleObject(recovery_handle, 5000), 0)
+            finally:
+                _winapi.CloseHandle(recovery_handle)
 
     def test_long_path_copy_delete_backup_and_rollback(self):
         from core.platform_runtime import platform_runtime

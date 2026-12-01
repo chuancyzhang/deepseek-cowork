@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from core.update_coordinator import atomic_json, update_log
+from core.update_recovery import local_update_file, same_update_path
 
 
 def update_startup_request(install_dir, *, consume=False):
@@ -16,10 +17,6 @@ def update_startup_request(install_dir, *, consume=False):
     return {"id": identity, "receipt": receipt, "install_dir": os.path.abspath(install_dir)}
 
 
-def _same_path(left, right):
-    return isinstance(left, str) and bool(left) and os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
-
-
 def acknowledge_update_request(request, root, install_dir, version):
     """Never let IPC choose a write path, another installation, or an unfinished install."""
     identity = request.get("id", "") if isinstance(request, dict) else ""
@@ -29,13 +26,14 @@ def acknowledge_update_request(request, root, install_dir, version):
     transaction = Path(root, "transactions", identity)
     receipt = transaction / "opened.json"
     try:
-        if not _same_path(request.get("receipt"), receipt) or not _same_path(request.get("install_dir"), install_dir):
+        if not same_update_path(request.get("receipt"), receipt) or not same_update_path(request.get("install_dir"), install_dir):
             raise ValueError("启动确认不属于当前安装目录或更新事务。")
-        config = json.loads((transaction / "config.json").read_text(encoding="utf-8-sig"))
-        commit = json.loads((transaction / "commit.json").read_text(encoding="utf-8-sig"))
-        state = json.loads((transaction / "transaction.json").read_text(encoding="utf-8-sig"))
+        local_update_file(Path(root), receipt)
+        config = json.loads(local_update_file(Path(root), transaction / "config.json").read_text(encoding="utf-8-sig"))
+        commit = json.loads(local_update_file(Path(root), transaction / "commit.json").read_text(encoding="utf-8-sig"))
+        state = json.loads(local_update_file(Path(root), transaction / "transaction.json").read_text(encoding="utf-8-sig"))
         if (any(item.get("id") != identity for item in (config, commit, state))
-                or not _same_path(config.get("install_dir"), install_dir)
+                or not same_update_path(config.get("install_dir"), install_dir)
                 or state.get("phase") not in ("installed", "installed_not_opened", "rolled_back", "failed")
                 or (transaction / "abort.json").exists()):
             raise ValueError("更新事务尚未安装完成或不属于当前应用。")

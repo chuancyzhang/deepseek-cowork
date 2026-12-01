@@ -55,8 +55,8 @@ def validate_source(mode, config, secrets, settings):
         for key in ("host", "base_dn", "user_filter", "identity_attribute", "tls"):
             if not isinstance(p.get(key), str) or not p[key].strip():
                 raise PlatformError("invalid_source", "LDAP 配置缺少字段：" + key)
-        if p["tls"] not in {"ldaps", "starttls"} or "{username}" not in p["user_filter"]:
-            raise PlatformError("invalid_source", "LDAP 必须启用证书校验，并提供含 {username} 的用户过滤条件。")
+        if p["tls"] not in {"ldaps", "starttls", "plain"} or "{username}" not in p["user_filter"]:
+            raise PlatformError("invalid_source", "LDAP 连接方式须为 ldaps、starttls 或 plain，用户过滤条件须包含 {username}。")
         if p.get("bind_dn") and not secrets.get("bind_password"):
             raise PlatformError("invalid_source", "请配置目录查询账号的受保护密码。")
         return p
@@ -544,7 +544,9 @@ class Authentication:
             import ssl
             import ldap3
             from ldap3.utils.conv import escape_filter_chars
-            tls = ldap3.Tls(validate=ssl.CERT_REQUIRED, ca_certs_file=p.get("ca_file"))
+            tls = None
+            if p["tls"] != "plain":
+                tls = ldap3.Tls(validate=ssl.CERT_REQUIRED, ca_certs_file=p.get("ca_file"))
             server = ldap3.Server(p["host"], port=int(p.get("port", 636 if p["tls"] == "ldaps" else 389)),
                                  use_ssl=p["tls"] == "ldaps", tls=tls, connect_timeout=10)
             bind_mode = ldap3.AUTO_BIND_TLS_BEFORE_BIND if p["tls"] == "starttls" else ldap3.AUTO_BIND_NO_TLS

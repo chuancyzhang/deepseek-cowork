@@ -20,7 +20,7 @@
 
 - **平台账号密码**：适合没有独立 SSO 的团队。启用后在“成员与部门”点击“添加员工”分配账号与初始密码，员工在桌面端发起登录时通过浏览器输入账号密码完成认证。
 - **OIDC / OAuth2**：OIDC 支持通过 `issuer` 与 `discovery_url` 自动发现端点；通用 OAuth2（`mode: "oauth2"`）支持填写 `authorize_url`、`token_url`、`userinfo_url`、`client_id`、`pkce` 并将密钥存入 `secrets`，高级选项可按身份平台契约调整 `client_auth`、`token_encoding`、`include_redirect_uri`、字段提取路径（`subject_token_path`、`name_path`、`email_path`）及业务状态映射（`error_field`、`success_values`）。
-- **LDAP**：填写 `host`、`port`、加密方式 `tls`（`ldaps` 或 `starttls`）、`base_dn`、`user_filter`（如 `(uid={username})`）和唯一标识属性 `identity_attribute`（如 `entryUUID`），按需配置查询账号 `bind_dn`、`secrets.bind_password` 与容器内证书路径 `ca_file`。员工首次通过 LDAP 登录后即可在后台为其调整所属部门。
+- **LDAP**：填写 `host`、连接方式 `tls`（`ldaps`、`starttls` 或 `plain`）、`base_dn`、`user_filter`（如 `(uid={username})`）和唯一标识属性 `identity_attribute`（如 `entryUUID`），按需配置查询账号 `bind_dn`、`secrets.bind_password`。使用普通明文 LDAP 时，在“连接方式”填写 `plain`（配置值 `"tls": "plain"`），默认端口为 `389`。自定义端口可在高级协议参数中设置 `port`，加密连接可按需设置容器内证书路径 `ca_file`。员工首次通过 LDAP 登录后即可在后台为其调整所属部门。
 - 自动化脚本初始化认证方式见[命令行导入认证来源](deployment.md#命令行导入认证来源)。
 
 ### 部门与资源分配

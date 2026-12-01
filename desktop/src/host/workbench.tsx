@@ -20,6 +20,7 @@ import {useHost,useHostField,useSessionField,useConversation} from './context';
 import {conversationAt,receiveConversation,receiveEvents,receiveRun,presentOpenedBrowser} from './conversations';
 import {useDraft} from './draftState';
 import {SaveCoordinator} from './saveCoordinator';
+import {noticeForEvent, type TaskTarget} from './taskNotices';
 export function useWorkbenchController() {
   const host = useHost();
   const [selectedConversationId] = useHostField('navigation:selected', '');
@@ -98,6 +99,12 @@ export function useWorkbenchController() {
   const [title, setTitle] = useState('');
   const scroll = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
+  const pendingReveal = useRef<TaskTarget | null>(null);
+  const [readyToReveal, setReadyToReveal] = useState<TaskTarget | null>(null);
+  const visibleChat = !loading && route === 'chat' && (!workspaceExpanded || workspaceView.selected === 'conversation') ? current?.id || '' : '';
+  useEffect(() => {
+    void call('task.visible_chat', {conversationId:visibleChat}).catch(reason => console.warn('task_visible_chat_failed', reason.message));
+  }, [visibleChat]);
   const composer = useRef<HTMLTextAreaElement>(null);
   const selectedId = host.ref<string>('navigation:selected', '');
   const loadGeneration = useRef(0);
@@ -198,8 +205,8 @@ export function useWorkbenchController() {
           render_messages: prepend(older.render_messages, previous.render_messages), message_positions: { ...older.message_positions, ...previous.message_positions } };
       });
       setEvents(previous => mergeEvents(unwrapEvents(older.events || []), previous));
-      requestAnimationFrame(() => { if (element) element.scrollTop = oldTop + element.scrollHeight - oldHeight; });
-    } catch (failure) { error((failure as Error).message); } finally { setOlderLoading(false); }
+      if (!pendingReveal.current) requestAnimationFrame(() => { if (element) element.scrollTop = oldTop + element.scrollHeight - oldHeight; });
+    } catch (failure) { pendingReveal.current = null; error((failure as Error).message); } finally { setOlderLoading(false); }
   }
   function draftSummaries(items: Conversation[]) {
     return items.map(item => {
@@ -398,19 +405,35 @@ export function useWorkbenchController() {
       }
       if (selectedId.current !== id || generation !== loadGeneration.current) {restored.forEach(item=>releaseNativePreview(item.file));return;}
       setEditors(restored); setActiveFile(restored.find(e => e.file.path === value.view?.activeFile)?.file.path || restored[0]?.file.path || '');
-      nearBottom.current = !value.view?.scrollTop;
-      requestAnimationFrame(() => { if (scroll.current && value.view?.scrollTop) scroll.current.scrollTop = value.view.scrollTop; });
+      nearBottom.current = !pendingReveal.current && !value.view?.scrollTop;
+      if (!pendingReveal.current && value.view?.scrollTop) requestAnimationFrame(() => {
+        if (scroll.current && selectedId.current === id && !pendingReveal.current) scroll.current.scrollTop = value.view!.scrollTop;
+      });
     }
     void refreshFiles(id);
   }
-  async function switchConversation(id: string) {
+  async function switchConversation(id: string, target?: TaskTarget) {
     if (!await leaveManagement.current()) return;
-    if (id === selectedId.current) { setRoute('chat'); return; }
+    pendingReveal.current = target || null;
+    setReadyToReveal(null);
+    if (target) nearBottom.current = false;
+    if (id === selectedId.current) {
+      setRoute('chat');
+      if (target) {
+        setWorkspaceExpanded(false);
+        try {
+          await loadConversation(id, true);
+          if (pendingReveal.current === target) setReadyToReveal(target);
+        } catch (failure) { pendingReveal.current = null; error((failure as Error).message); }
+      }
+      return;
+    }
     try {
       await saveDraft(); await saveView();
       selectedId.current = id; setLoading(true); setRoute('chat'); setInteraction(null); setEvents([]); setWorkspaceExpanded(false);
       await loadConversation(id);
-    } catch (failure) { error((failure as Error).message); } finally { setLoading(false); }
+      if (target && pendingReveal.current === target && selectedId.current === id) setReadyToReveal(target);
+    } catch (failure) { pendingReveal.current = null; error((failure as Error).message); } finally { setLoading(false); }
   }
   async function newConversation(workspace?: string, homeSource?: string) {
     const fromSameHome = () => homeSource === undefined || (
@@ -418,6 +441,7 @@ export function useWorkbenchController() {
       !host.get(host.sessionKey('sending', homeSource), false) && !isActive(conversationAt(host, homeSource)?.run?.status)
     );
     if (!await leaveManagement.current() || !fromSameHome()) return;
+    pendingReveal.current = null;
     await saveDraft(homeSource); await saveView(homeSource);
     if (!fromSameHome()) return;
     const sourceId = selectedId.current;
@@ -496,11 +520,46 @@ export function useWorkbenchController() {
     const timer = setTimeout(() => { void saveView().catch(failure => error('工作区草稿尚未保存：' + failure.message)); }, 500);
     return () => clearTimeout(timer);
   }, [editors, activeFile, workspaceOpen, workspaceView, creationOpen, creationTab, creationScope, saveView, error, loading]);
-  useLayoutEffect(() => { if (nearBottom.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; }, [events, current?.messages, interaction, workspaceChanges?.data]);
+  useLayoutEffect(() => { if (!pendingReveal.current && nearBottom.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; }, [events, current?.messages, interaction, workspaceChanges?.data]);
+  useLayoutEffect(() => {
+    const target = pendingReveal.current, viewport = scroll.current;
+    if (!target || target !== readyToReveal || !viewport || current?.id !== target.conversationId || visibleChat !== current.id || olderLoading) return;
+    const run = CSS.escape(target.runId);
+    if (target.kind === 'failed' && current.run?.id !== target.runId) {
+      // A later run owns the chat's inline recovery controls. Open the original run's record.
+      pendingReveal.current = null;
+      setReadyToReveal(null);
+      setWorkspaceOpen(true);
+      changeWorkspace({selected:'tasks', tasksPinned:true, task:{section:'calls', runId:target.runId}});
+      return;
+    }
+    const section = Array.from(viewport.querySelectorAll<HTMLElement>(`[data-notice-run="${run}"]`)).at(-1);
+    const request = target.requestId && viewport.querySelector<HTMLElement>(`[data-notice-request="${CSS.escape(target.requestId)}"]`);
+    const failure = target.kind === 'failed' && viewport.querySelector<HTMLElement>(`[data-failed-run="${run}"]`);
+    const anchor = request || failure || section?.querySelector<HTMLElement>(':scope > .message') || section;
+    if (!anchor && current.has_more) { void loadOlder(); return; }
+    pendingReveal.current = null;
+    setReadyToReveal(null);
+    if (anchor) {
+      nearBottom.current = false;
+      anchor.scrollIntoView({block:'start'});
+    } else error('已打开目标聊天，未找到这轮任务的位置。');
+  }, [current, visibleChat, olderLoading, events, readyToReveal]);
 
   useEffect(() => window.cowork.onEvents((batch: HostEvent[]) => {
     receiveEvents(host,batch);
     for (const event of batch) {
+      if (event.event === 'task_unread') host.set('task:unread', event.data);
+      if (event.event === 'task_notification_open') void switchConversation(event.data.conversationId, event.data);
+      const task = noticeForEvent(event);
+      if (task) {
+        if ('requestId' in task && task.requestId &&
+            host.get<{request_id?:string} | null>(host.sessionKey('interaction',task.conversationId),null)?.request_id !== task.requestId) continue;
+        const chats = host.get<Conversation[]>('conversations', []);
+        const chat = conversationAt(host, task.conversationId) || chats.find(item => item.id === task.conversationId)
+          || host.get<Conversation[]>('sidebar:conversations', []).find(item => item.id === task.conversationId);
+        void call('task.notify', {...task, title:chat?.display_title || chat?.title || 'Cowork 任务'}).catch(reason => console.warn('task_notify_failed', task.runId, reason.message));
+      }
       presentOpenedBrowser(host,event,emptyWorkspace);
       if (event.event === 'review_changed' && event.conversation_id && event.data?.open) {
         const cid = event.conversation_id, review = event.data.id;
@@ -521,7 +580,10 @@ export function useWorkbenchController() {
         void refreshList().catch(failure => error(failure.message));
         if (event.event === 'conversation_changed' && event.conversation_id === selectedId.current) void loadConversation(event.conversation_id!, true).catch(failure => error(failure.message));
       }
-      if (event.event === 'run_error' && event.conversation_id === selectedId.current) { error(event.error!); void loadConversation(event.conversation_id!, true); }
+      if (event.event === 'run_error' && event.conversation_id === selectedId.current) {
+        // The chat renders the persisted failure and its recovery actions inline.
+        void loadConversation(event.conversation_id!, true).catch(failure => error(failure.message));
+      }
     }
   }), [refreshList, receiveSidebar, error]);
 
@@ -824,6 +886,7 @@ export function useWorkbenchController() {
 
   async function goRoute(next: string) {
     if (next !== route && !await leaveManagement.current()) return;
+    if (next !== 'chat') pendingReveal.current = null;
     try {
       if (next === 'plugins') { host.set('management:tab:capabilities', 'plugins'); next = 'capabilities'; }
       if (next === 'multimedia') { host.set('management:tab:capabilities', 'skills'); host.set('management:skill','multimedia'); next = 'capabilities'; }

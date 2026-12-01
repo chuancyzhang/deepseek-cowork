@@ -20,6 +20,7 @@
   white-space: nowrap;
 }
 .sidebar .history-row > .row-more {width: 23px; padding-inline: 3px}
+.sidebar .completion-dot {width:6px; height:6px; flex:none; border-radius:50%; background:var(--link)}
 
 .sidebar-group-heading {
   display: flex;

@@ -1,4 +1,5 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, protocol, Tray, net, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, protocol, Tray, net, clipboard, Notification } = require('electron');
+const { TaskNotifications } = require('./task-notifications.cjs');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
@@ -50,6 +51,17 @@ for (const method of ['modes.list', 'modes.enable', 'creation.candidate']) allow
 allowed.add('visualization.get'); allowed.add('visualization.state');
 for (const method of ['workbench.list', 'workbench.profiles', 'workbench.open', 'workbench.close', 'workbench.control', 'workbench.read', 'workbench.input', 'workbench.reply', 'workbench.resize', 'workbench.activate', 'file.save_copy']) allowed.add(method);
 let window, backend, plugins, tray, browserHost, creationPreview, quitting = false, quitPending = false, uiReady = false;
+const taskNotifications = new TaskNotifications({
+  background: () => !window?.isVisible() || window.isMinimized() || !window.isFocused(),
+  create: options => process.platform === 'win32' && Notification.isSupported()
+    ? new Notification({...options, icon:path.join(root, app.isPackaged ? 'logo.ico' : 'images/logo.ico')}) : null,
+  open: task => {
+    if (window.isMinimized()) window.restore();
+    window.show(); window.focus();
+    publish({event:'task_notification_open', data:task});
+  },
+  changed: unread => publish({event:'task_unread', data:unread}),
+});
 let filePreviewGeneration = 0;
 function releaseFilePreviews() {
   filePreviewGeneration++;
@@ -135,8 +147,9 @@ async function createWindow() {
     Menu.buildFromTemplate(actions).popup({window, frame:params.frame || undefined});
   });
   window.webContents.on('did-start-loading', () => { uiReady = false; startup.ready = false; });
+  window.on('focus', () => taskNotifications.readVisible());
   window.webContents.on('did-start-navigation', details => {
-    if (details.isMainFrame && !details.isSameDocument) releaseFilePreviews();
+    if (details.isMainFrame && !details.isSameDocument) { releaseFilePreviews(); taskNotifications.view(''); }
   });
   window.webContents.on('render-process-gone', releaseFilePreviews);
   window.webContents.on('will-navigate', (event, url) => { if (url !== entry) event.preventDefault(); });
@@ -158,7 +171,28 @@ async function createWindow() {
   await window.loadURL(entry);
 }
 const packagedRuntime = process.platform === 'win32' && app.isPackaged && path.basename(process.execPath).toLowerCase() === 'cowork-app.exe';
-if (packagedRuntime) app.setAppUserModelId('DeepSeek.Cowork');
+const windowsAppId = 'DeepSeek.Cowork';
+if (packagedRuntime) {
+  app.setAppUserModelId(windowsAppId);
+  app.setToastActivatorCLSID('{D62CF08A-094B-47A2-9501-9EBD0D492D9B}');
+}
+async function registerNotificationShortcut() {
+  // The ZIP distribution has no installer to register its Start menu identity.
+  const folder = path.join(app.getPath('appData'), 'Microsoft/Windows/Start Menu/Programs/DeepSeek Cowork');
+  const shortcut = path.join(folder, 'DeepSeek Cowork.lnk');
+  const launcher = path.join(startup.installDir, 'deepseek-cowork.exe');
+  await fs.mkdir(folder, {recursive:true});
+  let existing;
+  try { await fs.access(shortcut); existing = shell.readShortcutLink(shortcut); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const clsid = app.toastActivatorCLSID;
+  if (existing?.target === launcher && existing.appUserModelId === windowsAppId &&
+      existing.toastActivatorClsid?.toLowerCase() === clsid.toLowerCase()) return;
+  if (!shell.writeShortcutLink(shortcut, existing ? 'update' : 'create',
+    {target:launcher, icon:launcher, iconIndex:0, appUserModelId:windowsAppId, toastActivatorClsid:clsid})) {
+    throw new Error('Windows 通知快捷方式写入失败。');
+  }
+}
 function forwardUpdateLaunch() {
   if (!packagedRuntime) return false;
   const active = path.join(startup.installDir,'.cowork-update','active.json');
@@ -195,6 +229,7 @@ else {
     void startup.flush().catch(error=>publish({event:'service_error',error:error.message}));
   });
   app.whenReady().then(async () => {
+    if (packagedRuntime) await registerNotificationShortcut().catch(error => console.warn('task_notification_registration_failed', error.message));
     protocol.handle('cowork-local', request => fileHost.response(request, net.fetch));
     protocol.handle('cowork-editor', async request => {
       const url = new URL(request.url);
@@ -254,6 +289,12 @@ else {
     ipcMain.handle('cowork:call', async (event, method, params = {}) => {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== entry) throw new Error('无效的界面连接。');
       if (typeof method !== 'string' || typeof params !== 'object' || params === null) throw new Error('无效请求。');
+      if (method === 'task.notify') return taskNotifications.receive(params);
+      if (method === 'task.visible_chat') {
+        taskNotifications.view(params.conversationId);
+        publish({event:'task_unread', data:taskNotifications.snapshot()});
+        return;
+      }
       if (method === 'media.preview') {
         const generation = filePreviewGeneration;
         const file = await backend.call(method, params);

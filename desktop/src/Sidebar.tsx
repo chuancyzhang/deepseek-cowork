@@ -107,6 +107,10 @@ function organize(conversations: Conversation[], supplemental: Conversation[], c
 }
 
 export default function Sidebar(props: Props) {
+  const [unread] = useHostField<Record<string,string>>('task:unread', {});
+  const hasCompletion = (chat:Conversation) => Boolean(unread[chat.id]) && !props.running.has(chat.id);
+  const completionDot = <i className="completion-dot" role="img" aria-label="任务已完成，尚未查看" title="任务已完成，尚未查看"/>;
+  const inProject = (chat:Conversation) => !chat.meta.archived && !chat.meta.pinned && !props.layout?.chats[chat.id];
   const host = useHost();
   const [archive, setArchive] = useState(false);
   const [expanded, setExpanded] = useHostField<Record<string, boolean>>('sidebar:expanded', {});
@@ -282,6 +286,7 @@ export default function Sidebar(props: Props) {
         onClick={() => props.onSelect(chat.id)}>
         {props.running.has(chat.id) ? <LoaderCircle size={14} className="spin" aria-label="正在运行"/> : chat.meta.pinned && !archive ? <Pin size={14}/> : <MessageSquare size={14}/>}
         <span>{label}</span>
+        {hasCompletion(chat) && completionDot}
         {time && <time className="history-time" dateTime={time.iso} title={time.full} aria-label={'最近更新 ' + time.full}>{time.label}</time>}
       </button>
       {more(item, label + ' 聊天操作')}
@@ -289,7 +294,7 @@ export default function Sidebar(props: Props) {
   }
   function projectRow(project: Project) {
     const item = {kind: 'project', project} as const, entry = entryOf(item), key = entryKey(entry);
-    const chats = archive ? project.sessions : project.sessions.filter(chat => !chat.meta.archived && !chat.meta.pinned && !props.layout?.chats[chat.id]);
+    const chats = archive ? project.sessions : project.sessions.filter(inProject);
     const open = expanded[key] ?? chats.some(chat => chat.id === props.selected);
     const newChatLabel = '在「' + project.name + '」中新建聊天';
     return <section className="project-group" key={key}>
@@ -298,6 +303,7 @@ export default function Sidebar(props: Props) {
         <button title={project.name + '\n' + project.path} aria-expanded={open} onClick={() => setOpen(key, !open)}
           onPointerDown={event => {if (groups.length && !archive) drag.press(event, {entry, label: project.name});}}>
           {open ? <FolderOpen size={15}/> : <Folder size={15}/>}<span>{project.name}</span>
+          {!open && chats.some(hasCompletion) && completionDot}
         </button>
         {more(item, project.name + ' 项目操作')}
         {!archive && <button className="project-new-chat icon-button" title={newChatLabel} aria-label={newChatLabel}
@@ -363,6 +369,7 @@ export default function Sidebar(props: Props) {
               <div className="sidebar-group-heading" data-sidebar-group={group.id}>
                 <button aria-expanded={open} title={group.name} onClick={() => setOpen(key, !open)}>
                   {open ? <ChevronDown size={13}/> : <ChevronRight size={13}/>}<span>{group.name}</span>
+                  {!open && (entries.chats.some(hasCompletion) || entries.projects.some(project => project.sessions.some(chat => inProject(chat) && hasCompletion(chat)))) && completionDot}
                 </button>
               </div>
               {open && <div className="sidebar-group-members">

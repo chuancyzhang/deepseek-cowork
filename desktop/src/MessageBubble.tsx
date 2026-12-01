@@ -255,7 +255,7 @@ export function GenerationTaskStatus({task, statusLabel = '正在处理', durati
 }
 
 type ProcessScrollSnapshot = {viewport: HTMLElement; anchor: Element; top: number} | null;
-class ProcessScrollAnchor extends Component<{open: boolean; children: ReactNode}> {
+class ProcessScrollAnchor extends Component<{open: boolean; runId?:string; children: ReactNode}> {
   private section = createRef<HTMLElement>();
   getSnapshotBeforeUpdate(previous: Readonly<{open: boolean; children: ReactNode}>): ProcessScrollSnapshot {
     if (!previous.open || this.props.open) return null;
@@ -272,7 +272,7 @@ class ProcessScrollAnchor extends Component<{open: boolean; children: ReactNode}
   componentDidUpdate(_previous: unknown, _state: unknown, snapshot: ProcessScrollSnapshot) {
     if (snapshot) snapshot.viewport.scrollTop += snapshot.anchor.getBoundingClientRect().top - snapshot.top;
   }
-  render() {return <section className="assistant-turn" ref={this.section}>{this.props.children}</section>;}
+  render() {return <section className="assistant-turn" data-notice-run={this.props.runId} ref={this.section}>{this.props.children}</section>;}
 }
 
 export function AssistantTurn({messages, cid, active, onAction, onFile, timing, activeRun, interactionRun = activeRun, showDuration = true, stopped = false, statusLabel = '正在处理', questions = [], onInteractionDone = () => {}, reviewTask, onHistory, onHistoryRetry, readOnly = false, videoFiles, videoTasks, parallelProgress}: {
@@ -366,7 +366,7 @@ export function AssistantTurn({messages, cid, active, onAction, onFile, timing, 
       {toolQuestions.map(questionRow)}
     </ToolProcess>;
   }
-  return <ProcessScrollAnchor open={hasProcess && open}>
+  return <ProcessScrollAnchor open={hasProcess && open} runId={toolRunId(messages[0],timing?.id,activeRun) || questions[0]?.runId}>
     {expert && !readOnly && <div className="assistant-name">{expert.meta?.conversation_agent?.name || expert.meta?.ui_conversation_agent?.name}</div>}
     {(hasProcess || task) && <div className="reply-process">
       {task ? <GenerationTaskStatus task={task} statusLabel={statusLabel} duration={duration} expanded={open} toggle={hasProcess && !pending ? () => setExpanded(!open) : undefined}/>

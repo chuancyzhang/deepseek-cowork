@@ -332,7 +332,7 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
             {videoLayout.hasOtherTasks && <Suspense fallback={null}><ChatMediaTasks key={cid} {...mediaProps}/></Suspense>}
             {active && !activeGroup && (reviewTask ? <GenerationTaskStatus task={reviewTask} statusLabel={runLabel} waiting={current?.run?.status === 'queued'}/> : <RunStatus label={runLabel}/>)}
             {userStopped && !stoppedGroup && <RunStatus label="已停止"/>}
-            {failedRun && <div className="run-error">
+            {failedRun && <div className="run-error" data-failed-run={failedRun.id}>
               <span>{failedRun.status === 'interrupted' ? '任务意外中断' : '这次任务未完成'}</span>
               <p>{adjustTarget ? '已保存聊天和已有内容。可在用量详情中把下次目标调到 1M，再继续这个任务。'
                 : contextRecovery === 'new_chat' ? '当前内容超过模型可用长度，聊天已保留。可以新建聊天，或减少本次材料后再试。'

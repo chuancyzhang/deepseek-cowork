@@ -2,6 +2,14 @@ const electron=require('electron'),Module=require('node:module');
 const {app,Menu,screen}=electron,fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict');
 const {pathToFileURL}=require('node:url');
 const originalLoad=Module._load;
+const {EventEmitter}=require('node:events');
+const taskBanners=[];
+class TestNotification extends EventEmitter {
+  static isSupported(){return true;}
+  constructor(options){super();this.options=options;}
+  show(){taskBanners.push(this);}
+  close(){this.closed=true;this.emit('close',{reason:'applicationHidden'});}
+}
 let selectedFolder;
 const dialog=Object.create(electron.dialog);
 dialog.showOpenDialog=(...args)=>selectedFolder
@@ -15,7 +23,8 @@ class HiddenWindow extends electron.BrowserWindow {
   constructor(options){super({...options,show:false,webPreferences:{...options.webPreferences,offscreen:!process.env.COWORK_NAVIGATION_NATIVE,backgroundThrottling:false}});}
   show(){if(process.env.COWORK_NAVIGATION_NATIVE)super.showInactive();} showInactive(){this.show();}
 }
-Module._load=function(name,...rest){return name==='electron'?{...electron,dialog,shell,BrowserWindow:HiddenWindow}:originalLoad.call(this,name,...rest);};
+Module._load=function(name,...rest){return name==='electron'?{...electron,dialog,shell,BrowserWindow:HiddenWindow,
+  ...(process.env.COWORK_TEST_TASK_NOTICES ? {Notification:TestNotification} : {})}:originalLoad.call(this,name,...rest);};
 app.commandLine.appendSwitch('disable-gpu');
 const {Backend}=require('../electron/backend.cjs'),originalCall=Backend.prototype.call;
 let window,backend,slowSearch,fastSearch,searchFailure=false,taskReadRelease,stopFailure=false,browserHost;
@@ -611,8 +620,89 @@ app.once('browser-window-created',(_event,win)=>{
   window=win;win.webContents.on('console-message',details=>{if(details.level==='error')errors.push(details.message);});
   win.webContents.once('did-finish-load',()=>void run().then(()=>finish(0)).catch(async error=>{console.error(error.stack,errors);await snap('failure');await finish(1);}));
 });
+async function checkTaskNotifications(){
+  let focused=true;
+  window.isVisible=()=>true;window.isMinimized=()=>false;window.isFocused=()=>focused;
+  const create=async(title)=>{
+    const chat=await rpc('conversation.create');
+    await rpc('conversation.rename',{conversation_id:chat.id,title});
+    return chat.id;
+  };
+  const a=await create('整理本周会议记录'),b=await create('多工作区项目方案评估与设计');
+  const row=label=>`[...document.querySelectorAll('.history-select')].find(el=>el.textContent.includes(${JSON.stringify(label)}))`;
+  const first=row('整理本周会议记录'),second=row('多工作区项目方案评估与设计');
+  const send=event=>window.webContents.send('cowork:events',[event]);
+  function runtime(type,runId,status,data){
+    const run={id:runId,conversation_id:b,message_id:'prompt',status,error:'',created_at:5,updated_at:6};
+    runs.set(b,run);
+    send({event:'runtime',conversation_id:b,run_id:runId,run,data:{type,run_id:runId,data}});
+  }
+  const messages=[
+    {id:'prompt',role:'user',content:'请评估多工作区项目方案。',meta:{turn_id:'finished'}},
+    {id:'result',role:'assistant',content:'建议按项目分别保存工作目录。\n\n'.repeat(85),meta:{turn_id:'finished'}},
+  ];
+  const meeting=[{id:'meeting',role:'user',content:'整理本周会议记录。'}];
+  snapshots.set(a,{messages:meeting,render_messages:meeting,has_messages:true});
+  snapshots.set(b,{messages,render_messages:messages,has_messages:true});
+  send({event:'conversation_list_changed'});
+  await until('Boolean('+first+' && '+second+')');
+  await read(first+'.click()');
+  await until('document.querySelector(".title-button")?.textContent==="整理本周会议记录" && !!document.querySelector("[aria-label=消息输入]")');
+  await fill('[aria-label="消息输入"]','继续整理会议决定');
+  focused=false;
+  runtime('final','finished','completed');
+  await until(second+'.querySelector(".completion-dot") !== null');
+  assert.equal(taskBanners.length,1);
+  assert.equal(taskBanners[0].options.title,'多工作区项目方案评估与设计');
+  runtime('final','finished','completed');
+  focused=true;window.emit('focus');
+  await snap('task-completion-sidebar','.sidebar [aria-label="最近"]',0);
+  assert.ok(await read(second+'.querySelector(".completion-dot") !== null'));
+  taskBanners[0].emit('close',{reason:'timedOut'});
+  taskBanners[0].emit('click');
+  await until('document.querySelector(".title-button")?.textContent==="多工作区项目方案评估与设计" && !!document.getElementById("message-result")');
+  await until(second+'.querySelector(".completion-dot") === null');
+  await until('Math.abs(document.getElementById("message-result").getBoundingClientRect().top-document.querySelector(".message-scroll").getBoundingClientRect().top)<10');
+  focused=false;
+  runtime('final','second-run','completed');
+  await until(second+'.querySelector(".completion-dot") !== null');
+  focused=true;window.emit('focus');
+  await until(second+'.querySelector(".completion-dot") === null');
+  assert.ok(taskBanners[1].closed);
+  await read('document.querySelector(".chat-header-tools [aria-label=工作区]").click()');
+  await until('!!document.querySelector("[title=展开工作区]")');
+  await read('document.querySelector("[title=展开工作区]").click()');
+  await until('getComputedStyle(document.querySelector(".conversation")).display==="none"');
+  runtime('final','covered-result','completed');
+  await until(second+'.querySelector(".completion-dot") !== null');
+  await read('document.querySelector("[title=恢复分栏]").click()');
+  await until(second+'.querySelector(".completion-dot") === null');
+  await read(first+'.click()');
+  await until('document.querySelector("[aria-label=消息输入]")?.value==="继续整理会议决定"');
+  runtime('final','foreground-result','completed');
+  await until(second+'.querySelector(".completion-dot") !== null');
+  await rpc('settings.theme',{theme:'dark'});
+  await until('document.documentElement.dataset.theme==="dark"');
+  await snap('task-completion-sidebar-dark','.sidebar [aria-label="最近"]',0);
+  assert.equal(await read(`getComputedStyle((${second}).querySelector('.completion-dot')).width`),'6px');
+  const groupId=require('node:crypto').randomUUID().replaceAll('-','');
+  await rpc('sidebar.create_group',{group_id:groupId,name:'产品评审',entry:{kind:'chat',id:b}});
+  const group=`document.querySelector('[data-sidebar-group="${groupId}"] > button')`;
+  await until(group+'?.querySelector(".completion-dot") != null');
+  await read(group+'.click()');
+  await until(second+'?.querySelector(".completion-dot") != null');
+  runtime('turn_started','next-run','running');
+  await until(second+'.querySelector(".completion-dot") === null');
+  focused=false;
+  runtime('interaction_request','next-run','running',{kind:'approval',request_id:'approval'});
+  send({event:'run_error',conversation_id:b,run_id:'next-run',error:'测试异常'});
+  runtime('final','next-run','failed');
+  await wait(()=>taskBanners.length===4);
+  assert.deepEqual(taskBanners.map(item=>item.options.body),['任务已完成','任务已完成','需要你确认后继续','这次任务未完成']);
+}
 async function run(){
   await until('!!document.querySelector(".new-chat")');
+  if(process.env.COWORK_TEST_TASK_NOTICES){await checkTaskNotifications();console.log('TASK_NOTICES_OK');return;}
   if(process.env.COWORK_NAVIGATION_PROJECT_FOLDERS_ONLY){await checkWorkspaceFolders();assert.deepEqual(errors,[]);console.log('PROJECT_FOLDERS_OK');return;}
   if(process.env.COWORK_NAVIGATION_ENTERPRISE_LOGIN_ONLY){
     await checkEnterpriseLogin();

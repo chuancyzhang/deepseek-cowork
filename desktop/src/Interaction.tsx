@@ -148,7 +148,7 @@ export default function Interaction({ request, outcome, conversationId, active, 
         text: answerText(answered.answers?.[question.id], question.options),
       })) : [{id: request.request_id, question: request.message || title, text: selectedAnswer}];
       const recorded = answers.filter(answer => answer.text.trim());
-      if (recorded.length) return <div className="interaction-answers" role="group" aria-label="已提交的问卷回答">
+      if (recorded.length) return <div className="interaction-answers" data-notice-request={request.request_id} role="group" aria-label="已提交的问卷回答">
         {questionnaire && context && <p className="interaction-context">{context}</p>}
         {recorded.map(({id, question, text}) => <div className="interaction-answer" key={id}>
           <div className="message-body">
@@ -166,7 +166,7 @@ export default function Interaction({ request, outcome, conversationId, active, 
     const savedDraftAnswer = request.kind === 'multi_choice'
       ? optionLabels({selected_options: draft.selections}, request.options) : optionLabel(draft.text, request.options);
 
-    return <details className="interaction-receipt">
+    return <details className="interaction-receipt" data-notice-request={request.request_id}>
       <summary>{submitted && <Check size={14}/>}<span>{summary}</span><ChevronDown size={13}/></summary>
       {request.message && <p>{request.message}</p>}
       {waitingForResponse ? <p>正在读取提交的回答…</p> : questionnaire ? rows.map(({question, selected, text}) => (
@@ -191,7 +191,7 @@ export default function Interaction({ request, outcome, conversationId, active, 
   }
 
   const complete = rows.filter(row => row.selected || row.text.trim()).length;
-  return <section className={approval ? 'interaction' : 'interaction questionnaire'} aria-label={title} ref={card}>
+  return <section className={approval ? 'interaction' : 'interaction questionnaire'} data-notice-request={request.request_id} aria-label={title} ref={card}>
     <div className="interaction-title">{title}</div>
     {context && <p>{context}</p>}
     {approval ? <div className="button-row">

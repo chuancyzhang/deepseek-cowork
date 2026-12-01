@@ -75,6 +75,30 @@ class ExecutionAuthorizationTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         request.assert_not_called()
 
+    def test_multi_folder_external_write_uses_only_the_current_approval(self):
+        second = os.path.join(self.temp.name, "second")
+        os.mkdir(second)
+        context = {**self.context, "run_context": {"workspace_roots": [self.workspace, second]}}
+        original = os.path.join(self.temp.name, "note.txt")
+        renamed = os.path.join(self.temp.name, "renamed.txt")
+        operations = [
+            ("apply_patch", {"patch": f"*** Begin Patch\n*** Add File: {original}\n+note\n*** End Patch"}),
+            ("workspace_rename_path", {"old_path": original, "new_path": renamed}),
+            ("workspace_delete_path", {"path": renamed}),
+        ]
+        for tool, args in operations:
+            with self.subTest(tool=tool):
+                manager = self.manager(tool, getattr(self.files, tool))
+                with patch("core.interaction.interaction_service.create_request",
+                           return_value={"approved": False, "status": "completed"}):
+                    self.assertEqual(manager.call_tool(tool, args, context)["authorization_status"], "denied")
+                with self.approve() as approve:
+                    result = manager.call_tool(tool, args, context)
+                self.assertTrue(result["ok"], result)
+                approve.assert_called_once()
+        self.assertFalse(os.path.exists(original))
+        self.assertFalse(os.path.exists(renamed))
+
     def test_only_builtin_review_handler_is_a_control_operation(self):
         from core.execution_authorization import trusted_kind
         path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "skills", "skill_builder", "impl.py")

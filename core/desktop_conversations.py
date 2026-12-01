@@ -210,7 +210,7 @@ class ConversationActions:
             else:
                 root = Path(params["path"]).expanduser().resolve()
                 if not root.is_dir():
-                    raise ValueError(f"工作目录不存在或不可用：{root}")
+                    raise ValueError(f"工作目录不存在或不可用：{params['path']}")
             try:
                 if not managed and "workspace_roots" in params and any(Path(p["path"]) == root for p in self.config.get_projects()):
                     raise ValueError("此主文件夹已关联项目。请编辑已有项目，或选择其他主文件夹。")

@@ -57,7 +57,10 @@ export default function ProjectDialog({root, project, onClose, onSave, confirm}:
   return <Dialog title={project ? '编辑项目' : '新建项目'} className="project-dialog" onClose={() => void close()}>
     <form onSubmit={event => {event.preventDefault(); void save();}}>
       <label>项目名称<input ref={nameInput} required maxLength={60} value={name} readOnly={!!busy} placeholder="输入项目名称"
-        onChange={event => setName(event.target.value)}/></label>
+        onChange={event => {
+          setName(event.target.value);
+          if (!rowError && (error.includes('项目名称') || error.startsWith('默认位置已有同名文件夹'))) setError('');
+        }}/></label>
       <div className="project-directory">
         <div className="project-folder-heading"><strong>工作区文件夹</strong>{folders.length > 0 && <small>{folders.length} 个</small>}</div>
         <div className="project-folder-list">

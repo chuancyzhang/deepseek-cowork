@@ -33,6 +33,7 @@ export default function Composer(props: Props) {
   const [placement, setPlacement] = useState({above:true, height:420});
   const root = useRef<HTMLDivElement>(null), latest = useRef(props); latest.current = props;
   const modelTrigger = useRef<HTMLButtonElement>(null), modelPanel = useRef<HTMLDivElement>(null);
+  const folders = useRef<HTMLDetailsElement>(null);
   const previousId = useRef(conversation?.id), hover = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lists = useRef(new Map<string, Promise<any[]>>());
   const prefs = conversation?.meta || {}, refs: any[] = prefs.conversation_refs || [], knowledge: any[] = prefs.knowledge_refs || [];
@@ -47,10 +48,24 @@ export default function Composer(props: Props) {
   function open(target: string, part = '') { clearTimeout(hover.current); lists.current.clear(); setMenu(target); setSection(part); setQuery(''); setFailure(''); }
   function enterSection(id: string) { clearTimeout(hover.current); if (id !== section) {setSection(id); setQuery('');} }
   useEffect(() => {
-    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) close(); };
+    const outside = (event: PointerEvent) => {
+      if (folders.current?.open && !folders.current.contains(event.target as Node)) folders.current.open = false;
+      if (!root.current?.contains(event.target as Node)) close();
+    };
+    const dismissFolders = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !folders.current?.open) return;
+      event.preventDefault();
+      event.stopPropagation();
+      folders.current.open = false;
+      folders.current.querySelector('summary')?.focus({preventScroll:true});
+    };
     const blur = () => close();
     document.addEventListener('pointerdown', outside); window.addEventListener('blur', blur);
-    return () => { clearTimeout(hover.current); document.removeEventListener('pointerdown', outside); window.removeEventListener('blur', blur); };
+    document.addEventListener('keydown', dismissFolders, true);
+    return () => {
+      clearTimeout(hover.current); document.removeEventListener('pointerdown', outside); window.removeEventListener('blur', blur);
+      document.removeEventListener('keydown', dismissFolders, true);
+    };
   }, []);
   useEffect(() => { if (previousId.current) close(); previousId.current = conversation?.id; }, [conversation?.id]);
   useEffect(() => {
@@ -218,7 +233,7 @@ export default function Composer(props: Props) {
       </div><div className="composer-right"><button ref={modelTrigger} className="model-trigger" aria-expanded={menu === 'model'} aria-haspopup="dialog" title={model?.label || '选择对话模型'} onClick={() => menu === 'model' ? close() : open('model')}><span>{model?.label || '选择对话模型'}{prefs.reasoning_effort ? ' · ' + prefs.reasoning_effort : ''}</span><ChevronDown size={12}/></button><button className="send-button" title={active && !text.trim() && !attachments.length ? '停止任务' : '发送消息'} disabled={sending || conversation?.run?.status === 'stopping' || !active && !text.trim() && !attachments.length} onClick={() => void (active && !text.trim() && !attachments.length ? props.stop() : props.send())}>{sending ? <LoaderCircle className="spin" size={18}/> : active && !text.trim() && !attachments.length ? <Square size={15} fill="currentColor"/> : <ArrowUp size={20}/>}</button></div></div>
     </div>
     {model?.chat_supported === false && <p className="composer-model-warning" role="alert">当前模型用于{model.purpose_label}。<button className="text-link" onClick={()=>open('model')}>请选择对话模型</button>，输入与附件会保留。</p>}
-    {!props.home && <div className="composer-footer">{roots.length > 1 ? <details className="composer-folders" key={conversation?.id}>
+    {!props.home && <div className="composer-footer">{roots.length > 1 ? <details ref={folders} className="composer-folders" key={conversation?.id}>
       <summary><Folder size={13}/>工作目录 · {folderLabel(prefs.workspace_dir, roots)} +{roots.length - 1}</summary>
       <div>{roots.map(path => <div key={path}>{path}{path === prefs.workspace_dir && <small> · 主文件夹</small>}</div>)}</div>
     </details> : <button title={prefs.workspace_dir || '聊天工作目录'} onClick={async () => {try {const path = await call<string | null>('dialog.workspace'); if (path) {const cid = await props.ensureConversation(); await call('conversation.workspace', {conversation_id: cid, path});}} catch (failure) {error((failure as Error).message);}}}><Folder size={13}/><span>工作目录 · {prefs.workspace_source === 'chat' || !prefs.workspace_dir ? '聊天工作目录' : prefs.workspace_dir.split(/[\\/]/).pop()}</span></button>}<span>Enter 发送 · Shift+Enter 换行</span></div>}

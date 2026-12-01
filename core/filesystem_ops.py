@@ -309,8 +309,9 @@ def resolve_path(
             from .turn_files import attachment_root
             allowed.append(attachment_root(context["config_manager"], context["conversation_id"]))
         workspace_abs = next((str(folder) for folder in allowed if Path(abs_path).is_relative_to(folder)), workspace_abs)
-    god_mode = _is_god_mode(context, project_scope=project_scope)
-    if not god_mode:
+    from .execution_authorization import approved_file_confirmation
+    approved_write = for_write and approved_file_confirmation(context)
+    if not _is_god_mode(context, project_scope=project_scope) and not approved_write:
         try:
             common = os.path.commonpath([workspace_abs, abs_path])
         except ValueError:

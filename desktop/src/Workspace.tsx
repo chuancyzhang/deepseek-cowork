@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, BookOpen, Check, ChevronDown, ChevronRight, FileDiff, FileText, Folder, Globe, ListChecks, Maximize2, MessageSquare, Minimize2, Pin, PinOff, Plus, RefreshCw, Search, Terminal, Users, X } from 'lucide-react';
 import type { Conversation, FileSession, TurnFile } from './types';
+import WorkspaceFolder from './WorkspaceFolder';
+import {folderLabel} from './projects';
 import PluginSlot from './plugins/PluginSlot';
 import {useHostField} from './host/context';
 import BrowserWorkspace from './BrowserWorkspace';
@@ -29,6 +31,8 @@ type Props = {
 export default function Workspace(props: Props) {
   const { conversation, value, change, expanded, editors, error } = props;
   const cid = conversation.id;
+  const roots: string[] = conversation.meta.workspace_roots || [];
+  const multi = roots.length > 1;
   const [tabs, setTabs] = useState<WorkbenchTab[]>([]), [profiles, setProfiles] = useState<{id: string; name: string}[]>([]);
   const reviews = conversation.reviews || [];
   const [address, setAddress] = useHostField('workspace:'+cid+':address',''), [shell, setShell] = useHostField('workspace:'+cid+':shell',''), [busy, setBusy] = useState(false), [loadError, setLoadError] = useState('');
@@ -133,7 +137,7 @@ export default function Workspace(props: Props) {
     ...(value.fileHistory ? [{id:'file-history',name:'文件记录',icon:<FileDiff size={14}/>,select:()=>change({selected:'file-history'}),close:()=>change({fileHistory:undefined,...(value.selected==='file-history'?returnToWorkspace:{})})}] : []),
     ...(value.libraryOpen ? [{id:'library',name:'资料库',icon:<BookOpen size={14}/>,select:()=>change({selected:'library'}),close:()=>change({libraryOpen:false,...(value.selected==='library'?returnToWorkspace:{})})}] : []),
     ...openReviews.map(item=>({id:'review:'+item.id,name:reviewTitle(item),icon:<FileText size={14}/>,select:()=>props.openReview(item.id),close:()=>change({reviewOpen:(value.reviewOpen||[]).filter(id=>id!==item.id),reviewClosed:[...new Set([...(value.reviewClosed||[]),item.id])],...(selectedReview===item.id?returnToWorkspace:{})})})),
-    ...editors.map(editor=>({id:'file:'+editor.file.path,name:editor.file.name+(editor.text!==editor.saved ? ' •' : ''),detail:editor.file.path,icon:<FileText size={14}/>,select:()=>void props.selectFile(editor.file.path),close:()=>void props.closeFile(editor.file.path)})),
+    ...editors.map(editor=>({id:'file:'+editor.file.path,name:(multi ? folderLabel(editor.file.path, editors.map(item => item.file.path)) : editor.file.name)+(editor.text!==editor.saved ? ' •' : ''),detail:editor.file.path,icon:<FileText size={14}/>,select:()=>void props.selectFile(editor.file.path),close:()=>void props.closeFile(editor.file.path)})),
     ...tabs.map(tab=>({id:'workbench:'+tab.id,name:tab.title,detail:tab.kind==='web'?tab.url:tab.cwd,icon:tab.kind==='web'?<Globe size={14}/>:<Terminal size={14}/>,select:()=>{change({selected:'workbench:'+tab.id});void call('workbench.activate',{conversation_id:cid,tab_id:tab.id}).catch(failure=>error(failure.message));},close:()=>void closeNative(tab)})),
   ];
   const fallbackTab = contentTabs[0];
@@ -186,10 +190,12 @@ export default function Workspace(props: Props) {
     <div className={'workspace-body ' + (value.filesOpen && value.filesPinned ? 'files-pinned' : '')}>
       {value.filesOpen && <PluginSlot kind="panel" target="files" scope={{conversationId:cid}}><aside data-workspace-flyout className={'file-navigator ' + (value.filesPinned ? 'pinned' : 'floating')} aria-label="工作区文件导航">
         <div className="navigator-heading"><strong>工作区文件</strong><small>{props.fileTree.files.length} 项</small><button className="icon-button" title={value.filesPinned ? '取消固定文件导航' : '固定文件导航'} onClick={() => change({filesPinned: !value.filesPinned})}>{value.filesPinned ? <PinOff size={14}/> : <Pin size={14}/>}</button></div>
-        <label className="navigator-search"><Search size={14}/><input aria-label="搜索当前目录" placeholder="搜索当前目录" value={value.fileQuery} onChange={event => change({fileQuery: event.target.value})}/></label>
-        <div className="file-location"><button className="icon-button" title="返回工作目录" onClick={() => void props.refreshFiles()}><ArrowLeft size={14}/></button><span title={props.fileTree.folder}>{props.fileTree.folder?.split(/[\\/]/).pop()}</span><button className="icon-button" title="刷新文件" onClick={() => void props.refreshFiles(cid, props.fileTree.folder)}><RefreshCw size={14}/></button></div>
-        {props.fileTree.error && <div className="inline-error" role="alert"><p>{props.fileTree.error}</p><button onClick={() => void props.refreshFiles(cid)}>重试</button><button disabled={['running','queued','stopping'].includes(conversation.run?.status || '')} onClick={async () => { try {const path = await call('dialog.workspace'); if (!path) return; await call('conversation.workspace', {conversation_id: cid, path}); await props.refreshFiles(cid);} catch (failure) {error((failure as Error).message);} }}>重新选择目录</button></div>}
-        <div className="navigator-files">{props.fileTree.files.filter((file: any) => file.name.toLocaleLowerCase().includes(value.fileQuery.toLocaleLowerCase())).map((file: any) => <button className="file-row" key={file.path} title={file.path} onClick={() => { if (file.directory) { change({fileQuery: ''}); void props.refreshFiles(cid, file.path); } else void props.openFile(file.path); }}>{file.directory ? <Folder size={15}/> : <FileText size={15}/>}<span>{file.name}</span>{file.directory && <ChevronRight size={13}/>}</button>)}</div>
+        <label className="navigator-search"><Search size={14}/><input aria-label={multi ? "筛选已展开的文件" : "搜索当前目录"} placeholder={multi ? "筛选已展开的文件" : "搜索当前目录"} value={value.fileQuery} onChange={event => change({fileQuery: event.target.value})}/></label>
+        <div className="file-location">{!multi && <button className="icon-button" title="返回工作目录" onClick={() => void props.refreshFiles()}><ArrowLeft size={14}/></button>}<span title={props.fileTree.folder}>{multi ? '工作区文件夹' : props.fileTree.folder?.split(/[\\/]/).pop()}</span><button className="icon-button" title="刷新文件" onClick={() => void props.refreshFiles(cid, props.fileTree.folder)}><RefreshCw size={14}/></button></div>
+        {props.fileTree.error && <div className="inline-error" role="alert"><p>{props.fileTree.error}</p><button onClick={() => void props.refreshFiles(cid)}>重试</button>{!multi && <button disabled={['running','queued','stopping'].includes(conversation.run?.status || '')} onClick={async () => { try {const path = await call('dialog.workspace'); if (!path) return; await call('conversation.workspace', {conversation_id: cid, path}); await props.refreshFiles(cid);} catch (failure) {error((failure as Error).message);} }}>重新选择目录</button>}</div>}
+        <div className="navigator-files">{multi ? props.fileTree.files.map((entry: any) => <WorkspaceFolder key={entry.path} cid={cid} path={entry.path}
+          name={folderLabel(entry.path, roots)} primary={entry.path === conversation.meta.workspace_dir} unavailable={entry.unavailable}
+          query={value.fileQuery} revision={props.fileTree} openFile={props.openFile}/>) : props.fileTree.files.filter((file: any) => file.name.toLocaleLowerCase().includes(value.fileQuery.toLocaleLowerCase())).map((file: any) => <button className="file-row" key={file.path} title={file.path} onClick={() => { if (file.directory) { change({fileQuery: ''}); void props.refreshFiles(cid, file.path); } else void props.openFile(file.path); }}>{file.directory ? <Folder size={15}/> : <FileText size={15}/>}<span>{file.name}</span>{file.directory && <ChevronRight size={13}/>}</button>)}</div>
         {!props.fileTree.files.length && <div className="empty-workspace"><Folder size={28}/><h3>还没有文件</h3><p>在对话中创建文件后，它们会显示在这里。</p></div>}
       </aside></PluginSlot>}
       <div className="workspace-content" hidden={expanded && value.selected === 'conversation'}>

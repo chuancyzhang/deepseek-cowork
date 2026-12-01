@@ -90,8 +90,8 @@ export function FileHistoryPanel({cid, files, selected, select, openFile}: {
   </section>;
 }
 
-export function ChangesPanel({cid, read, selection, select, openFile, refresh, error}: {
-  cid: string; read: WorkspaceChangeRead | null; selection: {path: string} | null;
+export function ChangesPanel({cid, primary, read, selection, select, openFile, refresh, error}: {
+  cid: string; primary?: string; read: WorkspaceChangeRead | null; selection: {path: string} | null;
   select: (path: string) => void; openFile: (path: string) => void; refresh: () => Promise<void>; error: (message: string) => void;
 }) {
   const selected = useRef<HTMLButtonElement>(null);
@@ -101,6 +101,7 @@ export function ChangesPanel({cid, read, selection, select, openFile, refresh, e
   useLayoutEffect(() => {selected.current?.scrollIntoView({block: 'nearest'});}, [selection, hasSelection]);
   return <section className="workspace-changes" aria-label="工作目录变更详情">
     <header className="file-toolbar">
+      {primary && <span title={primary}>主文件夹变更</span>}
       {data?.repository ? <ChangeTotals files={data.files}/> : <span>工作目录变更</span>}
       <button className="icon-button" title="刷新变更" aria-label="刷新变更" disabled={read?.pending} onClick={() => void refresh()}>
         <RefreshCw size={15} className={read?.pending ? 'spin' : undefined} aria-hidden="true"/>

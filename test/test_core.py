@@ -2304,6 +2304,19 @@ class TestAgentSystemPrompt(unittest.TestCase):
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
 
+    def test_project_roots_add_one_runtime_line_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            worker = self._build_prompt_worker(root)
+            snapshot = {"python": {}, "node": {}, "bash": {}}
+            stable = worker._build_stable_system_prompt()
+            single = worker._build_runtime_context_prompt(snapshot)
+            other = os.path.join(root, "examples")
+            worker.run_context["workspace_roots"] = [other, root]
+            line = "其他工作区文件夹: " + json.dumps([other], ensure_ascii=False)
+            multi = worker._build_runtime_context_prompt(snapshot)
+            self.assertEqual(multi, single.replace("当前工作区: " + root, "当前工作区: " + root + "\n" + line))
+            self.assertEqual(worker._build_stable_system_prompt(), stable)
+
     def test_wecom_selection_only_changes_append_only_runtime_context(self):
         temp_dir = tempfile.mkdtemp()
         try:

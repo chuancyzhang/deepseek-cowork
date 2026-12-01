@@ -141,6 +141,8 @@ def run_context(service, cid, payload, profile):
     if meta.get("ppt_agent_mode") or preferences.get("ppt_agent_mode"):
         context["ppt_agent_mode"] = True
         log.info("ppt_assistant_retired session=%s next_turn=ordinary_chat", cid)
+    if len(meta.get("workspace_roots", [])) > 1 and not binding:
+        context["workspace_roots"] = meta["workspace_roots"]
     if meta.get("creation_session"):
         context["creation_session"] = True
     return normalize_run_context(context)

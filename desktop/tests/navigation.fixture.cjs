@@ -5,7 +5,7 @@ const originalLoad=Module._load;
 let selectedFolder;
 const dialog=Object.create(electron.dialog);
 dialog.showOpenDialog=(...args)=>selectedFolder
-  ? Promise.resolve({canceled:false,filePaths:[selectedFolder]}) : electron.dialog.showOpenDialog(...args);
+  ? Promise.resolve({canceled:false,filePaths:[selectedFolder].flat()}) : electron.dialog.showOpenDialog(...args);
 const openedFolders=[], openedBrowserUrls=[];
 const shell=Object.create(electron.shell);
 shell.openPath=async target=>{openedFolders.push(target);return '';};
@@ -263,7 +263,7 @@ async function checkHomeProjectMenu() {
   await clickText('.home-project-menu button','新建项目');
   await until('document.activeElement===document.querySelector(".project-dialog input")');
   await fill('.project-dialog input','首页示例项目');
-  await clickText('.project-dialog button','保存');
+  await clickText('.project-dialog button','创建项目');
   await until('!document.querySelector(".project-dialog") && document.querySelector(".home-project-trigger")?.textContent==="首页示例项目"');
   assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'切换项目后保留这条草稿');
 }
@@ -512,17 +512,28 @@ async function checkSidebar() {
   assert.equal(await read(`getComputedStyle(document.querySelector(${JSON.stringify(projectActions)})).opacity`),'1');
   await read('document.activeElement?.blur()');
   command('add-project');await until('document.activeElement===document.querySelector(".project-dialog input")');
-  await fill('.project-dialog input','cross-platform-cowork');await snap('new-project');
-  await clickText('.project-dialog button','保存');
+  await fill('.project-dialog input','cross-platform-cowork');await snap('empty-project');
+  await clickText('.project-dialog button','创建项目');
   await until('!!document.querySelector("[title=\\"cross-platform-cowork 项目操作\\"]")');
   const root=(await rpc('settings.get')).project_workspace_root;
   assert.equal((await fs.stat(path.join(root,'cross-platform-cowork'))).isDirectory(),true);
   command('add-project');await until('document.activeElement===document.querySelector(".project-dialog input")');
   selectedFolder=path.join(process.env.COWORK_APP_DATA_DIR,'客户资料');
   await fs.mkdir(selectedFolder);
-  await clickText('.project-dialog button','关联本机文件夹…');
+  assert.equal(await read('(()=>{const style=getComputedStyle(document.querySelector(".project-folder-add"));return style.opacity!=="0" && style.pointerEvents!=="none"})()'),true);
+  await clickText('.project-dialog button','添加文件夹…');
   await until('document.querySelector(".project-dialog input")?.value==="客户资料"');
-  await clickText('.project-dialog button','保存');
+  const primaryFolder=selectedFolder, examplesFolder=path.join(primaryFolder,'examples');
+  await fs.mkdir(examplesFolder);
+  selectedFolder=[primaryFolder,examplesFolder];
+  await clickText('.project-dialog button','添加文件夹…');
+  await until('document.querySelectorAll(".project-directory-row").length===2');
+  await clickText('.project-dialog button','设为主文件夹');
+  await until('!!document.querySelectorAll(".project-row-actions")[1].querySelector("span")');
+  await snap('new-project','.project-dialog');
+  await read('document.querySelectorAll(".project-row-actions")[1].querySelector("button[aria-label]").click()');
+  selectedFolder=primaryFolder;
+  await clickText('.project-dialog button','创建项目');
   await until('!!document.querySelector("[title=\\"客户资料 项目操作\\"]")');
   const projects=await rpc('project.list');
   assert.equal(projects.find(project=>project.name==='客户资料').path,selectedFolder);
@@ -558,6 +569,43 @@ async function checkSidebar() {
   await until('document.querySelector("[aria-label=置顶]")?.textContent.includes("客户资料")');
   await checkProjectActions(projects.find(project=>project.name==='客户资料').path,path.join(root,'cross-platform-cowork'));
 }
+async function checkWorkspaceFolders() {
+  const roots=['client','archive'].map(parent=>path.join(process.env.COWORK_APP_DATA_DIR,parent,'docs'));
+  for(const folder of roots) {
+    await fs.mkdir(folder,{recursive:true});
+    await fs.writeFile(path.join(folder,'README.md'),'# '+path.basename(path.dirname(folder)));
+  }
+  command('add-project');
+  await until('!!document.querySelector(".project-folder-add")');
+  selectedFolder=roots;
+  await clickText('.project-dialog button','添加文件夹…');
+  await until('document.querySelectorAll(".project-directory-row").length===2');
+  await fill('.project-dialog input','跨目录文档');
+  await fs.rename(roots[1],roots[1]+'-offline');
+  await clickText('.project-dialog button','创建项目');
+  await until('!!document.querySelector(".project-directory-row [role=alert]")');
+  await fs.rename(roots[1]+'-offline',roots[1]);
+  selectedFolder=roots[1];
+  await clickText('.project-directory-row button','重选');
+  await until('!document.querySelector(".project-directory-row [role=alert]")');
+  await clickText('.project-dialog button','创建项目');
+  await until('!document.querySelector(".project-dialog") && !!document.querySelector(".chat-header-tools [aria-label=工作区]")');
+  await read('document.querySelector(".chat-header-tools [aria-label=工作区]").click()');
+  await until('!!document.querySelector("[aria-label=工作区文件]")');
+  await read('document.querySelector("[aria-label=工作区文件]").click()');
+  await until('document.querySelectorAll(".workspace-folder").length===2');
+  await read('document.querySelector("[title=固定文件导航]").click()');
+  await read('document.querySelectorAll(".workspace-folder > button")[1].click()');
+  await until('document.querySelectorAll(".workspace-folder-children .file-row").length===2');
+  for(const index of roots.keys()) {
+    await read('document.querySelectorAll(".workspace-folder-children .file-row")['+index+'].click()');
+    await until('!!document.querySelector(".workspace-tab.active") && document.querySelector(".workspace-tab.active").textContent.includes("README.md")');
+    await until('document.querySelectorAll(".workspace-tab [role=tab]").length>='+String(index+1));
+  }
+  await until('[...document.querySelectorAll(".workspace-tab [role=tab]")].some(tab=>tab.textContent==="archive/docs/README.md")');
+  assert.equal(await read('[...document.querySelectorAll(".workspace-tab [role=tab]")].some(tab=>tab.textContent==="client/docs/README.md")'),true);
+  await snap('multi-folder-workspace','.workspace');
+}
 async function finish(code){clearTimeout(deadline);try{await backend.stop();backend.detach();}catch(error){console.error(error);}window?.destroy();app.exit(code);}
 app.once('browser-window-created',(_event,win)=>{
   window=win;win.webContents.on('console-message',details=>{if(details.level==='error')errors.push(details.message);});
@@ -565,6 +613,7 @@ app.once('browser-window-created',(_event,win)=>{
 });
 async function run(){
   await until('!!document.querySelector(".new-chat")');
+  if(process.env.COWORK_NAVIGATION_PROJECT_FOLDERS_ONLY){await checkWorkspaceFolders();assert.deepEqual(errors,[]);console.log('PROJECT_FOLDERS_OK');return;}
   if(process.env.COWORK_NAVIGATION_ENTERPRISE_LOGIN_ONLY){
     await checkEnterpriseLogin();
     assert.deepEqual(errors,[]);

@@ -174,6 +174,23 @@ class ConversationActions:
         return record, messages, {"hash": canonical_ledger_messages_hash(messages),
             "revision": int(record["meta"].get("history_save_revision") or 0)}
 
+    @staticmethod
+    def selected_roots(params, primary):
+        if "workspace_roots" not in params:
+            return None
+        roots = []
+        for item in params["workspace_roots"]:
+            folder = Path(item).expanduser().resolve()
+            if not folder.is_dir():
+                raise ValueError(f"工作目录不存在或不可用：{item}")
+            if folder not in roots:
+                roots.append(folder)
+        if not roots:
+            roots.append(primary)
+        if primary not in roots:
+            raise ValueError("请选择列表中的主文件夹。")
+        return [str(folder) for folder in roots]
+
     def save_project(self, params):
         name = params.get("name")
         with self.service.lock:
@@ -193,15 +210,19 @@ class ConversationActions:
             else:
                 root = Path(params["path"]).expanduser().resolve()
                 if not root.is_dir():
-                    raise ValueError("项目目录不存在，请选择现有目录。")
+                    raise ValueError(f"工作目录不存在或不可用：{root}")
             try:
-                project = self.config.upsert_project(str(root), name=name, pinned=params.get("pinned"), strict=True)
-            except Exception:
+                if not managed and "workspace_roots" in params and any(Path(p["path"]) == root for p in self.config.get_projects()):
+                    raise ValueError("此主文件夹已关联项目。请编辑已有项目，或选择其他主文件夹。")
+                project = self.config.upsert_project(str(root), name=name, pinned=params.get("pinned"), strict=True,
+                    workspace_roots=self.selected_roots(params, root))
+            except Exception as failure:
+                log.warning("project_save_failed managed_directory=%s reason=%s", managed, type(failure).__name__)
                 if managed:
                     with suppress(OSError):
                         root.rmdir()
                 raise
-            log.info("project_saved managed_directory=%s", managed)
+            log.info("project_saved managed_directory=%s roots=%s", managed, len(project.get("workspace_roots", [root])))
             return project
 
     def edit_project(self, params):
@@ -215,11 +236,16 @@ class ConversationActions:
                 name = name.strip()
                 key = self.config._project_key
                 project = self.service.sidebar.find_project(source, projects=projects)
-                if project and key(path) == key(project["path"]) and name == project["name"]:
+                current_roots = (project or {}).get("workspace_roots") or [(project or {}).get("path")]
+                same_folders = project and key(path) == key(project["path"]) and params.get("workspace_roots") == current_roots
+                selected = current_roots if same_folders else self.selected_roots(params, Path(path).expanduser().resolve())
+                roots = selected or (current_roots if project and key(path) == key(project["path"]) else [path])
+                if project and roots == current_roots and key(path) == key(project["path"]) and name == project["name"]:
                     log.info("project_edit_already_saved")
                     return projects
                 if (not project or key(source) != key(project["path"])
-                        or params.get("original_name", project["name"]) != project["name"]):
+                        or params.get("original_name", project["name"]) != project["name"]
+                        or params.get("original_roots", current_roots) != current_roots):
                     raise ValueError("项目已变化，请重新打开编辑窗口。")
                 if len(name) > 60 and name != project["name"]:
                     raise ValueError("请输入 1 至 60 个字符的项目名称。")
@@ -242,6 +268,7 @@ class ConversationActions:
                 if project not in projects:
                     project["inferred_path"] = old_path
                     projects.append(project)
+                project["workspace_roots"] = roots
                 project.update(name=name, path=next_path, updated_at=int(time.time()))
                 self.config.set_projects(projects, strict=True)
                 log.info("project_edit_saved directory_changed=%s", moved)
@@ -271,7 +298,8 @@ class ConversationActions:
         if method == "conversation.workspace":
             with self.service.lock:
                 self.idle(cid)
-                self.record(cid)
+                if len(self.record(cid)["meta"].get("workspace_roots", [])) > 1:
+                    raise ValueError("此聊天使用创建时的工作区文件夹。请在项目中编辑后新建聊天。")
                 root = Path(p["path"]).expanduser().resolve()
                 if not root.is_dir():
                     raise ValueError("工作目录不存在，请选择现有目录。")
@@ -397,6 +425,7 @@ class ConversationActions:
                 retain_branch_text_history(messages)
                 root = Path(self.config.get_chat_workspace_root()) / target
                 root.mkdir(parents=True, exist_ok=True)
+                meta.pop("workspace_roots", None)
                 meta.update(workspace_dir=str(root), workspace_path=str(root), workspace_source="chat")
                 self.storage.create_branch_conversation(target, messages, title=str(p.get("title") or (source["title"] or "新对话") + " · 分支"), meta=meta)
                 return self.service.conversation(target)
@@ -511,10 +540,28 @@ class ConversationRuntime:
         cid = str(p.get("conversation_id") or "")
         if method == "conversation.create":
             cid = uuid.uuid4().hex
-            root = Path(p.get("workspace_dir") or (Path(self.config.get_chat_workspace_root()) / cid)).resolve()
-            root.mkdir(parents=True, exist_ok=True)
-            self.storage.upsert_conversation(cid, title="新对话", meta={"workspace_dir": str(root), "workspace_path": str(root),
-                "workspace_source": "project" if p.get("workspace_dir") else "chat", "desktop": True})
+            selected = p.get("project_path") or p.get("workspace_dir")
+            root = Path(selected or (Path(self.config.get_chat_workspace_root()) / cid)).resolve()
+            with self.conversations.service.lock:
+                project = None
+                if p.get("project_path"):
+                    project = self.sidebar.find_project(selected)
+                    if not project:
+                        raise ValueError("项目已不在侧栏，请刷新后重试。")
+                elif selected:
+                    project = next((item for item in self.config.get_projects()
+                                    if any(root == Path(path) for path in project_paths(item))), None)
+                if project:
+                    root = Path(project["path"]).resolve()
+                    if not root.is_dir():
+                        raise ValueError("项目目录不可用，请恢复主文件夹或在「编辑项目」中更换目录。")
+                else:
+                    root.mkdir(parents=True, exist_ok=True)
+                meta = {"workspace_dir": str(root), "workspace_path": str(root),
+                        "workspace_source": "project" if selected else "chat", "desktop": True}
+                if project and len(project.get("workspace_roots", [])) > 1:
+                    meta["workspace_roots"] = project["workspace_roots"]
+                self.storage.upsert_conversation(cid, title="新对话", meta=meta)
             self.store.put_state("last_conversation", cid)
             return self.conversation(cid)
         if method == "conversation.list":

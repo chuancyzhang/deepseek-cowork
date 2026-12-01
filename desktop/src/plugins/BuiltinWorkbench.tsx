@@ -370,7 +370,7 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
           videoTasks={videoCards(videoLayout.unplaced, true, true)}
           historyContent={workspaceView.fileHistory && <FileHistoryPanel cid={current.id} {...workspaceView.fileHistory}
             select={selected => changeWorkspace({fileHistory: {...workspaceView.fileHistory!, selected}})} openFile={onMessageFile}/>}
-          changesContent={<ChangesPanel cid={current.id} read={workspaceChanges} selection={selectedChange} select={selectChange}
+          changesContent={<ChangesPanel cid={current.id} primary={current.meta.workspace_roots?.length > 1 ? current.meta.workspace_dir : undefined} read={workspaceChanges} selection={selectedChange} select={selectChange}
             openFile={path => void openFile(path, false, true)} refresh={refreshChanges} error={error}/>}
           error={error} confirm={confirm} libraryContent={<Suspense fallback={<div className="loading">正在打开资料库…</div>}><Library scope={'workspace:' + current.id} onError={error} confirm={confirm} projectsKey={JSON.stringify(settings?.projects || [])} onReference={(source, items) => addLibraryReference(source, items, current.id)}/></Suspense>} fileContent={<FileToolbarProvider key={current.id}>
           {editor && showingDiff && <div className="workspace-file-changes">

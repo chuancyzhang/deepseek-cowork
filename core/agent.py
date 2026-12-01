@@ -1855,10 +1855,13 @@ class LLMWorker(TaskWorker):
             skill_name for skill_name in self._selected_skill_names()
             if self.skill_manager.get_brief_skill_prompt(skill_name)
         ]
+        additional_folders = [path for path in self.run_context.get("workspace_roots", [])
+                              if os.path.normcase(path) != os.path.normcase(self.workspace_dir or "")]
         dynamic_state_lines = [
             "",
             "# 当前运行状态",
             f"当前工作区: {self.workspace_dir}",
+            *(["其他工作区文件夹: " + json.dumps(additional_folders, ensure_ascii=False)] if additional_folders else []),
             f"当前运行模式: {run_mode}",
             f"当前日期: {getattr(self, '_prompt_context_date', '') or datetime.now().strftime('%Y-%m-%d')}",
             f"操作系统: {platform.system()} {platform.release()}",

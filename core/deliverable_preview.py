@@ -1,6 +1,7 @@
 import html
 import os
 import re
+from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
 from core.file_capabilities import FILE_CAPABILITIES
@@ -57,7 +58,7 @@ def _coerce_local_path(path):
     return raw
 
 
-def normalize_workspace_file(path, workspace_dir, *, allow_outside_workspace=False):
+def normalize_workspace_file(path, workspace_dir, *, allow_outside_workspace=False, workspace_roots=()):
     raw_path = _coerce_local_path(path)
     workspace = str(workspace_dir or "").strip()
     if not raw_path or not workspace:
@@ -69,10 +70,7 @@ def normalize_workspace_file(path, workspace_dir, *, allow_outside_workspace=Fal
     if not candidate or not workspace or not os.path.isfile(candidate):
         return ""
     if not (allow_outside_workspace and os.path.isabs(raw_path)):
-        try:
-            if os.path.commonpath([os.path.normcase(candidate), os.path.normcase(workspace)]) != os.path.normcase(workspace):
-                return ""
-        except ValueError:
+        if not any(Path(candidate).is_relative_to(root) for root in workspace_roots or [workspace]):
             return ""
     if os.path.splitext(candidate)[1].lower() not in DELIVERABLE_TYPES:
         return ""

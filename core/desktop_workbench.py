@@ -287,8 +287,13 @@ class DesktopFiles:
             log.debug("workspace_git_read_completed session=%s method=%s files=%s", cid, method, len(result.get("files", [])))
             return result
         if method == "workspace.list":
-            root = self.workspace(cid)
+            root, roots = self.workspace_paths(cid)
+            if len(roots) > 1 and not p.get("path"):
+                return {"root": str(root), "folder": "", "files": [
+                    {"name": folder.name or str(folder), "path": str(folder), "directory": True,
+                     "workspace_root": True, "unavailable": not folder.is_dir()} for folder in roots]}
             folder = self.checked_file(cid, p.get("path") or ".")
+            root = next((item for item in roots if folder.is_relative_to(item)), root)
             if not folder.is_dir():
                 log.warning('workspace_unavailable session=%s', cid)
                 raise ValueError("工作目录暂时不可用：" + str(folder) + "。请恢复目录，或重新选择工作目录；已打开的内容仍保留。")
@@ -479,6 +484,9 @@ class DesktopFiles:
         raise ValueError("不支持的操作：" + method)
 
     def workspace(self, conversation_id):
+        return self.workspace_paths(conversation_id)[0]
+
+    def workspace_paths(self, conversation_id):
         record = self.storage.get_conversation_record(conversation_id)
         if not record:
             raise ValueError("对话不存在。")
@@ -487,12 +495,13 @@ class DesktopFiles:
             # Old chat-only histories have no project. Resolve their established
             # per-conversation workspace without rewriting any historical row.
             path = Path(self.config.get_chat_workspace_root()) / conversation_id
-        return Path(path).resolve()
+        primary = Path(path).resolve()
+        return primary, [Path(p) for p in record["meta"].get("workspace_roots") or [primary]]
 
     def message_files(self, conversation_id, messages):
         """Annotate display copies only; provider history remains untouched."""
         from core.deliverable_preview import iter_local_file_references, normalize_workspace_file, DELIVERABLE_TYPES
-        root = self.workspace(conversation_id)
+        root, roots = self.workspace_paths(conversation_id)
         projected = []
         history, history_error = None, ""
         run_files = {}
@@ -512,14 +521,14 @@ class DesktopFiles:
             files = {}
             if message.get("role") == "assistant":
                 for _start, _end, reference in iter_local_file_references(content):
-                    path = normalize_workspace_file(reference, str(root))
+                    path = normalize_workspace_file(reference, str(root), workspace_roots=roots)
                     if not path:
                         continue
                     target = Path(path)
                     key = os.path.normcase(path)
                     if key not in files:
                         kind, label, _icon = DELIVERABLE_TYPES[target.suffix.lower()]
-                        files[key] = {"path": path, "url": target.as_uri(), "name": target.relative_to(root).as_posix(),
+                        files[key] = {"path": path, "url": target.as_uri(), "name": target.relative_to(root).as_posix() if target.is_relative_to(root) else str(target),
                                       "kind": kind, "label": label, "references": []}
                     files[key]["references"].append(reference.strip("<>"))
             references = list(files.values())
@@ -554,7 +563,7 @@ class DesktopFiles:
         return target
 
     def checked_file(self, conversation_id, path):
-        root = self.workspace(conversation_id)
+        root, roots = self.workspace_paths(conversation_id)
         target = Path(path)
         target = (root / target).resolve() if not target.is_absolute() else target.resolve()
         data_dir = getattr(self.config, "data_dir", "")
@@ -563,6 +572,6 @@ class DesktopFiles:
         if draft_root and draft_root.parent != draft_base:
             draft_root = None
         uploads = self.attachment_root(conversation_id) if self.config else None
-        if not target.is_relative_to(root) and not (draft_root and target.is_relative_to(draft_root)) and not (uploads and target.is_relative_to(uploads)):
+        if not any(target.is_relative_to(folder) for folder in roots) and not (draft_root and target.is_relative_to(draft_root)) and not (uploads and target.is_relative_to(uploads)):
             raise ValueError("文件不属于当前工作目录，请先切换工作目录。")
         return target

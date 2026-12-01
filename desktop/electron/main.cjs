@@ -326,10 +326,6 @@ else {
       if (method === 'snippet.start') return snippetHost.start(event.sender,params.token);
       if (method === 'snippet.event') return snippetHost.event(event.sender,params);
       if (method === 'snippet.release') return snippetHost.release(event.sender,params.token);
-      if (method === 'conversation.create' && 'project_path' in params) {
-        const folder = await backend.call('project.folder', {path:params.project_path});
-        return backend.call(method, {workspace_dir:folder.path});
-      }
       if (method === 'app.bootstrap' && initialStartupRequest && /^[0-9a-f]{32}$/.test(initialStartupRequest.id)) {
         const state = await backend.call(method,params);
         const directory = path.join(dataDir,'updates','desktop','transactions',initialStartupRequest.id);
@@ -358,6 +354,10 @@ else {
       }
       if (method === 'dialog.workspace') {
         const defaultPath = typeof params.default_path === 'string' && path.isAbsolute(params.default_path) ? params.default_path : undefined;
+        if (params.multiple) {
+          const result = await dialog.showOpenDialog(window, {title:'添加工作区文件夹', defaultPath, properties:['openDirectory', 'multiSelections']});
+          return result.canceled ? [] : result.filePaths;
+        }
         const result = await dialog.showOpenDialog(window, { title: '选择工作目录', defaultPath, properties: ['openDirectory', 'createDirectory'] });
         return result.canceled ? null : result.filePaths[0];
       }

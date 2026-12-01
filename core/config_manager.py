@@ -707,6 +707,8 @@ class ConfigManager:
             "created_at": int(source.get("created_at") or time.time()),
             "updated_at": int(source.get("updated_at") or time.time()),
         }
+        if source.get("workspace_roots"):
+            result["workspace_roots"] = list(source["workspace_roots"])
         previous = source.get("previous_paths")
         if isinstance(previous, list):
             paths = {}
@@ -1463,7 +1465,7 @@ class ConfigManager:
             clear_mcp_auth_cache()
         self.save_config()
 
-    def upsert_project(self, path, name=None, pinned=None, *, strict=False):
+    def upsert_project(self, path, name=None, pinned=None, *, strict=False, workspace_roots=None):
         normalized_path = self._normalize_project_path(path)
         if not normalized_path:
             return None
@@ -1477,6 +1479,9 @@ class ConfigManager:
                     raise ValueError("此目录已关联其他项目，请编辑该项目或选择另一个文件夹。")
                 continue
             changed = False
+            if workspace_roots is not None and workspace_roots != project.get("workspace_roots", [normalized_path]):
+                project["workspace_roots"] = workspace_roots
+                changed = True
             if name is not None:
                 next_name = str(name or "").strip() or os.path.basename(normalized_path.rstrip(os.sep)) or normalized_path
                 if project.get("name") != next_name:
@@ -1518,6 +1523,8 @@ class ConfigManager:
                 "created_at": now,
                 "updated_at": now,
             }
+            if workspace_roots and len(workspace_roots) > 1:
+                updated["workspace_roots"] = workspace_roots
             projects.append(updated)
             self.set_projects(projects, strict=strict)
         return json.loads(json.dumps(updated, ensure_ascii=False))

@@ -283,16 +283,16 @@ export function useWorkbenchController() {
   function addProject(openChat = true) {
     setProjectDialog(previous => previous ?? {kind: 'create', openChat});
   }
-  async function saveProject(name: string, path: string) {
+  async function saveProject(name: string, path: string, roots: string[]) {
     if (!projectDialog) return;
     if (projectDialog.kind === 'edit') {
       const project = projectDialog.project;
-      const projects = await call<ProjectRecord[]>('project.edit', {original_path: project.path, original_name: project.name, name, path});
+      const projects = await call<ProjectRecord[]>('project.edit', {original_path: project.path, original_name: project.name, original_roots: project.workspace_roots || [project.path], name, path, workspace_roots: roots});
       setSettings(previous => previous && {...previous, projects});
       setProjectDialog(null);
       return;
     }
-    const project = await call<ProjectRecord>('project.save', {name, path: path || undefined});
+    const project = await call<ProjectRecord>('project.save', {name, path: path || undefined, workspace_roots: roots});
     setProjectDialog(null);
     try {
       setSettings(await call('settings.get'));
@@ -422,7 +422,7 @@ export function useWorkbenchController() {
     if (!fromSameHome()) return;
     const sourceId = selectedId.current;
     const blank = stateRef.current.current;
-    if (blank && !blank.meta.creation_session && homeSource === undefined && !workspace && !blank.has_messages && !blank.messages?.length && !drafts.get(blank.id).pending && !blank.meta.manual_title && !blank.meta.has_file_changes && !blank.meta.conversation_agent && !blank.meta.selected_skill_names?.length && !blank.meta.knowledge_refs?.length && !blank.meta.conversation_refs?.length && blank.meta.mode !== 'grilling' && !editorsRef.current.length && !isActive(blank.run?.status)) {
+    if (blank && !blank.meta.workspace_roots?.length && !blank.meta.creation_session && homeSource === undefined && !workspace && !blank.has_messages && !blank.messages?.length && !drafts.get(blank.id).pending && !blank.meta.manual_title && !blank.meta.has_file_changes && !blank.meta.conversation_agent && !blank.meta.selected_skill_names?.length && !blank.meta.knowledge_refs?.length && !blank.meta.conversation_refs?.length && blank.meta.mode !== 'grilling' && !editorsRef.current.length && !isActive(blank.run?.status)) {
       setRoute('chat'); composer.current?.focus(); return blank;
     }
     const value = await call<Conversation>('conversation.create',

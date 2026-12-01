@@ -98,10 +98,24 @@
 .project-dialog input {width: 100%}
 .project-directory {display: grid; gap: 4px; margin: 14px 0 8px; font-size: 13px; color: var(--muted)}
 .project-directory strong {font-weight: 400; color: var(--text); overflow-wrap: anywhere}
+.project-folder-list {border:1px solid var(--line); border-radius:8px; overflow:auto; max-height:min(46vh,320px)}
+.project-folder-heading,.project-row-actions,.project-row-actions span,.project-folder-add {display:flex; align-items:center; gap:5px}
+.project-folder-heading {justify-content:space-between}
+.project-folder-list small {display:block; overflow-wrap:anywhere; font-size:12px}
+.project-empty {padding:10px}
+.project-folder-add,.project-row-actions button {background:transparent; color:var(--text); border:0}
+.project-dialog .project-folder-add {width:100%; justify-content:flex-start; padding:8px 10px}
+.project-row-actions {flex-wrap:wrap; justify-content:flex-end}
+.project-row-actions button {padding:4px; font-size:12px}
+.project-row-actions span {font-size:12px; color:var(--text)}
+.project-folder-add:hover,.project-row-actions button:hover {background:var(--hover)}
+.workspace-folder-children {margin-inline-start:12px; border-inline-start:1px solid var(--line); padding-inline-start:4px}
+.workspace-folder small {font-size:12px; color:var(--muted)}
+.composer-folders {position:relative}
+.composer-folders summary {cursor:pointer; display:flex; gap:5px; align-items:center}
+.composer-folders > div {position:absolute; bottom:100%; left:0; width:max-content; max-width:min(72vw,450px); padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); z-index:2; overflow-wrap:anywhere}
 .project-directory-row {display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px;
-  padding: 5px 6px 5px 10px; border: 1px solid var(--line); border-radius: calc(8px * var(--radius-scale, 1))}
-.project-directory-row .secondary {border-color: transparent; background: transparent}
-.project-folder-actions {margin-bottom: 12px; flex-wrap: wrap}
+  padding: 8px 9px; border-bottom: 1px solid var(--line)}
 .project-dialog-actions {justify-content: flex-end; margin-top: 20px}
 @media (pointer: coarse) {
   .sidebar :is(.row-more, .project-new-chat) {opacity: 1}

@@ -4,6 +4,7 @@ from .turn_files import capture_mutation
 import fnmatch
 import hashlib
 import logging
+from pathlib import Path
 import os
 import re
 import shutil
@@ -24,13 +25,13 @@ class TextFileCodecError(Exception):
         self.message = message
 
 
-def _is_god_mode(context):
+def _is_god_mode(context, *, project_scope=False):
     from .execution_authorization import current_authorization, invocation_authorized
     authorization = current_authorization(context)
     if authorization is not None:
         authorization.check()
-        # File scope was checked by the action gate. Keep integrity checks below.
-        return authorization.god_mode or invocation_authorized(context)
+        # The multi-folder scope also applies to automatically approved readers.
+        return authorization.god_mode or (not project_scope and invocation_authorized(context))
     if isinstance(context, dict):
         cfg = context.get("config_manager")
         if cfg:
@@ -300,7 +301,15 @@ def resolve_path(
     else:
         abs_path = os.path.abspath(os.path.join(workspace_abs, raw_path))
 
-    god_mode = _is_god_mode(context)
+    roots = ((context or {}).get("run_context") or {}).get("workspace_roots", [])
+    project_scope = len(roots) > 1 and Path(workspace_abs) in map(Path, roots)
+    if project_scope:
+        allowed = [Path(p) for p in roots]
+        if not for_write and context.get("config_manager") and context.get("conversation_id"):
+            from .turn_files import attachment_root
+            allowed.append(attachment_root(context["config_manager"], context["conversation_id"]))
+        workspace_abs = next((str(folder) for folder in allowed if Path(abs_path).is_relative_to(folder)), workspace_abs)
+    god_mode = _is_god_mode(context, project_scope=project_scope)
     if not god_mode:
         try:
             common = os.path.commonpath([workspace_abs, abs_path])
@@ -309,7 +318,7 @@ def resolve_path(
         if os.path.normcase(common) != os.path.normcase(workspace_abs):
             return None, None, _build_error(action, "path_outside_workspace", "Path is outside the workspace.", path=raw_path)
 
-        workspace_real = os.path.realpath(workspace_abs)
+        workspace_real = workspace_abs if project_scope else os.path.realpath(workspace_abs)
         path_real = os.path.realpath(abs_path)
         try:
             real_common = os.path.commonpath([workspace_real, path_real])
@@ -345,10 +354,7 @@ def resolve_path(
         display_path = _normalize_rel_path(os.path.relpath(abs_path, workspace_abs)) if not os.path.isabs(raw_path) else raw_path
         return None, None, _build_error(action, "path_not_found", "Path does not exist.", path=display_path)
 
-    if god_mode:
-        rel_path = _result_path(abs_path, workspace_abs)
-    else:
-        rel_path = _normalize_rel_path(os.path.relpath(abs_path, workspace_abs))
+    rel_path = _result_path(abs_path, workspace_dir)
     return abs_path, rel_path, None
 
 

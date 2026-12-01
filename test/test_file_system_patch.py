@@ -414,6 +414,22 @@ class TestFileSystemPatch(unittest.TestCase):
         )
         self.assertEqual(oversized["error"]["code"], "patch_too_large")
 
+    def test_project_root_patch_uses_absolute_secondary_path(self):
+        with tempfile.TemporaryDirectory() as secondary, tempfile.TemporaryDirectory() as unrelated:
+            context = {**self.context, "run_context": {"workspace_roots": [self.workspace, secondary]}}
+            for root in (self.workspace, secondary):
+                with open(os.path.join(root, "README.md"), "w", encoding="utf-8") as stream:
+                    stream.write("original\n")
+            target = os.path.join(secondary, "README.md")
+            result = apply_patch(self.workspace, f"*** Begin Patch\n*** Update File: {target}\n@@\n-original\n+updated\n*** End Patch", context=context)
+            self.assertTrue(result["ok"], result)
+            for root, value in ((self.workspace, "original"), (secondary, "updated")):
+                with open(os.path.join(root, "README.md"), encoding="utf-8") as stream:
+                    self.assertEqual(stream.read().strip(), value)
+            outside = os.path.join(unrelated, "other.txt")
+            denied = apply_patch(self.workspace, f"*** Begin Patch\n*** Add File: {outside}\n+value\n*** End Patch", context=context)
+            self.assertEqual(denied["error"]["code"], "path_outside_workspace")
+
     def test_god_mode_retains_explicit_outside_workspace_authorization(self):
         with tempfile.TemporaryDirectory() as outside:
             destination = os.path.join(outside, "god-mode.txt")

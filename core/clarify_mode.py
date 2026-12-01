@@ -209,6 +209,8 @@ def normalize_run_context(run_context):
     }
     if isinstance(ctx.get("knowledge_context"), dict):
         normalized["knowledge_context"] = json.loads(json.dumps(ctx["knowledge_context"]))
+    if isinstance(ctx.get("workspace_roots"), list) and len(ctx["workspace_roots"]) > 1:
+        normalized["workspace_roots"] = list(ctx["workspace_roots"])
     if ctx.get("creation_session"):
         normalized["creation_session"] = True
     if "team_space" in ctx:

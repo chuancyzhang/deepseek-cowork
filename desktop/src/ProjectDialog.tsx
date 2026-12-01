@@ -1,71 +1,82 @@
 import {useEffect, useRef, useState} from 'react';
-import {Folder} from 'lucide-react';
+import {Check, Folder, FolderPlus, X} from 'lucide-react';
 import Dialog from './Dialog';
 import type {ProjectRecord} from './types';
+import {folderLabel, pathKey} from './projects';
 
 export default function ProjectDialog({root, project, onClose, onSave, confirm}: {
-  root?: string; project?: ProjectRecord; onClose: () => void; onSave: (name: string, path: string) => Promise<void>;
+  root?: string; project?: ProjectRecord; onClose: () => void; onSave: (name: string, path: string, roots: string[]) => Promise<void>;
   confirm: (title: string, detail: string, choices: string[]) => Promise<number>;
 }) {
+  const original = project?.workspace_roots || (project ? [project.path] : []);
   const [name, setName] = useState(project?.name || '');
-  const [path, setPath] = useState(project?.path || '');
+  const [folders, setFolders] = useState(original);
+  const [primary, setPrimary] = useState(project?.path || '');
   const [busy, setBusy] = useState<'folder' | 'save' | null>(null);
   const [error, setError] = useState('');
   const nameInput = useRef<HTMLInputElement>(null);
   useEffect(() => {nameInput.current?.focus();}, []);
-  const separator = root?.includes('\\') ? '\\' : '/';
-  const nameValue = name.trim();
-  const directory = path || (root && nameValue ? root + separator + nameValue : root);
-  const dirty = project && (name !== project.name || path !== project.path);
-
+  const dirty = project && (name !== project.name || primary !== project.path || JSON.stringify(folders) !== JSON.stringify(original));
+  const rowError = folders.find(path => error.endsWith('不可用：' + path));
   async function close() {
     if (busy) return;
     if (dirty && await confirm('放弃项目修改？', '项目名称或工作目录的修改尚未保存。', ['继续编辑', '放弃修改']) !== 1) return;
     onClose();
   }
-
-  async function chooseFolder() {
+  async function choose(replace?: string) {
     setBusy('folder');
-    setError('');
     try {
-      const selected = await window.cowork.call<string | null>('dialog.workspace', {default_path: path || undefined});
-      if (selected) {
-        setPath(selected);
-        if (!project) setName(current => current.trim() ? current : selected.split(/[\\/]/).filter(Boolean).at(-1) || selected);
-      }
+      const args = {default_path: replace || primary || undefined};
+      const selected = replace
+        ? [await window.cowork.call<string | null>('dialog.workspace', args)].filter((p): p is string => !!p)
+        : await window.cowork.call<string[]>('dialog.workspace', {...args, multiple:true});
+      if (!selected.length) return;
+      const values = replace ? folders.map(path => path === replace ? selected[0] : path) : [...folders, ...selected];
+      const seen = new Set<string>();
+      const next = values.filter(path => {const key = pathKey(path); if (seen.has(key)) return false; seen.add(key); return true;});
+      const main = replace === primary ? selected[0] : primary;
+      setPrimary(next.find(p => pathKey(p) === pathKey(main)) || next[0]);
+      setFolders(next);
+      if (!project && !name.trim()) setName(folderLabel(selected[0], []));
+      setError('');
     } catch (failure) {setError((failure as Error).message);}
     finally {setBusy(null);}
   }
-
-  async function save() {
-    if (!nameValue || busy) return;
-    setBusy('save');
+  function remove(path: string) {
+    const next = folders.filter(folder => folder !== path);
+    setFolders(next);
+    if (path === primary) setPrimary(next[0] || '');
     setError('');
-    try {
-      await onSave(nameValue, path);
-    } catch (failure) {setError((failure as Error).message); setBusy(null);}
   }
-
+  async function save() {
+    if (!name.trim() || busy) return;
+    setBusy('save'); setError('');
+    try {await onSave(name.trim(), primary, folders);}
+    catch (failure) {setError((failure as Error).message); setBusy(null);}
+  }
   return <Dialog title={project ? '编辑项目' : '新建项目'} className="project-dialog" onClose={() => void close()}>
     <form onSubmit={event => {event.preventDefault(); void save();}}>
-      <label>项目名称<input ref={nameInput} required maxLength={60} value={name} readOnly={Boolean(busy)} placeholder="输入项目名称"
-        onChange={event => {setName(event.target.value); setError('');}}/></label>
+      <label>项目名称<input ref={nameInput} required maxLength={60} value={name} readOnly={!!busy} placeholder="输入项目名称"
+        onChange={event => setName(event.target.value)}/></label>
       <div className="project-directory">
-        <span>{path ? '工作目录' : '默认工作目录'}</span>
-        {project ? <div className="project-directory-row">
-          <Folder size={16} aria-hidden="true"/><strong>{directory}</strong>
-          <button className="secondary" type="button" disabled={Boolean(busy)} onClick={() => void chooseFolder()}>更换…</button>
-        </div> : directory && <strong>{directory}</strong>}
+        <div className="project-folder-heading"><strong>工作区文件夹</strong>{folders.length > 0 && <small>{folders.length} 个</small>}</div>
+        <div className="project-folder-list">
+          {folders.map(path => <div key={path} className="project-directory-row">
+            <Folder size={16}/><div><strong>{folderLabel(path, folders)}</strong><small>{path}</small>
+              {rowError === path && <span className="error-text" role="alert">无法访问此文件夹</span>}</div>
+            <div className="project-row-actions">
+              {path === primary ? <span><Check size={13}/> 主文件夹</span> : <button type="button" disabled={!!busy} onClick={() => setPrimary(path)}>设为主文件夹</button>}
+              {(rowError === path || project && folders.length === 1) && <button type="button" disabled={!!busy} onClick={() => void choose(path)}>{rowError === path ? '重选' : '更换…'}</button>}
+              {(!project || folders.length > 1) && <button type="button" aria-label={'移除 ' + path} disabled={!!busy} onClick={() => remove(path)}><X size={14}/></button>}
+            </div></div>)}
+          {!folders.length && <div className="project-empty">创建时自动生成项目专属文件夹。{root && <small>{root}{root.includes('\\') ? '\\' : '/'}{name.trim() || '项目名称'}</small>}</div>}
+          <button className="project-folder-add" type="button" disabled={!!busy} onClick={() => void choose()}><FolderPlus size={15}/>添加文件夹…</button>
+        </div>
+        {primary && <small>新聊天和终端从 {folderLabel(primary, folders)} 开始。{project && '修改仅影响新聊天。'}</small>}
       </div>
-      {!project && <div className="button-row project-folder-actions">
-        <button className="secondary" type="button" disabled={Boolean(busy)} onClick={() => void chooseFolder()}><Folder size={16}/>{path ? '更换文件夹…' : '关联本机文件夹…'}</button>
-        {path && <button className="text-link" type="button" disabled={Boolean(busy)} onClick={() => {setPath(''); setError('');}}>使用默认目录</button>}
-      </div>}
-      {error && <p className="error-text" role="alert">{error}</p>}
-      <div className="button-row project-dialog-actions">
-        <button className="secondary" type="button" disabled={Boolean(busy)} onClick={() => void close()}>取消</button>
-        <button className="primary" type="submit" disabled={Boolean(busy) || !nameValue}>{busy === 'save' ? '正在保存…' : '保存'}</button>
-      </div>
+      {error && !rowError && <p className="error-text" role="alert">{error}</p>}
+      <div className="button-row project-dialog-actions"><button className="secondary" type="button" disabled={!!busy} onClick={() => void close()}>取消</button>
+        <button className="primary" type="submit" disabled={!!busy || !name.trim()}>{busy === 'save' ? '正在保存…' : project ? '保存' : '创建项目'}</button></div>
     </form>
   </Dialog>;
 }

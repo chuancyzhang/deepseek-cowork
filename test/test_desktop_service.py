@@ -373,6 +373,39 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertEqual((existing / "notes.txt").read_text(encoding="utf-8"), "已有资料")
         self.assertEqual({project["name"] for project in self.client.call("project.list")}, {"运营资料", "客户资料"})
 
+    def test_project_workspace_roots_follow_new_chats_and_survive_restart(self):
+        a, b = (Path(self.temp.name, parent, "docs") for parent in ("client", "archive"))
+        for folder in (a, b):
+            folder.mkdir(parents=True)
+            (folder / "README.md").write_text(folder.parent.name, encoding="utf-8")
+        roots = [str(a), str(b)]
+        c = self.client
+        c.call("project.save", name="文档", path=str(b), workspace_roots=[*roots, str(a)])
+        old = c.call("conversation.create", workspace_dir=str(b))["id"]
+        with self.assertRaisesRegex(RuntimeError, "不可用"):
+            c.call("project.edit", original_path=str(b), path=str(a), name="文档", workspace_roots=[*roots, str(a/"missing")])
+        c.call("project.edit", original_path=str(b), path=str(a), name="文档", workspace_roots=roots)
+        c.close()
+        self.client = c = ServiceClient(self.temp.name)
+        new = c.call("conversation.create", project_path=str(b))
+        self.assertEqual(new["meta"]["workspace_roots"], roots)
+        self.assertEqual(new["meta"]["workspace_dir"], str(a))
+        self.assertEqual(c.call("conversation.get", conversation_id=old)["meta"]["workspace_dir"], str(b))
+        tree = c.call("workspace.list", conversation_id=old)
+        self.assertEqual([item["path"] for item in tree["files"]], roots)
+        for folder in (a, b):
+            entry, = c.call("workspace.list", conversation_id=old, path=str(folder))["files"]
+            self.assertEqual(entry["path"], str(folder / "README.md"))
+        self.submit(old, "核对工作区目录")
+        c.wait_run(old)
+        expected = "其他工作区文件夹: " + json.dumps([str(a)], ensure_ascii=False)
+        self.assertTrue(any(expected in str(msg["content"]) for msg in Provider.requests[-1]["messages"]))
+        (a / "README.md").unlink()
+        a.rmdir()
+        tree = c.call("workspace.list", conversation_id=old)
+        self.assertEqual([item["unavailable"] for item in tree["files"]], [True, False])
+        self.assertEqual(len(c.call("workspace.list", conversation_id=old, path=str(b))["files"]), 1)
+
     def test_project_edit_preserves_chat_workspaces_and_sidebar_placement(self):
         client = self.client
         original, target, occupied = (Path(self.temp.name, folder) for folder in ("project", "replacement", "occupied"))

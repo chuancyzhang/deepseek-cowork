@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, ArrowUp, Check, ChevronRight, Copy, ListChecks, LoaderCircle, Play, RefreshCw, Square, CircleAlert, Users, Wrench } from 'lucide-react';
 import MessageBubble, { AssistantTurn } from './MessageBubble';
+import {resolveTaskNotice} from './host/taskNotices';
 import {agentStatuses as statuses, childMessages} from './subagents';
 import type { Conversation, Message } from './types';
 import {reviewId} from './reviews';
@@ -20,6 +21,14 @@ export default function TaskWorkspace({ openReview, openFile = () => {}, cid, co
   const runId = agentsOnly ? undefined : value.runId || conversation.run?.id;
   const historical = Boolean(value.runId && value.runId !== conversation.run?.id);
   const [snapshot, setSnapshot] = useState<any>(null), [child, setChild] = useState<any>(null), [failure, setFailure] = useState(''), [busy, setBusy] = useState(false), [copied, setCopied] = useState('');
+  const viewedFailure = historical && snapshot?.run?.id === runId && snapshot.run.status === 'failed' ? runId : undefined;
+  useEffect(() => {
+    if (!viewedFailure) return;
+    const read = () => resolveTaskNotice(cid, viewedFailure);
+    read();
+    window.addEventListener('focus', read);
+    return () => window.removeEventListener('focus', read);
+  }, [cid, viewedFailure]);
   const scroll = useRef<HTMLDivElement>(null), latest = useRef({value, change, cid}); latest.current = {value, change, cid};
   const mounted = useRef(true);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
@@ -130,7 +139,7 @@ export default function TaskWorkspace({ openReview, openFile = () => {}, cid, co
   return <div className={'task-workspace' + (agentsOnly ? ' agent-workspace' : '')}>
     {value.callId || value.agentId ? <div className="task-detail-heading"><button className="icon-button" title={value.callId ? agentsOnly ? '返回子任务对话' : '返回调用记录' : '返回子任务'} onClick={() => change({callId: undefined, ...(!value.callId ? {agentId:undefined} : {})})}><ArrowLeft size={17}/></button><strong>{selected?.name || selectedAgent?.name || (value.callId ? '调用详情' : '子任务')}</strong><span>{selected ? callStatus(selected) || selected.status : statuses[selectedAgent?.status] || selectedAgent?.status || ''}</span>{selected?.elapsed_ms != null && <small>{(selected.elapsed_ms / 1000).toFixed(1)} 秒</small>}</div> : agentsOnly ? null : <div className="task-sections" role="tablist" aria-label="任务视图">{([['calls', '调用记录'], ['context', '执行上下文']] as const).map(([id, name]) => <button key={id} role="tab" aria-selected={value.section === id} className={value.section === id ? 'active' : ''} onClick={() => change({section: id})}>{name}</button>)}</div>}
     {historical && <div className="task-scope"><span>正在查看历史任务</span><button className="text-link" onClick={() => change({runId: undefined, callId: undefined, agentId: undefined})}>返回当前任务</button></div>}
-    {historical && snapshot?.run?.id === runId && snapshot.run.status === 'failed' && <div className="run-error"><strong>这次任务未完成</strong><p>{snapshot.run.error}</p></div>}
+    {viewedFailure && <div className="run-error"><strong>这次任务未完成</strong><p>{snapshot.run.error}</p></div>}
     {failure && <div className="inline-error" role="alert">{failure}<button onClick={() => setRevision(previous => previous + 1)}><RefreshCw size={13}/>重试</button></div>}
     <div className="task-scroll" ref={scroll} onScroll={event => { const top = event.currentTarget.scrollTop; change({scroll: {...value.scroll, [route]: top}}); }}>
       {value.section === 'calls' && !value.callId && videoTasks}

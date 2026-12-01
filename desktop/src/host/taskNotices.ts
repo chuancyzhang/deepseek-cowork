@@ -7,6 +7,11 @@ export type TaskTarget = {
   requestId?: string;
 };
 
+export function resolveTaskNotice(conversationId: string, runId: string, requestId?: string) {
+  void window.cowork.call('task.notification_resolved', {conversationId, runId, requestId})
+    .catch(reason => console.warn('task_notification_resolve_failed', runId, reason.message));
+}
+
 /** Only live envelopes enter this path. Opening a history page never delivers a notice. */
 export function noticeForEvent(event: HostEvent): TaskTarget | (Omit<TaskTarget,'kind'> & {kind:'started'}) | undefined {
   const conversationId = event.conversation_id, runId = event.run_id || event.run?.id;

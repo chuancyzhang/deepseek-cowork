@@ -659,7 +659,7 @@ async function checkTaskNotifications(){
   const first=row('整理本周会议记录'),second=row('多工作区项目方案评估与设计');
   const send=event=>window.webContents.send('cowork:events',[event]);
   function runtime(type,runId,status,data){
-    const run={id:runId,conversation_id:b,message_id:'prompt',status,error:'',created_at:5,updated_at:6};
+    const run={id:runId,conversation_id:b,message_id:'prompt',status,error:status==='failed'?'测试异常':'',created_at:5,updated_at:6};
     runs.set(b,run);
     send({event:'runtime',conversation_id:b,run_id:runId,run,data:{type,run_id:runId,data}});
   }
@@ -725,6 +725,50 @@ async function checkTaskNotifications(){
   runtime('final','next-run','failed');
   await wait(()=>taskBanners.length===4);
   assert.deepEqual(taskBanners.map(item=>item.options.body),['任务已完成','任务已完成','需要你确认后继续','这次任务未完成']);
+  const notify=(conversationId,runId,kind)=>rpc('task.notify',{conversationId,runId,kind,title:'测试任务'});
+  await notify(b,'older','completed');
+  await notify(b,'newer','completed');
+  await notify(b,'running-again','started'); // The blue dot is gone, but both banners still exist.
+  await notify(a,'other-chat','completed');
+  const [, ,approval,failure,older,newer,other]=taskBanners;
+  await read(second+'.click()');
+  await until('!!document.querySelector(".run-error details")');
+  focused=true;window.emit('focus');
+  await wait(()=>older.closed && newer.closed);
+  assert.ok(!approval.closed && !failure.closed && !other.closed);
+  send({event:'runtime',conversation_id:b,run_id:'next-run',
+    data:{type:'interaction_finished',run_id:'next-run',data:{request_id:'approval'}}});
+  await wait(()=>approval.closed);
+  assert.ok(!failure.closed);
+  await read('document.querySelector(".run-error summary").click()');
+  await wait(()=>failure.closed);
+
+  focused=false;
+  await notify(a,'native-error','completed');
+  taskBanners.at(-1).emit('failed',{},'native delivery error');
+  const originalShow=TestNotification.prototype.show;
+  TestNotification.prototype.show=()=>{throw Error('synchronous show error');};
+  try {await notify(a,'show-error','completed');}
+  finally {TestNotification.prototype.show=originalShow;}
+  const logFile=path.join(process.env.COWORK_APP_DATA_DIR,'logs','task-notifications.log');
+  let log='';
+  for(let i=0;i<100;i++){
+    log=await fs.readFile(logFile,'utf8').catch(()=>'');
+    if(log.includes('synchronous show error') && log.includes('native delivery error')) break;
+    await delay(20);
+  }
+  const logged=log.trim().split('\n').filter(Boolean).map(line=>JSON.parse(line));
+  assert.ok(logged.some(row=>row.stage==='show' && row.runId==='show-error' && row.conversationId===a));
+  assert.ok(logged.some(row=>row.stage==='delivery' && row.runId==='native-error' && row.conversationId===a));
+  assert.ok(!log.includes('测试任务'));
+  const count=taskBanners.length, isDestroyed=window.isDestroyed, isVisible=window.isVisible, isMinimized=window.isMinimized;
+  window.isDestroyed=()=>true;
+  window.isVisible=window.isMinimized=()=>{throw Error('destroyed window was accessed');};
+  try {
+    await notify(a,'during-exit','completed');
+    other.emit('click');
+    assert.equal(taskBanners.length,count);
+  } finally {window.isDestroyed=isDestroyed;window.isVisible=isVisible;window.isMinimized=isMinimized;}
 }
 async function run(){
   await until('!!document.querySelector(".new-chat")');

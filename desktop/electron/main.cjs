@@ -51,11 +51,27 @@ for (const method of ['modes.list', 'modes.enable', 'creation.candidate']) allow
 allowed.add('visualization.get'); allowed.add('visualization.state');
 for (const method of ['workbench.list', 'workbench.profiles', 'workbench.open', 'workbench.close', 'workbench.control', 'workbench.read', 'workbench.input', 'workbench.reply', 'workbench.resize', 'workbench.activate', 'file.save_copy']) allowed.add(method);
 let window, backend, plugins, tray, browserHost, creationPreview, quitting = false, quitPending = false, uiReady = false;
+function notificationWindowState() {
+  if (quitting || quitPending || !window || window.isDestroyed()) return 'unavailable';
+  return !window.isVisible() || window.isMinimized() || !window.isFocused() ? 'background' : 'foreground';
+}
+function reportNotificationFailure(stage, details) {
+  const directory = path.join(dataDir, 'logs');
+  const record = {time:new Date().toISOString(), stage, ...details};
+  void fs.mkdir(directory, {recursive:true})
+    .then(() => fs.appendFile(path.join(directory, 'task-notifications.log'), JSON.stringify(record) + '\n'))
+    .catch(error => console.error('task_notification_log_failed', record, error.message));
+}
 const taskNotifications = new TaskNotifications({
-  background: () => !window?.isVisible() || window.isMinimized() || !window.isFocused(),
-  create: options => process.platform === 'win32' && Notification.isSupported()
-    ? new Notification({...options, icon:path.join(root, app.isPackaged ? 'logo.ico' : 'images/logo.ico')}) : null,
+  windowState: notificationWindowState,
+  reportFailure: reportNotificationFailure,
+  create: options => {
+    if (process.platform !== 'win32') return null;
+    if (!Notification.isSupported()) throw new Error('Windows 原生通知不可用。');
+    return new Notification({...options, icon:path.join(root, app.isPackaged ? 'logo.ico' : 'images/logo.ico')});
+  },
   open: task => {
+    if (notificationWindowState() === 'unavailable') return;
     if (window.isMinimized()) window.restore();
     window.show(); window.focus();
     publish({event:'task_notification_open', data:task});
@@ -181,6 +197,7 @@ async function registerNotificationShortcut() {
   const folder = path.join(app.getPath('appData'), 'Microsoft/Windows/Start Menu/Programs/DeepSeek Cowork');
   const shortcut = path.join(folder, 'DeepSeek Cowork.lnk');
   const launcher = path.join(startup.installDir, 'deepseek-cowork.exe');
+  await fs.access(launcher);
   await fs.mkdir(folder, {recursive:true});
   let existing;
   try { await fs.access(shortcut); existing = shell.readShortcutLink(shortcut); }
@@ -229,7 +246,7 @@ else {
     void startup.flush().catch(error=>publish({event:'service_error',error:error.message}));
   });
   app.whenReady().then(async () => {
-    if (packagedRuntime) await registerNotificationShortcut().catch(error => console.warn('task_notification_registration_failed', error.message));
+    if (packagedRuntime) await registerNotificationShortcut().catch(error => reportNotificationFailure('registration', {reason:error.message}));
     protocol.handle('cowork-local', request => fileHost.response(request, net.fetch));
     protocol.handle('cowork-editor', async request => {
       const url = new URL(request.url);
@@ -290,6 +307,7 @@ else {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== entry) throw new Error('无效的界面连接。');
       if (typeof method !== 'string' || typeof params !== 'object' || params === null) throw new Error('无效请求。');
       if (method === 'task.notify') return taskNotifications.receive(params);
+      if (method === 'task.notification_resolved') return taskNotifications.resolved(params);
       if (method === 'task.visible_chat') {
         taskNotifications.view(params.conversationId);
         publish({event:'task_unread', data:taskNotifications.snapshot()});

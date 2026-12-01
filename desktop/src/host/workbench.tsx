@@ -20,7 +20,7 @@ import {useHost,useHostField,useSessionField,useConversation} from './context';
 import {conversationAt,receiveConversation,receiveEvents,receiveRun,presentOpenedBrowser} from './conversations';
 import {useDraft} from './draftState';
 import {SaveCoordinator} from './saveCoordinator';
-import {noticeForEvent, type TaskTarget} from './taskNotices';
+import {noticeForEvent, resolveTaskNotice, type TaskTarget} from './taskNotices';
 export function useWorkbenchController() {
   const host = useHost();
   const [selectedConversationId] = useHostField('navigation:selected', '');
@@ -551,6 +551,10 @@ export function useWorkbenchController() {
     for (const event of batch) {
       if (event.event === 'task_unread') host.set('task:unread', event.data);
       if (event.event === 'task_notification_open') void switchConversation(event.data.conversationId, event.data);
+      if (event.event === 'runtime' && event.data?.type === 'interaction_finished' &&
+          event.conversation_id && event.run_id && event.data.data?.request_id) {
+        resolveTaskNotice(event.conversation_id, event.run_id, event.data.data.request_id);
+      }
       const task = noticeForEvent(event);
       if (task) {
         if ('requestId' in task && task.requestId &&

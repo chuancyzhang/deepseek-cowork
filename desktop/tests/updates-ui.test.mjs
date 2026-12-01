@@ -28,7 +28,7 @@ createRoot(document.getElementById('root')).render(<StoreContext.Provider value=
     await build({configFile:false,root:data,base:'./',logLevel:'silent',resolve:{alias:{react:path.join(desktop,'node_modules/react'),'react-dom':path.join(desktop,'node_modules/react-dom')}},esbuild:{jsx:'automatic'},build:{outDir:path.join(data,'dist')}});
     await fs.writeFile(path.join(data,'fixture.cjs'),`
 const {app,BrowserWindow}=require('electron'),assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
-app.setPath('userData',path.join(__dirname,'profile'));let window;const deadline=setTimeout(()=>app.exit(1),25000);
+app.setPath('userData',path.join(__dirname,'profile'));app.disableHardwareAcceleration();let window;const deadline=setTimeout(()=>app.exit(1),25000);
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 app.whenReady().then(async()=>{
  window=new BrowserWindow({show:false,width:1100,height:780,webPreferences:{offscreen:true}});await window.loadFile(path.join(__dirname,'dist/index.html'));
@@ -48,6 +48,12 @@ app.whenReady().then(async()=>{
  if(process.env.COWORK_UPDATE_SCREENSHOTS)await fs.writeFile(path.join(process.env.COWORK_UPDATE_SCREENSHOTS,'update-recovered-dark.png'),(await window.webContents.capturePage()).toPNG());
  await run("window.setUpdate({install:null,notice:false,ready:false,updated_version:'5.4.3'})");await delay(50);
  assert.equal(await run("document.querySelector('aside [role=status]').textContent"),'已更新至 5.4.3');
+ await run("window.setUpdate({recovery_message:'上次更新的恢复文件已丢失。请将完整安装包解压到空目录后使用；便携版请保留原 user_data。',interrupted_ids:['old'],updated_version:''})");await delay(100);
+ assert.equal(await run("document.querySelector('main button').textContent"),'我已重新解压完整包，结束旧更新');
+ assert.equal(await run("document.documentElement.scrollWidth<=innerWidth"),true);
+ if(process.env.COWORK_UPDATE_SCREENSHOTS)await fs.writeFile(path.join(process.env.COWORK_UPDATE_SCREENSHOTS,'update-interrupted.png'),(await window.webContents.capturePage()).toPNG());
+ await run("document.querySelector('main button').click()");await delay(50);
+ assert.equal(await run('window.calls.at(-1)'),'updates.end_interrupted');
  console.log('UPDATE_UI_OK');
 }).then(()=>{clearTimeout(deadline);window?.destroy();app.exit(0);}).catch(error=>{console.error(error);clearTimeout(deadline);window?.destroy();app.exit(1);});
 `);

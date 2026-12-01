@@ -544,19 +544,24 @@ function Verify-Restored($plan) {
  }
  $script:recoveryNote='原版本文件已核验。'
 }
+function Test-RollbackOriginals($operations, $cursor) {
+  if($null -eq $cursor -or $cursor -lt 0 -or $cursor -gt $operations.Count) { return $false }
+  for($i=0; $i -lt $cursor; $i++) {
+   $item=$operations[$i]
+   if($item.before_sha256) {
+    $old=Safe-Path $backup $item.path
+    if((File-Exists $old) -and (File-Hash $old) -eq $item.before_sha256) { continue }
+    $old=Safe-Path $install $item.path
+    if(-not (File-Exists $old) -or (File-Hash $old) -ne $item.before_sha256) { return $false }
+   }
+  }
+  return $true
+}
 function Rollback($plan) {
  Status '正在恢复原版本…'
  if($cfg.same_volume) {
   $operations=@($plan.added)+@($plan.modified)+@($plan.deleted)
-  if($script:cursor -lt 0 -or $script:cursor -gt $operations.Count) { throw '更新恢复进度无效。' }
-  for($i=0; $i -lt $script:cursor; $i++) {
-   $item=$operations[$i]
-   if($item.before_sha256) {
-    $old=Safe-Path $backup $item.path
-    if(-not (File-Exists $old)) { $old=Safe-Path $install $item.path }
-    if(-not (File-Exists $old) -or (File-Hash $old) -ne $item.before_sha256) { throw ('原版本文件校验失败：'+$item.path) }
-   }
-  }
+  if(-not (Test-RollbackOriginals $operations $script:cursor)) { throw '恢复进度无效或所需的原版文件缺失、已改变。' }
   while($script:cursor -gt 0) {
    $item=$operations[$script:cursor-1]
    $dest=Safe-Path $install $item.path
@@ -776,7 +781,7 @@ function Show-UpdateWindow {
   $oldIndex=if(File-Exists $activePath){Get-Content -Raw -Encoding UTF8 -LiteralPath $activePath | ConvertFrom-Json}
   if($oldIndex -and $oldIndex.id -ne $cfg.id){
    $oldRecord=Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $oldIndex.root 'transaction.json') | ConvertFrom-Json
-   if($oldRecord.id -ne $oldIndex.id -or $oldRecord.phase -notin @('cancelled','failed','rolled_back','complete','parent_exit_failed')){
+   if($oldRecord.id -ne $oldIndex.id -or $oldRecord.phase -notin @('cancelled','failed','rolled_back','complete','parent_exit_failed','abandoned_reinstalled')){
     throw '上次更新尚未处理，请先从应用启动入口恢复。'
    }
   }
@@ -794,10 +799,24 @@ while(-not $ui.closed -and -not $ui.stop) {
   $script:outcome='cancelled';Write-Diagnostic 'installer_cancelled';break
  }
  if($Recover -or $Resume){
-  Show-UpdateWindow
-  $script:committed=$true
   $record=Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $root 'transaction.json') | ConvertFrom-Json
   if($record.id -ne $cfg.id){throw '恢复事务不匹配。'}
+  if($Resume -and $record.phase -in @('writing','rollback_failed')){
+   $plan=Read-Plan
+   $operations=@($plan.added)+@($plan.modified)+@($plan.deleted)
+   try { $intact=Test-RollbackOriginals $operations $record.cursor }
+   catch [IO.IOException] { Write-Diagnostic 'recovery_probe_busy' (Error-Details $_); $intact=$true }
+   if(-not $intact){
+    Write-Diagnostic 'recovery_material_missing' @{transaction=$cfg.id}
+    $env:COWORK_INTERRUPTED_UPDATE=$cfg.id
+    $env:COWORK_APP_DATA_DIR=$script:logDataRoot
+    try { Start-Process -FilePath (Join-Path $install 'cowork-app.exe') -WorkingDirectory $install }
+    catch { [Windows.Forms.MessageBox]::Show('上次更新的恢复文件已丢失。请将完整安装包解压到空目录后使用；便携版请保留原 user_data。','DeepSeek Cowork') | Out-Null }
+    exit 1
+   }
+  }
+  Show-UpdateWindow
+  $script:committed=$true
   if($Recover){Recover-Update}
   elseif($record.phase -in @('installed','installed_not_opened')){
    $script:outcome='installed_not_opened'; $ui.heading='新版尚未确认打开'; $ui.subtitle='更新文件已安装，可以重新打开 Cowork。'

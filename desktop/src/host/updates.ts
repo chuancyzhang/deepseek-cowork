@@ -6,6 +6,8 @@ export type UpdateState = {
   identity:string; source:string; reinstall:boolean; notes:string; packaged:boolean; local_manifest_verified:boolean;
   install?:{id:string;phase:string;error:string}|null; can_cancel_install?:boolean;
   updated_version?:string;
+  recovery_message?:string;
+  interrupted_ids?:string[];
   last_install_result?:{phase:string;error?:string}|null;
 };
 

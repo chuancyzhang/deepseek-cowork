@@ -163,7 +163,15 @@ function forwardUpdateLaunch() {
   if (!packagedRuntime) return false;
   const active = path.join(startup.installDir,'.cowork-update','active.json');
   const disk = require('node:fs');
+  const interrupted = process.env.COWORK_INTERRUPTED_UPDATE;
+  delete process.env.COWORK_INTERRUPTED_UPDATE;
   if (!disk.existsSync(active)) return false;
+  if (interrupted) {
+    try {
+      const index = JSON.parse(disk.readFileSync(active,'utf8').replace(/^\uFEFF/,''));
+      if (interrupted === index.id) return false;
+    } catch (error) { console.error('update_interrupted_launch_failed', error.message); }
+  }
   if (initialStartupRequest && startup.pending.has(initialStartupRequest.id)) {
     try {
       const read = file => JSON.parse(disk.readFileSync(file,'utf8').replace(/^\uFEFF/,''));

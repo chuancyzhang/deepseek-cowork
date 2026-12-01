@@ -12,6 +12,7 @@ import time
 from core import updater
 from core.app_version import APP_VERSION, compare_versions
 from core.update_coordinator import UpdateCoordinator, atomic_json, release_notes_text, verify_enterprise_recommendation
+from core.update_recovery import recovery_issue, retirement_lock
 
 log = logging.getLogger("desktop.updates")
 OWNER_TIMEOUT = 30
@@ -29,7 +30,7 @@ def validate_release(value):
 
 
 class DesktopUpdates:
-    methods = frozenset({"updates.get", "updates.check", "updates.local", "updates.cancel", "updates.dismiss",
+    methods = frozenset({"updates.get", "updates.check", "updates.local", "updates.cancel", "updates.dismiss", "updates.end_interrupted",
                          "updates.prepare_install", "updates.install_status", "updates.abort_install", "updates.commit_install", "updates.acknowledge"})
 
     def __init__(self, service):
@@ -52,10 +53,10 @@ class DesktopUpdates:
         self.updated_version = ""
         self.last_install_result = self._recover_transactions()
 
-    def _recover_transactions(self):
+    def _recover_transactions(self, startup=True):
         """A restart may observe a transaction, but never resubmits its installation."""
         latest = None
-        self.pending_recovery = None
+        pending = {}
         for directory in (self.root / "transactions").glob("*"):
             if not re.fullmatch(r"[0-9a-f]{32}", directory.name):
                 continue
@@ -64,15 +65,29 @@ class DesktopUpdates:
                 if Path(config["install_dir"]).resolve() != self.install_dir:
                     continue
                 record = json.loads((directory / "transaction.json").read_text(encoding="utf-8-sig"))
-                if record.get("id") != directory.name:
+                if config.get("id") != directory.name or record.get("id") != directory.name:
                     continue
-                if record.get("phase") in {"preparing", "ready", "committing", "cancelling", "cleanup_failed"} and not (directory / "commit.json").exists():
+                phase = record.get("phase")
+                if phase == "abandoned_reinstalled":
+                    continue
+                if startup and phase in {"preparing", "ready", "committing", "cancelling", "cleanup_failed"} and not (directory / "commit.json").exists():
                     atomic_json(directory / "abort.json", {"id": directory.name})
                     atomic_json(directory / "transaction.json", {"id": directory.name, "phase": "cancelled",
                                 "error": "上次安装准备已中断，尚未替换文件，可重新准备更新。"})
                     log.info("install_recovered_cancelled transaction=%s", directory.name)
-                if record.get("phase") in {"writing", "rollback_failed"}:
-                    self.pending_recovery = directory.name
+                if phase in {"writing", "rollback_failed", "installed", "installed_not_opened"}:
+                    awaiting_receipt = (phase in {"installed", "installed_not_opened"}
+                                        and self.startup_request["id"] == directory.name
+                                        and Path(self.startup_request["receipt"]) == directory / "opened.json")
+                    if not awaiting_receipt:
+                        try:
+                            issue = recovery_issue(self.install_dir, directory, config, record)
+                        except OSError:
+                            log.exception("install_recovery_probe_failed transaction=%s", directory.name)
+                            issue = ""  # A temporarily inaccessible file can still be recovered.
+                        pending[directory.name] = issue
+                        if startup and issue:
+                            log.info("install_recovery_unavailable transaction=%s phase=%s reason=%s", directory.name, phase, issue)
                 result_path = directory / "result.json"
                 if result_path.exists():
                     result = json.loads(result_path.read_text(encoding="utf-8-sig"))
@@ -80,7 +95,44 @@ class DesktopUpdates:
                         latest = (result_path.stat().st_mtime, result)
             except (OSError, ValueError, KeyError, TypeError):
                 log.exception("install_recovery_read_failed transaction=%s", directory.name)
+        self.pending_recovery = pending
         return latest[1] if latest and latest[1].get("phase") not in {"complete", "cancelled"} else None
+
+    def _end_interrupted(self, ids):
+        with self.lock, retirement_lock(self.install_dir):
+            self.last_install_result = self._recover_transactions(startup=False)
+            obsolete = {identity for identity, issue in self.pending_recovery.items() if issue}
+            if set(ids).intersection(self.pending_recovery) != obsolete:
+                self._changed(None)
+                raise ValueError("更新恢复状态已变化，请按当前提示继续。")
+            index = self.install_dir / ".cowork-update" / "active.json"
+            try:
+                for identity in sorted(obsolete):
+                    directory = self.root / "transactions" / identity
+                    path = directory / "transaction.json"
+                    if path.resolve() != path:
+                        raise ValueError("更新记录位置已改变，请核对原数据目录。")
+                    record = json.loads(path.read_text(encoding="utf-8-sig"))
+                    atomic_json(path, {**record, "phase": "abandoned_reinstalled", "previous_phase": record["phase"],
+                                      "reason": "用户确认已在空目录重新解压完整包", "confirmed_at": time.time()})
+                    log.info("install_abandoned_reinstalled transaction=%s previous_phase=%s", identity, record["phase"])
+                if index.is_file() and index.resolve() == index:
+                    active = json.loads(index.read_text(encoding="utf-8-sig"))
+                    identity = active.get("id")
+                    if identity in ids:
+                        directory = self._transaction_path(identity)
+                        if Path(active.get("root", "")) == directory:
+                            journal = json.loads((directory / "transaction.json").read_text(encoding="utf-8-sig"))
+                            if journal.get("id") == identity and journal.get("phase") == "abandoned_reinstalled":
+                                index.unlink()
+            except Exception:
+                log.exception("install_retirement_failed")
+                raise
+            finally:
+                self.last_install_result = self._recover_transactions(startup=False)
+                self._changed(None)
+        self.start_automatic()
+        return self.snapshot()
 
     def _changed(self, _state):
         self.revision = max(self.revision + 1, time.time_ns())
@@ -98,7 +150,9 @@ class DesktopUpdates:
                 "current_version": APP_VERSION, "version": version, "ready": ready,
                 "updated_version": self.updated_version,
                 "can_install": not self.pending_recovery and ready and self.packaged and not state["install_requested"] and not state["busy"],
-                "notice": ready and self.packaged and version not in self.dismissed,
+                "notice": not self.pending_recovery and ready and self.packaged and version not in self.dismissed,
+                "recovery_message": self._recovery_message(),
+                "interrupted_ids": sorted(identity for identity, issue in self.pending_recovery.items() if issue),
                 "identity": identity, "source": result.get("source_name") or state.get("source_name") or "",
                 "reinstall": bool(version) and compare_versions(version, APP_VERSION) == 0,
                 "notes": release_notes_text(result.get("release", {}).get("body", "")),
@@ -110,6 +164,12 @@ class DesktopUpdates:
         if not self.attempt:
             return None
         return {key: self.attempt[key] for key in ("id", "phase", "error")}
+
+    def _recovery_message(self):
+        for reason in self.pending_recovery.values():
+            if reason:
+                return reason + "请将完整安装包解压到空目录后使用；便携版请保留原 user_data。"
+        return "上次更新尚未完成，请关闭应用并从启动入口重新打开以继续恢复。" if self.pending_recovery else ""
 
     def page(self):
         from core.desktop_settings import action
@@ -379,8 +439,10 @@ class DesktopUpdates:
             return self._attempt_snapshot()
 
     def dispatch(self, method, p):
+        if method == "updates.end_interrupted":
+            return self._end_interrupted(p["ids"])
         if self.pending_recovery and method in {"updates.check", "updates.local", "updates.prepare_install"}:
-            raise ValueError("上次更新的写入尚未恢复。请从应用启动入口恢复原版本。")
+            raise ValueError(self._recovery_message())
         if method == "updates.get":
             return self.snapshot()
         if method == "updates.acknowledge":
@@ -394,6 +456,7 @@ class DesktopUpdates:
                 transaction = self._transaction_path(request["id"])
                 recorded = json.loads((transaction / "transaction.json").read_text(encoding="utf-8-sig"))
                 if recorded.get("phase") in {"installed", "installed_not_opened", "complete"}:
+                    self.pending_recovery.pop(transaction.name, None)
                     self.last_install_result = None
                     self.updated_version = APP_VERSION
                 self.coordinator._select_channel()

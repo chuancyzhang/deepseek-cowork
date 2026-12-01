@@ -352,11 +352,8 @@ $context=New-Object Windows.Forms.ApplicationContext
         self.assertFalse((self.install / "_internal/added.txt").exists())
         self.assertEqual((stage / "files/_internal/added.txt").read_text(), "added")
 
-    def test_launcher_wakes_and_recovers_with_original_data_directory(self):
-        import ctypes
-        import shutil
+    def compile_launcher(self):
         from core.update_installer import INSTALLER_SCRIPT
-        from core.update_coordinator import atomic_json
         csc = Path(os.environ["SystemRoot"], "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
         launcher = self.install / "deepseek-cowork.exe"
         helper = self.root / "embedded.ps1"
@@ -365,6 +362,61 @@ $context=New-Object Windows.Forms.ApplicationContext
         subprocess.run([str(csc), "/nologo", "/target:winexe", "/reference:System.Web.Extensions.dll",
                         "/out:" + str(launcher), "/resource:" + str(helper) + ",installer.ps1", str(source)],
                        check=True, capture_output=True, **subprocess_kwargs_no_window())
+        return launcher
+
+    def test_launcher_opens_runtime_for_lost_plan_and_partial_backup(self):
+        from core.update_coordinator import atomic_json
+        import shutil
+        launcher = self.compile_launcher()
+        self.compile_relaunch_fixture()
+        shutil.copyfile(self.source / launcher.name, self.install / "cowork-app.exe")
+        script, stage = self.prepare_move()
+        directory = self.root / "custom/updates/desktop/transactions" / script.parent.name
+        directory.parent.mkdir(parents=True)
+        script.parent.rename(directory)
+        config = json.loads((directory / "config.json").read_bytes())
+        plan = stage / "plan.json"
+        entries = json.loads(plan.read_bytes())
+        cursor = len(entries["added"]) + len(entries["modified"])
+        atomic_json(directory / "transaction.json", {"id": directory.name, "phase": "writing", "cursor": cursor})
+        atomic_json(stage.parent / "active.json", {"id": directory.name, "root": str(directory),
+                    "stage_id": stage.name, "plan_sha256": config["plan_digest"]})
+        (self.install / "_internal/data.txt").write_bytes(b"partial replacement")
+        marker = self.install / "interrupted.txt"
+        for missing in ("backup", "plan"):
+            if missing == "plan":
+                plan.unlink()
+            subprocess.run([str(launcher)], check=True, timeout=6, **subprocess_kwargs_no_window())
+            deadline = time.monotonic() + 15
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(.05)
+            self.assertEqual(marker.read_text(), directory.name)
+            marker.unlink()
+            self.assertEqual(json.loads((directory / "transaction.json").read_bytes())["phase"], "writing")
+
+    def test_retirement_respects_file_lease_without_creating_staging(self):
+        from core.update_recovery import retirement_lock
+        stage = self.install / ".cowork-update"
+        with retirement_lock(self.install):
+            self.assertFalse(stage.exists())
+        stage.mkdir()
+        # Hold only the exclusive lease, as an installer in a different Windows session would.
+        command = "$f=[IO.File]::Open('active.lock','OpenOrCreate','ReadWrite','None'); 'ready'; [Console]::ReadLine(); $f.Dispose()"
+        with subprocess.Popen([self.ps, "-NoProfile", "-Command", command], cwd=stage, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True, **subprocess_kwargs_no_window()) as owner:
+            try:
+                self.assertEqual(owner.stdout.readline().strip(), "ready")
+                with self.assertRaisesRegex(ValueError, "安装器正在运行"), retirement_lock(self.install):
+                    self.fail("exclusive lease was ignored")
+            finally:
+                owner.communicate("\n", timeout=5)
+
+    def test_launcher_wakes_and_recovers_with_original_data_directory(self):
+        import ctypes
+        import shutil
+        from core.update_coordinator import atomic_json
+        from core.update_recovery import retirement_lock
+        launcher = self.compile_launcher()
         self.compile_relaunch_fixture(receipt_version="8.0.0")
         runtime = (self.source / launcher.name).rename(self.source / "cowork-app.exe")
         shutil.copyfile(runtime, self.install / runtime.name)
@@ -381,6 +433,9 @@ $context=New-Object Windows.Forms.ApplicationContext
         cfg["previous_version"] = "8.0.0"
         atomic_json(transaction / "config.json", cfg)
         atomic_json(transaction / "transaction.json", {"id": identity, "phase": "committing"})
+        retired = transaction.parent / ("7" * 32)
+        atomic_json(retired / "transaction.json", {"id": retired.name, "phase": "abandoned_reinstalled"})
+        atomic_json(stage.parent / "active.json", {"id": retired.name, "root": str(retired)})
         owner = launch_windows_update_script(str(transaction / "install.ps1"))
         self.children.append(owner)
         def until(predicate):
@@ -393,6 +448,8 @@ $context=New-Object Windows.Forms.ApplicationContext
             self.fail("update window condition timed out")
         atomic_json(transaction / "show.json", {"id": identity})
         until((transaction / "visible.json").exists)
+        with self.assertRaisesRegex(ValueError, "安装器正在运行"), retirement_lock(self.install):
+            self.fail("retirement must use the installer's mutex name")
         index = self.install / ".cowork-update/active.json"
         env = dict(os.environ)
         env.pop("COWORK_APP_DATA_DIR", None)
@@ -504,6 +561,8 @@ $context=New-Object Windows.Forms.ApplicationContext
                        '"{\\\"id\\\":\\\"" + Environment.GetEnvironmentVariable("COWORK_UPDATE_ID") + '
                        f'"\\\",\\\"version\\\":\\\"{receipt_version}\\\"}}"); ')
         code.write_text('using System; using System.IO; class Program { static int Main() { '
+                        'var interrupted=Environment.GetEnvironmentVariable("COWORK_INTERRUPTED_UPDATE"); '
+                        'if(interrupted!=null){File.WriteAllText("interrupted.txt",interrupted);return 0;} '
                         'File.WriteAllText(Environment.GetEnvironmentVariable("COWORK_UPDATE_RECEIPT") + ".exited", "ready"); '
                         + receipt +
                         f'return {exit_code};' + ' } }')

@@ -38,6 +38,12 @@ export default function Updates() {
     finally{setRequesting(false);}
   }
   if(!state)return <div className="loading"><LoaderCircle className="spin"/>正在读取更新状态…<button onClick={()=>void action('updates.get')}>重试</button>{failure&&<p role="alert">{failure}</p>}</div>;
+  if(state.recovery_message)return <div className="update-settings"><section className="settings-section">
+    <h3>上次更新尚未完成</h3><p role="status">{state.recovery_message}</p>
+    {!!state.interrupted_ids?.length&&<button className="primary" disabled={requesting}
+      onClick={()=>void action('updates.end_interrupted',{ids:state.interrupted_ids})}>我已重新解压完整包，结束旧更新</button>}
+    {failure&&<p className="inline-error" role="alert">{failure}</p>}
+  </section></div>;
   const installing=['planning','installing'].includes(state.phase);
   const preparing=!!state.install&&['preparing','ready','cancelling','cleanup_failed'].includes(state.install.phase);
   return <div className="update-settings">

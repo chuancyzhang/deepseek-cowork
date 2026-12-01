@@ -63,10 +63,21 @@ internal static class UpdateLauncher {
     private static string Quote(string value) {
         return "\"" + Regex.Replace(Regex.Replace(value, "(\\\\*)\"", "$1$1\\\""), "(\\\\+)$", "$1$1") + "\"";
     }
-    private static void StartApp(string[] args) {
+    private const string Reinstall = "请将完整安装包解压到空目录后使用；便携版请保留原 user_data。";
+    private static void StartApp(string[] args, string interruptedRoot = null) {
         var info = new ProcessStartInfo(Path.Combine(Install,"cowork-app.exe"), String.Join(" ",Array.ConvertAll(args,Quote)));
         info.UseShellExecute=false; info.WorkingDirectory=Install;
-        using (Process p=Process.Start(info)) {}
+        if(interruptedRoot!=null) {
+            info.EnvironmentVariables["COWORK_INTERRUPTED_UPDATE"]=Path.GetFileName(interruptedRoot);
+            var desktop=Directory.GetParent(interruptedRoot).Parent;
+            if(desktop!=null && desktop.Name=="desktop" && desktop.Parent!=null && desktop.Parent.Name=="updates")
+                info.EnvironmentVariables["COWORK_APP_DATA_DIR"]=desktop.Parent.Parent.FullName;
+        }
+        try { using (Process p=Process.Start(info)) {} }
+        catch(System.ComponentModel.Win32Exception e) {
+            if(interruptedRoot==null && e.NativeErrorCode!=2 && e.NativeErrorCode!=3) throw;
+            throw new IOException("无法启动 Cowork。"+Reinstall,e);
+        }
     }
     private static string DataDir() {
         string explicitDir=Environment.GetEnvironmentVariable("COWORK_APP_DATA_DIR");
@@ -75,10 +86,9 @@ internal static class UpdateLauncher {
         return Directory.Exists(portable) ? portable : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"DeepSeekCowork");
     }
     private static string FindOlderTransaction() {
-        // Only historical same-volume writes with a retained backup can lack an index.
         string staging=Path.GetDirectoryName(Index);
         if(!Directory.Exists(staging) || !Array.Exists(Directory.GetDirectories(staging),
-                dir=>Directory.Exists(Path.Combine(dir,"backup")))) return null;
+                dir=>File.Exists(Path.Combine(dir,"plan.json")))) return null;
         string transactions=Path.Combine(DataDir(),"updates","desktop","transactions");
         if (Directory.Exists(transactions)) {
             foreach (string dir in Directory.GetDirectories(transactions)) {
@@ -99,8 +109,9 @@ internal static class UpdateLauncher {
         string configPath=Path.Combine(root,"config.json");
         CheckLocal(configPath);
         var config=Read(configPath);
-        if(!Object.Equals(config["same_volume"],true)) throw new InvalidDataException("需要同卷更新记录才能独立恢复。");
+        if(!config.ContainsKey("same_volume") || !Object.Equals(config["same_volume"],true)) throw new InvalidDataException("需要同卷更新记录才能独立恢复。");
         string plan=Field(config,"plan_path");
+        if(String.IsNullOrEmpty(plan)) throw new InvalidDataException("恢复计划缺失。");
         string stage=Path.GetFileName(Path.GetDirectoryName(plan));
         if(!Regex.IsMatch(stage,"^[0-9a-f]{32}$") || !SamePath(plan,Path.Combine(Install,".cowork-update",stage,"plan.json")))
             throw new InvalidDataException("恢复计划不属于当前安装目录。");
@@ -177,7 +188,15 @@ internal static class UpdateLauncher {
                 if(root!=null) {
                     string phase=Phase(root);
                     if(String.IsNullOrEmpty(phase)) throw new InvalidDataException("活动更新属于另一份安装。");
-                    if(Pending(phase) && !InstallerLaunch(root,phase)) { VerifyPlan(root,active);Resume(root);return; }
+                    if(Pending(phase) && !InstallerLaunch(root,phase)) {
+                        try { VerifyPlan(root,active); }
+                        catch(Exception e) {
+                            if(!(e is InvalidDataException || e is FileNotFoundException || e is DirectoryNotFoundException
+                                || e is ArgumentException || e is InvalidOperationException)) throw;
+                            StartApp(args,root);return;
+                        }
+                        Resume(root);return;
+                    }
                     if(active!=null && !Pending(phase)) File.Delete(Index);
                 }
                 StartApp(args);
@@ -188,7 +207,7 @@ internal static class UpdateLauncher {
         try {
             if(args.Length==2 && args[0]=="--recover-install") {
                 Install=Path.GetFullPath(args[1]).TrimEnd('\\');
-                if(!Directory.Exists(Path.Combine(Install,".cowork-update"))) throw new InvalidDataException("指定位置没有同卷更新暂存目录。");
+                if(!Directory.Exists(Path.Combine(Install,".cowork-update"))) throw new InvalidDataException("指定位置没有同卷更新暂存目录。"+Reinstall);
                 if(!File.Exists(Index) && FindOlderTransaction()==null) throw new InvalidDataException("未找到中断事务，请确认原数据目录。");
                 args=new string[0];
             }

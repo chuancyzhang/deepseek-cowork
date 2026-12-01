@@ -426,6 +426,84 @@ def test_restart_cancels_uncommitted_transaction_and_preserves_result(install_se
     recovered.close()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows installer coordination")
+def test_reinstalled_retirement_unblocks_next_install_and_survives_restart(install_service, monkeypatch):
+    from core.update_coordinator import atomic_json
+    updates, service, _ = install_service
+    old = []
+    for i, phase in enumerate(("writing", "rollback_failed", "writing"), start=1):
+        identity = str(i) * 32
+        directory = updates.root / "transactions" / identity
+        install = updates.install_dir if i < 3 else updates.install_dir.parent / "another-install"
+        atomic_json(directory / "config.json", {"id": identity, "install_dir": str(install), "same_volume": True,
+                    "plan_path": str(install / ".cowork-update" / identity / "plan.json")})
+        atomic_json(directory / "transaction.json", {"id": identity, "phase": phase, "cursor": 1})
+        atomic_json(directory / "result.json", {"id": identity, "phase": phase, "error": "旧更新失败"})
+        old.append(directory)
+    index = updates.install_dir / ".cowork-update/active.json"
+    atomic_json(index, {"id": old[0].name, "root": str(old[0])})
+    recovered = DesktopUpdates(service)
+    try:
+        ids = recovered.snapshot()["interrupted_ids"]
+        assert ids == [d.name for d in old[:2]]
+        assert "恢复文件已丢失" in recovered.snapshot()["recovery_message"]
+        def interrupted_write(path, value):
+            if path.parent == old[1]:
+                raise OSError("interrupted retirement")
+            atomic_json(path, value)
+        with monkeypatch.context() as patch:
+            patch.setattr("core.desktop_updates.atomic_json", interrupted_write)
+            with pytest.raises(OSError, match="interrupted retirement"):
+                recovered.dispatch("updates.end_interrupted", {"ids": ids})
+        assert recovered.snapshot()["interrupted_ids"] == ids[1:]
+        result = recovered.dispatch("updates.end_interrupted", {"ids": ids})
+        assert not result["recovery_message"] and not result["last_install_result"] and not index.exists()
+        assert not recovered.dispatch("updates.end_interrupted", {"ids": ids})["recovery_message"]
+        assert not index.with_name("active.lock").exists()
+        assert [json.loads((d / "transaction.json").read_bytes())["phase"] for d in old] == [
+            "abandoned_reinstalled", "abandoned_reinstalled", "writing"]
+    finally:
+        recovered.close()
+    restarted = DesktopUpdates(service)
+    try:
+        assert not restarted.snapshot()["last_install_result"]
+        restarted.dispatch("updates.local", {"path": str(updates.install_dir.parent / "update.zip")})
+        wait(restarted.coordinator)
+        assert restarted.snapshot()["can_install"]
+        restarted.dispatch("updates.prepare_install", {"id": "f" * 32, "host_pid": os.getpid()})
+        install_wait(restarted, "ready")
+    finally:
+        restarted.close()
+
+
+def test_recovery_uses_cursor_and_original_contents(tmp_path):
+    from core.update_coordinator import atomic_json
+    from core.update_recovery import recovery_issue
+    stage = tmp_path / ".cowork-update" / ("a" * 32)
+    plan = stage / "plan.json"
+    directory = tmp_path / "transactions" / ("2" * 32)
+    digest = hashlib.sha256(b"original").hexdigest()
+    atomic_json(plan, {"format_version": 1, "added": [], "modified": [
+        {"path": name, "before_sha256": digest} for name in ("first", "later")], "deleted": []})
+    config = {"same_volume": True, "plan_path": str(plan), "plan_digest": hashlib.sha256(plan.read_bytes()).hexdigest()}
+    journal = {"phase": "rollback_failed", "cursor": 1}
+    def issue():
+        return recovery_issue(tmp_path, directory, config, journal)
+    assert issue()
+    (tmp_path / "first").write_bytes(b"original")
+    assert not issue()
+    (stage / "backup").mkdir()
+    (stage / "backup/first").write_bytes(b"original")
+    (tmp_path / "first").write_bytes(b"modified")
+    assert not issue()
+    journal["cursor"] = 2
+    assert issue()
+    journal["phase"] = "installed_not_opened"
+    assert not issue()
+    plan.write_bytes(b"broken")
+    assert issue()
+
+
 def test_desktop_installer_and_channel_logs_are_in_the_application_inventory(tmp_path):
     from core.update_diagnostics import log_installer_event
     from core.update_coordinator import update_log

@@ -5,6 +5,8 @@ export function themeStyle(theme: any): CSSProperties {
   const map: Record<string, string> = { '--bg': 'bg_main', '--sidebar': 'bg_sidebar', '--text': 'text_primary', '--muted': 'text_secondary',
     '--line': 'border_subtle', '--soft': 'bg_secondary', '--hover': 'bg_hover', '--primary': 'primary', '--on-primary': 'text_inverse', '--error': 'error_text', '--success': 'success_text',
     '--chat-bg': 'bg_chat', '--chat-text': 'chat_text', '--user-bubble': 'bg_user_bubble',
+    '--settings-nav-bg': 'bg_settings_nav', '--settings-nav-selected': 'bg_settings_nav_selected',
+    '--management-bg': 'management_bg', '--management-panel': 'management_panel_bg', '--management-line': 'management_border',
     '--composer-bg': 'composer_bg', '--composer-text': 'composer_text', '--link': 'chat_link' };
   const style: Record<string, string> = {};
   for (const [css, token] of Object.entries(map)) if (t[token]) style[css] = t[token];

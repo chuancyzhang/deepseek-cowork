@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
@@ -39,6 +40,8 @@ from .theme_package import (
     write_theme_package,
 )
 
+
+log = logging.getLogger("desktop.appearance")
 
 DEFAULT_THEME_ID = "default"
 THEME_DIRECTORY_NAME = "themes"
@@ -784,10 +787,26 @@ class ThemeRepository:
         normalized = validate_theme_overrides(reading, default_design_tokens())
         return {"mode": mode, "reading": {key: normalized[key] for key in reading}}
 
-    def save_appearance(self, value):
-        normalized = self.validate_appearance(value)
-        _atomic_write_json(self.appearance_path, normalized)
-        return normalized
+    def save_appearance(self, value, *, patch=False):
+        log.debug("appearance_save_started patch=%s", patch)
+        with file_write_lock(self.appearance_path):
+            if patch:
+                if not isinstance(value, dict) or not isinstance(value.get("reading", {}), dict):
+                    raise ValueError("外观偏好格式无效。")
+                current = self.load_appearance()
+                reading = {**current["reading"], **value.get("reading", {})}
+                for key in ("font_family", "mono_font_family"):
+                    if reading.get(key) is None:
+                        reading.pop(key, None)
+                value = {**current, **value, "reading": reading}
+            try:
+                normalized = self.validate_appearance(value)
+                _atomic_write_json(self.appearance_path, normalized)
+            except (ValueError, OSError) as error:
+                log.warning("appearance_save_failed type=%s", type(error).__name__)
+                raise
+            log.info("appearance_saved patch=%s", patch)
+            return normalized
 
     @staticmethod
     def _validate_id(theme_id: str) -> str:

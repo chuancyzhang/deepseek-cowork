@@ -3,6 +3,7 @@ import { ArrowRight, KeyRound, Plus, RefreshCw } from 'lucide-react';
 import { ErrorState, Field, JobProgress, PageHead } from '../Management';
 import { operation, rpc } from '../managementApi';
 import type { Settings } from '../types';
+import { useSettingsExit } from './settingsExit';
 import ModelSelection from './ModelSelection';
 
 export default function GatewaySetup({ back, saved, confirm }: {back: () => void; saved: (value: Settings) => void; confirm: (title: string, detail: string, choices: string[]) => Promise<number>}) {
@@ -12,6 +13,10 @@ export default function GatewaySetup({ back, saved, confirm }: {back: () => void
   const [keys, setKeys] = useState<any[]>([]), [groups, setGroups] = useState<any[]>([]), [chosenKeys, setChosenKeys] = useState<string[]>([]);
   const [records, setRecords] = useState<any[]>([]), [chosen, setChosen] = useState<string[]>([]), [name, setName] = useState('');
   const [keyName, setKeyName] = useState('DeepSeek Cowork'), [group, setGroup] = useState(''), [days, setDays] = useState(0), [quota, setQuota] = useState(0);
+  const canLeave = useSettingsExit(async () => {
+    if (busy) { setFailure('请等待当前操作完成后再离开。'); return false; }
+    return (!url && !account && platform === 'auto') || await confirm('结束本次账号添加？','离开会关闭当前登录会话，返回后需要重新填写。',['继续办理','离开']) === 1;
+  });
   const session = useRef('');
   useEffect(() => () => { if (session.current) void rpc('models.account_close', {id: session.current}).catch(() => {}); }, []);
   async function run(method: string, params: any, accept: (result: any) => void | Promise<void>) {
@@ -24,7 +29,7 @@ export default function GatewaySetup({ back, saved, confirm }: {back: () => void
     setKeys(result.keys); setGroups(result.groups); setStage('keys');
   }
   const toggle = (values: string[], value: string) => values.includes(value) ? values.filter(item => item !== value) : [...values, value];
-  return <><PageHead title="通过账号添加模型" back={back}/><JobProgress job={job}/>{failure && <ErrorState message={failure}/>}
+  return <><PageHead title="通过账号添加模型" back={() => void canLeave().then(ok => { if(ok) back(); })}/><JobProgress job={job}/>{failure && <ErrorState message={failure}/>}
     {stage === 'site' ? <form className="detail-form" onSubmit={event => {event.preventDefault(); void run('models.account_open', {url, platform}, result => {session.current=result.id; setAccount(result); setName(new URL(result.site_url).hostname); setStage('login');});}}><div className="form-grid">
       <Field label="站点地址" wide><input type="url" required value={url} onChange={event => setUrl(event.target.value)} placeholder="https://模型服务站点"/></Field>
       <Field label="站点类型"><select value={platform} onChange={event => setPlatform(event.target.value)}><option value="auto">自动识别</option><option value="sub2api">sub2api</option><option value="new_api">New API</option></select></Field></div>

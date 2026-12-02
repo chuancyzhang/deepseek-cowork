@@ -42,6 +42,8 @@ const {BrowserHost}=require('../electron/browser.cjs'),originalShow=BrowserHost.
 BrowserHost.prototype.show=function(params){browserHost=this;return originalShow.call(this,params);};
 Backend.prototype.call=async function(method,p={}){
   backend=this;
+  if(process.env.COWORK_TEST_SETTINGS && method==='themes.appearance' && p.patch?.reading?.font_scale===1.5)
+    throw Error('测试：字号写入失败');
   if(method==='enterprise.status' && enterpriseLoginStatus!==null) return enterpriseLoginStatus;
   if(method==='enterprise.bind' && enterpriseLoginStatus!==null) {
     assert.equal(p.connection.platform_url,'https://personal.example.test');
@@ -777,8 +779,98 @@ async function checkTaskNotifications(){
     assert.equal(taskBanners.length,count);
   } finally {window.isDestroyed=isDestroyed;window.isVisible=isVisible;window.isMinimized=isMinimized;}
 }
+async function checkSettings() {
+  // A hidden offscreen window otherwise updates activeElement without dispatching focusin.
+  window.webContents.debugger.attach('1.3');
+  await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true});
+  window.setSize(1390,900);
+  await read('document.querySelector(".sidebar-utilities button").click()');
+  await until('document.querySelector(".appearance-design") && document.querySelector(".settings-nav").offsetWidth>0');
+  assert.equal(await read('document.querySelectorAll(".settings-nav button").length'),11);
+  await snap('settings-overview');
+  for(const width of [799,800]) {
+    await read('document.querySelector(".settings-shell").style.width='+JSON.stringify(width+'px'));
+    assert.equal(await read('document.querySelector(".settings-shell").clientWidth'),width);
+    assert.equal(await read('document.querySelector(".settings-nav").offsetWidth>0'),width===800);
+  }
+  await read('document.querySelector(".settings-shell").style.removeProperty("width")');
+  async function search(term) {
+    await fill('.settings-search input',term);
+    await until('!!document.querySelector(".settings-results [role=option]")');
+    await read('document.querySelector(".settings-results [role=option]").click()');
+  }
+  const selectScale=value=>read('(()=>{const s=document.querySelector("[aria-label=字号缩放]");s.value='+JSON.stringify(value)+';s.dispatchEvent(new Event("change",{bubbles:true}));})()');
+  await rpc('settings.theme',{theme:'dark'});
+  await selectScale('1.2');
+  await until('document.querySelector("[aria-label=字号缩放]").value==="1.2"');
+  assert.equal((await rpc('themes.list')).appearance.mode,'dark');
+  await selectScale('1.5');
+  await until('document.querySelector(".appearance-setting [role=alert]")?.textContent.includes("字号写入失败")');
+  assert.equal((await rpc('themes.list')).appearance.reading.font_scale,1.2);
+  await search('代码字体');
+  await until('document.activeElement?.getAttribute("aria-label")==="代码字体"');
+  await rpc('themes.appearance',{value:{mode:'light',reading:{}}});
+  await search('API Key');
+  await until('document.activeElement?.textContent==="填写 API Key"');
+  await read('document.activeElement.click()');
+  await until('!!document.querySelector("input[data-setting-anchor=api_key]")');
+  await fill('input[data-setting-anchor=api_key]','test-draft');
+  await search('API Key');
+  assert.ok(await read('document.activeElement?.value==="test-draft"'));
+  await search('默认工作区');
+  await until('document.body.innerText.includes("API Key 不写入草稿")');
+  await clickText('button','继续编辑');
+  assert.ok(await read('document.querySelector("input[data-setting-anchor=api_key]").value==="test-draft"'));
+  await search('导出日志');
+  await until('document.body.innerText.includes("API Key 不写入草稿")');
+  await clickText('[role=dialog] button, dialog button','返回');
+  await until('document.activeElement?.textContent.includes("导出日志")');
+  await clickText('.settings-diagnostics button','查看日志');
+  await until('!!document.querySelector(".settings-detail")');
+  await clickText('.settings-diagnostics header button','后台操作');
+  await until('!!document.querySelector(".jobs-toolbar")');
+  await until('!document.querySelector(".jobs-toolbar button:disabled")');
+  const firstJob=await read('!!document.querySelector(".job-history summary")');
+  if(firstJob) await read('document.querySelector(".job-history summary").click()');
+  await snap('background-jobs');
+  await clickText('.settings-diagnostics header button','运行日志');
+  assert.ok(await read('document.querySelector(".settings-detail").getBoundingClientRect().height>0'));
+  await search('API Key');
+  await until('document.activeElement?.textContent==="填写 API Key"');
+  await read('document.activeElement.click()');
+  await until('!!document.querySelector("input[data-setting-anchor=api_key]")');
+  assert.equal(await read('document.querySelector("input[data-setting-anchor=api_key]").value'),'');
+  await search('账号登录');
+  await until('document.activeElement?.textContent==="账号登录"');
+  await read('document.activeElement.click()');
+  await fill('.settings-content input[type=url]','https://example.test');
+  await search('字号缩放');
+  await until('document.body.innerText.includes("结束本次账号添加？")');
+  await clickText('[role=dialog] button, dialog button','继续办理');
+  await until('document.activeElement===document.querySelector(".settings-content input[type=url]")');
+  assert.equal(await read('document.activeElement.value'),'https://example.test');
+  await search('字号缩放');
+  await clickText('[role=dialog] button, dialog button','离开');
+  await until('!!document.querySelector(".appearance-design")');
+  window.setSize(980,780);
+  for(const zoom of [1.25,1.5]) {
+    window.webContents.setZoomFactor(zoom);
+    await until('document.querySelector(".settings-compact select").offsetWidth>0 && !document.querySelector(".settings-nav").offsetWidth');
+    assert.ok(await read('document.querySelector(".settings-content").scrollWidth<=document.querySelector(".settings-content").clientWidth+1'));
+  }
+  await read('document.activeElement.blur();document.getAnimations().forEach(a=>a.finish())');
+  await snap('settings-narrow');
+  for (const old of ['jobs','logs']) {
+    await read('localStorage.setItem("management:tab:settings",'+JSON.stringify(old)+')');
+    window.webContents.reload();
+    await until('!!document.querySelector(".sidebar-utilities button")');
+    await read('document.querySelector(".sidebar-utilities button").click()');
+    await until('document.querySelector(".settings-diagnostics header [aria-pressed=true]")?.textContent==='+JSON.stringify(old==='jobs'?'后台操作':'运行日志'));
+  }
+}
 async function run(){
   await until('!!document.querySelector(".new-chat")');
+  if(process.env.COWORK_TEST_SETTINGS){await checkSettings();assert.deepEqual(errors,[]);console.log('SETTINGS_OK');return;}
   if(process.env.COWORK_TEST_TASK_NOTICES){await checkTaskNotifications();console.log('TASK_NOTICES_OK');return;}
   if(process.env.COWORK_NAVIGATION_PROJECT_FOLDERS_ONLY){await checkWorkspaceFolders();assert.deepEqual(errors,[]);console.log('PROJECT_FOLDERS_OK');return;}
   if(process.env.COWORK_NAVIGATION_ENTERPRISE_LOGIN_ONLY){

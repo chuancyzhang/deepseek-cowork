@@ -259,8 +259,7 @@ class DesktopSettingsAPI:
             self.config.set_god_mode(bool(p["enabled"]))
             return self.public_settings()
         if method == "settings.theme":
-            appearance = self.themes.load_appearance()
-            self.themes.save_appearance({**appearance, "mode": p["theme"]})
+            self.themes.save_appearance({"mode": p["theme"]}, patch=True)
             self.publish({"event": "appearance_changed"})
             return {"saved": True}
         if method == "settings.context":

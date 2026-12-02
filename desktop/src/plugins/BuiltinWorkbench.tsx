@@ -176,7 +176,7 @@ export default function BuiltinWorkbench() {
   const stoppedGroup = userStopped ? [...groups].reverse().find(group => group.assistant && group.messages.some(message =>
     (message.meta?.turn_id || message.meta?.ui_turn_id) === current?.run?.id)) : undefined;
   const layout = useRef<HTMLDivElement>(null);
-  const [, setSettingsTab] = useHostField('management:tab:settings', 'appearance');
+  const [, setSettingsTab] = useHostField('management:tab:settings', () => localStorage.getItem('management:tab:settings') || 'appearance');
   async function useEnterpriseCapability(item: EnterpriseCapability) {
     const cid = await ensureConversation();
     if (selectedId.current !== cid) return;

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ChevronRight, Copy, Download, Ellipsis, KeyRound, LoaderCircle, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { Empty, ErrorState, Field, JobProgress, PageHead, useFormDraft } from '../Management';
 import { operation, rpc } from '../managementApi';
+import { AppearanceControls, useAppearanceInventory } from './AppearanceControls';
+import { useSettingsExit } from './settingsExit';
 import GatewaySetup from './GatewaySetup';
 import ModelSelection from './ModelSelection';
 import Dialog from '../Dialog';
@@ -61,7 +63,7 @@ function Models(props: Props) {
   if (accountSetup) return <GatewaySetup back={() => {setAccountSetup(false); void reload();}} saved={updateSettings} confirm={confirm}/>;
   if (edit) return <ModelForm {...props} item={edit} back={() => { setEdit(null); void reload(); }}/>;
   const byId = new Map(settings?.models.map(model => [model.id, model]));
-  return <div className="model-services-page"><PageHead title="模型与服务"><button className="secondary" disabled={Boolean(checking)} onClick={() => setAccountSetup(true)}>账号登录</button><button className="primary" disabled={Boolean(checking)} onClick={() => setEdit({ models: [] })}><Plus size={16}/>填写 API Key</button></PageHead>
+  return <div className="model-services-page"><PageHead title="模型与服务"><button data-setting-anchor="account" className="secondary" disabled={Boolean(checking)} onClick={() => setAccountSetup(true)}>账号登录</button><button data-setting-anchor="api_key" className="primary" disabled={Boolean(checking)} onClick={() => setEdit({ models: [] })}><Plus size={16}/>填写 API Key</button></PageHead>
     {failure && <ErrorState message={failure} retry={() => void reload()}/>}
     {loading && !channels.length && <p className="muted" role="status">正在读取服务…</p>}
     {!loading && !failure && !channels.length && !settings?.models.length && <Empty title="连接第一个模型" detail="填写服务地址和 API Key 后，即可开始对话。"/>}
@@ -176,13 +178,14 @@ function ModelForm({ item, back, onDirty, updateSettings, confirm }: Props & { i
   useEffect(()=>setTestResult(''),[v]);
   const add = () => set('models', [...v.models, { id: crypto.randomUUID(), display_name: '', model_name: '', api_protocol: 'chat_completions', supports_vision: false }]);
   const changeModel = (index: number, values: any) => set('models', v.models.map((model: any, i: number) => i === index ? { ...model, ...values } : model));
-  async function leave() { if (!form.dirty || await confirm('保留编辑草稿？', '普通字段会保留。API Key 不写入草稿，下次需要重新填写。', ['继续编辑', '返回']) === 1) back(); }
+  const canLeave = useSettingsExit(async () => !busy && (!form.dirty || await confirm('保留编辑草稿？', '普通字段会保留。API Key 不写入草稿，下次需要重新填写。', ['继续编辑', '返回']) === 1));
+  async function leave() { if (await canLeave()) back(); }
   return <><PageHead title={item.channel_id ? '编辑模型服务' : '添加模型服务'} back={() => void leave()}/><form className="detail-form" onSubmit={async e => { e.preventDefault(); if (busy || catalog) return; setBusy(true); setFailure(''); try {
     updateSettings(await rpc('settings.channel_save', {value:v, existing:Boolean(item.channel_id)}));form.done();back();
   } catch (error) { setFailure((error as Error).message); } finally { setBusy(false); } }}><div className="form-grid">
     <Field label="服务名称"><input required value={v.display_name} onChange={e => set('display_name', e.target.value)}/></Field><Field label="服务类型"><select value={v.provider_type} onChange={e => set('provider_type', e.target.value)}><option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic</option></select></Field>
     <Field label="接口地址" wide><input type="url" required value={v.base_url} onChange={e => set('base_url', e.target.value)} placeholder="https://api.deepseek.com"/></Field>
-    <Field label="API Key" wide help={item.configured ? '留空保留现有凭据。' : undefined}><input type="password" autoComplete="off" required={!item.configured} value={v.api_key} onChange={e => set('api_key', e.target.value)}/></Field>
+    <Field label="API Key" wide help={item.configured ? '留空保留现有凭据。' : undefined}><input data-setting-anchor="api_key" type="password" autoComplete="off" required={!item.configured} value={v.api_key} onChange={e => set('api_key', e.target.value)}/></Field>
   </div><JobProgress job={job}/>
   {catalog ? <div ref={catalogRef}><ModelSelection choices={available.map(model => ({key:model.model_name, name:model.model_name}))} disabled={busy} selected={chosen} onChange={setChosen}
     cancel={<button type="button" className="secondary" onClick={() => closeCatalog('get')}>取消</button>}
@@ -201,25 +204,36 @@ function ModelForm({ item, back, onDirty, updateSettings, confirm }: Props & { i
   {failure && <ErrorState message={failure}/>}<div className="form-actions"><button type="button" className="secondary" onClick={() => void leave()}>返回</button><button ref={saveRef} className="primary" disabled={busy || Boolean(catalog)}><Check size={16}/>保存服务</button></div></div></form></>;
 }
 
-function AppearanceEntry(){const c=useWorkbench();return <><PageHead compact title="外观与阅读" detail="在创造模式中统一设计主题、阅读样式和工作台。"/><button className="primary" onClick={()=>void c.enterCreation('themes').catch(reason=>c.error(reason.message))}>打开创造模式</button></>;}
+function AppearanceEntry() {
+  const c = useWorkbench();
+  const {value, failure, load, write} = useAppearanceInventory();
+  return <div className="appearance-page">
+    <PageHead title="外观与阅读" detail="更改后立即生效。"/>
+    {failure && <ErrorState message={failure} retry={load}/>}
+    {!value && !failure && <p role="status">正在读取外观设置…</p>}
+    {value && <><AppearanceControls value={value} write={write}/>
+      <section className="appearance-design"><div><h3>主题与工作台设计</h3>
+        <p>当前主题：{value.themes.find(theme => theme.id === value.active)?.name || value.active}</p></div>
+        <button data-setting-anchor="creation" className="secondary" onClick={() => void c.enterCreation('themes').catch(reason => c.error(reason.message))}>进入创造模式<ChevronRight size={15}/></button>
+      </section></>}
+  </div>;
+}
 
-export function Appearance({ onError, settings, updateSettings, confirm, previewChanged, applied }: Props & {previewChanged?:(value:any)=>void;applied?:(previous:string)=>void}) {
-  const [fonts, setFonts] = useState<string[]>([]);
-  useEffect(() => {void rpc('themes.fonts').then(setFonts).catch(error => setFailure(error.message));}, []);
-  const [value, setValue] = useState<any>(null), [preview, setPreview] = useState<any>(null), [selected, setSelected] = useState(''), [failure, setFailure] = useState('');
-  const load = useCallback(async () => { try { const data = await rpc('themes.list'); setValue(data); setSelected(data.active); } catch (error) { setFailure((error as Error).message); } }, []);
-  useEffect(() => { void load(); }, [load]);
+export function Appearance({ onError, confirm, previewChanged, applied }: Props & {previewChanged?:(value:any)=>void;applied?:(previous:string)=>void}) {
+  const {value, failure: loadError, load, write} = useAppearanceInventory();
+  const [preview,setPreview] = useState<any>(null), [selected,setSelected] = useState(''), [failure,setFailure] = useState('');
+  useEffect(() => {
+    if (value) setSelected(previous => value.themes.some(theme => theme.id===previous) ? previous : value.active);
+  }, [value]);
   const dark = value?.appearance.mode === 'dark' || value?.appearance.mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches;
   useEffect(() => { let alive=true;if (selected) void rpc('themes.resolve', { id: selected, dark }).then(result=>{if(alive)setPreview(result);}).catch(error => {if(alive)setFailure(error.message);});return()=>{alive=false;}; }, [selected, dark, value?.appearance.reading]);
   useEffect(()=>{if(preview)previewChanged?.(preview);},[preview,previewChanged]);
-  async function appearance(next: any) { try { setValue(await rpc('themes.appearance', { value: next })); if (settings) updateSettings({ ...settings, theme: next.mode }); } catch (error) { setFailure((error as Error).message); } }
   return <><PageHead compact title="外观与阅读" detail={previewChanged?"先在左侧预览，找到适合你的颜色与阅读节奏。":"先预览，找到适合你的颜色与阅读节奏。"}><button className="secondary" onClick={async () => { const path = await rpc('dialog.choose', { kind: 'theme' }); if (path) { try { await rpc('themes.import', { path }); await load(); } catch (error) { setFailure((error as Error).message); } } }}><Download size={15}/>导入主题</button></PageHead>
-    {failure && <ErrorState message={failure} retry={() => void load()}/>}{value && <>
-      <div className="segmented" aria-label="明暗模式">{[['system','跟随系统'],['light','浅色'],['dark','深色']].map(([mode,label]) => <button key={mode} className={value.appearance.mode === mode ? 'selected' : ''} onClick={() => void appearance({ ...value.appearance, mode })}>{label}</button>)}</div>
+    {(failure || loadError) && <ErrorState message={failure || loadError} retry={load}/>}{value && <>
       <div className="appearance-layout"><div className="theme-inventory">{value.themes.map((theme: any) => <button className={`theme-tile ${selected === theme.id ? 'selected' : ''}`} key={theme.id} onClick={() => setSelected(theme.id)}><span className={'theme-swatch ' + theme.id}/><span><strong>{theme.name}</strong><small>{theme.description || '自定义主题'}</small></span>{value.active === theme.id && <Check size={16}/>}</button>)}</div>
       {!previewChanged&&<ThemeSample theme={preview}/>}</div>
-      <div className="form-actions"><button className="secondary" disabled={!selected || value.themes.find((item: any) => item.id === selected)?.builtin} onClick={async () => { const path = await rpc('dialog.save', { name: (preview?.name || '主题') + '.cowork-theme' }); if (path) { try { await rpc('themes.export', { id: selected, path }); onError('主题已导出。'); } catch (error) { setFailure((error as Error).message); } } }}>导出主题</button><button className="secondary" disabled={value.themes.find((item:any) => item.id === selected)?.builtin} onClick={async () => {if (await confirm("删除自定义主题？", "如果它正在使用，工作台会恢复内置主题。", ["取消","删除"]) === 1) {try {await rpc("themes.delete",{id:selected});await load();}catch(error){setFailure((error as Error).message);}}}}>删除主题</button><button className="primary" disabled={selected === value.active} onClick={async () => { try { setValue(await rpc('themes.activate', { id: selected })); applied?.(value.active); } catch (error) { setFailure((error as Error).message); } }}><Check size={16}/>应用主题</button></div>
-      <section className="settings-section"><h3>阅读</h3><div className="form-grid">{[["font_family","界面字体"],["mono_font_family","代码字体"]].map(([key,label]) => <Field label={label} key={key}><select value={value.appearance.reading[key] || ""} onChange={event => void appearance({...value.appearance, reading:{...value.appearance.reading,[key]:event.target.value}})}><option value="">使用主题字体</option>{fonts.map(font => <option key={font} value={font}>{font}</option>)}</select></Field>)}</div><div className="form-grid"><Field label="字号"><select value={value.appearance.reading.font_scale || 1} onChange={e => void appearance({ ...value.appearance, reading: { ...value.appearance.reading, font_scale: +e.target.value } })}>{[.9,1,1.1,1.2,1.3,1.5].map(scale => <option key={scale} value={scale}>{Math.round(scale*100)}%</option>)}</select></Field><Field label="界面密度"><select value={value.appearance.reading.density || 'comfortable'} onChange={e => void appearance({ ...value.appearance, reading: { ...value.appearance.reading, density: e.target.value } })}><option value="comfortable">舒适</option><option value="standard">标准</option><option value="compact">紧凑</option></select></Field></div></section>
+      <div className="form-actions"><button className="secondary" disabled={!selected || value.themes.find((item: any) => item.id === selected)?.builtin} onClick={async () => { const path = await rpc('dialog.save', { name: (preview?.name || '主题') + '.cowork-theme' }); if (path) { try { await rpc('themes.export', { id: selected, path }); onError('主题已导出。'); } catch (error) { setFailure((error as Error).message); } } }}>导出主题</button><button className="secondary" disabled={value.themes.find((item:any) => item.id === selected)?.builtin} onClick={async () => {if (await confirm("删除自定义主题？", "如果它正在使用，工作台会恢复内置主题。", ["取消","删除"]) === 1) {try {await rpc("themes.delete",{id:selected});await load();}catch(error){setFailure((error as Error).message);}}}}>删除主题</button><button className="primary" disabled={selected === value.active} onClick={async () => { try { await rpc('themes.activate', { id: selected }); await load(); applied?.(value.active); } catch (error) { setFailure((error as Error).message); } }}><Check size={16}/>应用主题</button></div>
+      <AppearanceControls value={value} write={write}/>
     </>}</>;
 }
 
@@ -228,18 +242,19 @@ function Variables(props: Props) {
   const load = useCallback(() => rpc('variables.list').then(setItems).catch(error => setFailure(error.message)), []);
   useEffect(() => { void load(); }, [load]);
   if (edit) return <VariableForm {...props} item={edit} back={() => { setEdit(null); void load(); }}/>;
-  return <><PageHead compact title="变量与凭据" detail="重复使用的信息只需保存一次，敏感凭据单独控制读取权限。"><button className="primary" onClick={() => setEdit({})}><Plus size={16}/>添加变量</button></PageHead>{failure && <ErrorState message={failure}/>}
+  return <><PageHead compact title="变量与凭据" detail="重复使用的信息只需保存一次，敏感凭据单独控制读取权限。"><button data-setting-anchor="add_variable" className="primary" onClick={() => setEdit({})}><Plus size={16}/>添加变量</button></PageHead>{failure && <ErrorState message={failure}/>}
     {!items.length && <Empty icon={KeyRound} title="保存常用信息" detail="例如项目编号、常用地址或服务凭据。"/>}{items.map(item => <div className="model-row" key={item.id}><KeyRound size={19}/><div><strong>{item.name}</strong><small>{item.kind === 'secret' ? '敏感凭据' : item.value} · {item.description}</small></div><button className="icon-button" title="编辑" onClick={() => setEdit(item)}><Pencil size={16}/></button><button className="icon-button" title="删除" onClick={async () => { if (await props.confirm('删除这个变量？', '使用此变量的技能下次需要重新配置。', ['取消','删除']) === 1) { try { await rpc('variables.delete', { id: item.id }); await load(); } catch (error) { setFailure((error as Error).message); } } }}><Trash2 size={16}/></button></div>)}
     <button className="secondary" onClick={async () => { if (await props.confirm('恢复上一版变量？', '当前变量列表将被上一版替换。', ['取消','恢复']) === 1) { try { await rpc('variables.undo'); await load(); } catch (error) { setFailure((error as Error).message); } } }}><RefreshCw size={15}/>恢复上一版</button></>;
 }
-function VariableForm({ item, back, onDirty }: Props & { item: any; back: () => void }) {
+function VariableForm({ item, back, onDirty, confirm }: Props & { item: any; back: () => void }) {
   const form = useFormDraft('variable:' + (item.id || 'new'), { name: '', kind: 'text', value: '', description: '', allow_ai_read: false, ...item }, onDirty, ['value']);
   const v = form.value, set = (key: string, value: any) => form.change({ ...v, [key]: value });
   const [failure, setFailure] = useState(''), [busy, setBusy] = useState(false);
-  return <><PageHead title="编辑变量" back={back}/><form className="detail-form" onSubmit={async e => { e.preventDefault(); setBusy(true); try { await rpc('variables.save', { value: { name: v.name, kind: v.kind, value: v.kind === 'secret' && !v.value && item.id ? null : v.value, description: v.description, allow_ai_read: v.allow_ai_read, variable_id: item.id || '' } }); form.done(); back(); } catch (error) { setFailure((error as Error).message); } finally { setBusy(false); } }}><div className="form-grid"><Field label="名称"><input required value={v.name} onChange={e => set('name', e.target.value)}/></Field><Field label="类型"><select value={v.kind} onChange={e => set('kind', e.target.value)}><option value="text">普通文本</option><option value="secret">敏感凭据</option></select></Field><Field label="内容" wide><input type={v.kind === 'secret' ? 'password' : 'text'} autoComplete="off" placeholder={v.kind === 'secret' && item.id ? '留空保留现有凭据' : ''} value={v.value || ''} onChange={e => set('value', e.target.value)}/></Field><Field label="用途" wide><input value={v.description} onChange={e => set('description', e.target.value)}/></Field><label className="check-line wide"><input type="checkbox" checked={v.allow_ai_read} onChange={e => set('allow_ai_read', e.target.checked)}/>允许 AI 读取内容</label></div>{failure && <ErrorState message={failure}/>}<button className="primary" disabled={busy}>保存</button></form></>;
+  const canLeave = useSettingsExit(async () => !busy && (!form.dirty || await confirm('离开变量编辑？','普通字段保留为草稿，内容需要重新填写。',['继续编辑','离开']) === 1));
+  return <><PageHead title="编辑变量" back={() => void canLeave().then(ok => { if(ok) back(); })}/><form className="detail-form" onSubmit={async e => { e.preventDefault(); setBusy(true); try { await rpc('variables.save', { value: { name: v.name, kind: v.kind, value: v.kind === 'secret' && !v.value && item.id ? null : v.value, description: v.description, allow_ai_read: v.allow_ai_read, variable_id: item.id || '' } }); form.done(); back(); } catch (error) { setFailure((error as Error).message); } finally { setBusy(false); } }}><div className="form-grid"><Field label="名称"><input required value={v.name} onChange={e => set('name', e.target.value)}/></Field><Field label="类型"><select value={v.kind} onChange={e => set('kind', e.target.value)}><option value="text">普通文本</option><option value="secret">敏感凭据</option></select></Field><Field label="内容" wide><input type={v.kind === 'secret' ? 'password' : 'text'} autoComplete="off" placeholder={v.kind === 'secret' && item.id ? '留空保留现有凭据' : ''} value={v.value || ''} onChange={e => set('value', e.target.value)}/></Field><Field label="用途" wide><input value={v.description} onChange={e => set('description', e.target.value)}/></Field><label className="check-line wide"><input type="checkbox" checked={v.allow_ai_read} onChange={e => set('allow_ai_read', e.target.checked)}/>允许 AI 读取内容</label></div>{failure && <ErrorState message={failure}/>}<button className="primary" disabled={busy}>保存</button></form></>;
 }
 const jobStatuses: Record<string,string> = {queued:'等待处理',running:'进行中',stopping:'正在取消',completed:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
-function Jobs({ onError }: Props) {
+export function Jobs({ onError }: Pick<Props, "onError">) {
   const [jobs, setJobs] = useState<any[]>([]), [failure, setFailure] = useState(''), [busy, setBusy] = useState(false), [more, setMore] = useState(false), [copied, setCopied] = useState('');
   const [query, setQuery] = useHostField('jobs:query', ''), [status, setStatus] = useHostField('jobs:status', ''), [opened, setOpened] = useHostField('jobs:opened', '');
   const sequence = useRef(0), cursor = useRef(''), updates = useRef(new Map<string,any>());

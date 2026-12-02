@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, BookOpen, Boxes, CircleUserRound, Clock3, KeyRound, LoaderCircle, Palette, Plug, Puzzle, Settings2, SlidersHorizontal, Sparkles, Star, Users, X, Check, MessageSquare, ShieldCheck, Folder, Search } from 'lucide-react';
+import { ArrowLeft, BookOpen, Boxes, CircleUserRound, Clock3, LoaderCircle, Plug, Puzzle, Sparkles, Star, Users, X } from 'lucide-react';
 import { rpc } from './managementApi';
 import type { Settings } from './types';
 import {useHostField} from './host/context';
@@ -7,21 +7,15 @@ import {prepareFormDraft, publicFormDraft, restoreFormRecovery, sameFormValue, t
 import type { LibrarySelection } from './management/libraryCatalog';
 import type {EnterpriseCapability} from './enterpriseCapabilities';
 const Capabilities = lazy(() => import('./management/Capabilities'));
-const Preferences = lazy(() => import('./management/Preferences'));
+const SettingsPage = lazy(() => import('./management/SettingsPage'));
 const Library = lazy(() => import('./management/Library'));
-const SystemSettings = lazy(() => import('./management/SystemSettings'));
 const Enterprise = lazy(() => import('./management/Enterprise'));
-const Updates = lazy(() => import('./management/Updates'));
 const PluginManager = lazy(() => import('./plugins/PluginManager'));
 
 export const managementNames: Record<string, string> = { capabilities: '能力', library: '资料库', favorites: '常用任务', team: '团队空间', settings: '设置' };
 const groups: Record<string, [string, string, any][]> = {
   capabilities: [['skills', '技能', Sparkles], ['mcp', 'MCP 服务', Plug], ['experts', '专家', CircleUserRound], ['plugins', '插件', Puzzle]],
   favorites: [['favorites', '常用任务', Star], ['schedule_history', '运行记录', Clock3]],
-  settings: [['appearance', '外观与阅读', Palette], ['preferences', '回答偏好', MessageSquare], ['models', '模型与服务', Boxes],
-    ['im', '消息连接', Plug], ['enterprise', '企业账号', Users], ['security', '数据安全', ShieldCheck], ['variables', '变量与凭据', KeyRound],
-    ['storage', '文件与存储', Folder], ['memory', '长期记忆', BookOpen],
-    ['logs', '运行日志', Clock3], ['update', '更新与关于', Settings2], ['jobs', '后台操作', Clock3]],
   library: [['library', '资料库', BookOpen]], team: [['team', '团队空间', Users]],
 };
 
@@ -31,32 +25,35 @@ export default function Management({ returnToChat, route, settings, updateSettin
   confirm: (title: string, detail: string, choices: string[]) => Promise<number>; registerLeave: (callback: () => Promise<boolean>) => void;
   openEnterpriseAccount: () => void; useEnterpriseCapability: (item: EnterpriseCapability) => Promise<void>;
 }) {
-  const tabs = groups[route] || groups.settings;
-  const [selectedTab, setTab] = useHostField('management:tab:' + route, tabs[0][0]);
-  const tab = tabs.some(([id]) => id === selectedTab) ? selectedTab : tabs[0][0];
-  const [dirty, setDirty] = useState(false), [query, setQuery] = useState('');
+  const tabs = groups[route] || [];
+  const [selectedTab, setTab] = useHostField('management:tab:' + route, tabs[0]?.[0] || 'appearance');
+  const tab = tabs.some(([id]) => id === selectedTab) ? selectedTab : tabs[0]?.[0];
+  const [dirty, setDirty] = useState(false);
+  const settingsExit = useRef<(() => Promise<boolean>) | null>(null);
   const libraryLeave = useRef<(() => Promise<boolean>) | undefined>(undefined);
   const registerLibraryLeave = useCallback((callback?: () => Promise<boolean>) => {libraryLeave.current = callback;}, []);
   useEffect(() => window.cowork.onEvents(events => {
     if (events.some(event => event.event === 'settings_changed')) void rpc('settings.get').then(updateSettings).catch(error => onError(error.message));
   }), [updateSettings, onError]);
   const leave = useCallback(async () => {
+    if (route === 'settings' && settingsExit.current) return settingsExit.current();
     if (route === 'library') return (await libraryLeave.current?.()) ?? true;
     return !dirty || await confirm('保留未保存的编辑？', '编辑草稿会保留在本机，下次进入可以继续。只有点击保存才会修改配置。', ['继续编辑', '保留草稿并离开']) === 1;
   }, [dirty, confirm, route]);
   useEffect(() => { registerLeave(leave); return () => registerLeave(async () => true); }, [leave, registerLeave]);
   const common = { onError, confirm, onDirty: setDirty };
+  if (route === 'settings') return <Suspense fallback={<div className="loading">正在打开设置…</div>}>
+    <SettingsPage pageId={selectedTab} selectPage={setTab} leave={leave} exitSlot={settingsExit} settings={settings}
+      updateSettings={updateSettings} openConversation={openConversation} {...common}/>
+  </Suspense>;
   return <div className={'management-layout ' + (route === 'capabilities' ? 'capabilities-layout' : route === 'library' ? 'library-layout' : '')}>
-    {tabs.length > 1 && <nav className="management-nav" aria-label={managementNames[route]}>{route === 'settings' && <label className="management-nav-search"><Search size={14}/><input aria-label="搜索设置" placeholder="搜索设置" value={query} onChange={event => setQuery(event.target.value)}/></label>}{tabs.filter(([,label]) => label.includes(query)).map(([id, label, Icon]) => <button key={id} aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'selected' : ''} onClick={async () => { if (tab !== id && await leave()) { setDirty(false); setTab(id); } }}><Icon size={17}/><span>{label}</span></button>)}</nav>}
+    {tabs.length > 1 && <nav className="management-nav" aria-label={managementNames[route]}>{tabs.map(([id, label, Icon]) => <button key={id} aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'selected' : ''} onClick={async () => { if (tab !== id && await leave()) { setDirty(false); setTab(id); } }}><Icon size={17}/><span>{label}</span></button>)}</nav>}
     <div className="management-content"><Suspense fallback={<div className="loading"><LoaderCircle className="spin"/>正在打开…</div>}>
       {['skills', 'mcp', 'experts', 'favorites', 'schedule_history'].includes(tab) ? <Capabilities key={tab} kind={tab} {...common} openConversation={openConversation} returnToChat={returnToChat}
         openEnterpriseAccount={openEnterpriseAccount} useEnterpriseCapability={useEnterpriseCapability}/>
         : tab === 'plugins' ? <PluginManager/>
         : tab === 'library' ? <Library onError={onError} confirm={confirm} registerLeave={registerLibraryLeave} onReference={onReference} projectsKey={JSON.stringify(settings?.projects || [])}/>
-        : ['enterprise', 'team'].includes(tab) ? <Enterprise kind={tab} {...common} openConversation={openConversation}/>
-        : tab === 'update' ? <Updates/>
-        : ['preferences','im','security','storage','memory','logs'].includes(tab) ? <SystemSettings key={tab} kind={tab} {...common}/>
-        : <Preferences key={tab} kind={tab} settings={settings} updateSettings={updateSettings} {...common}/>}
+        : <Enterprise kind={tab} {...common} openConversation={openConversation}/>}
     </Suspense></div>
   </div>;
 }
@@ -73,8 +70,8 @@ export function ErrorState({ message, retry }: { message: string; retry?: () => 
 export function Empty({ icon: Icon = Boxes, title, detail, children }: { icon?: any; title: string; detail: string; children?: React.ReactNode }) {
   return <div className="management-empty"><Icon size={32}/><h3>{title}</h3><p>{detail}</p>{children}</div>;
 }
-export function Field({ label, help, children, wide }: { label: string; help?: string; children: React.ReactNode; wide?: boolean }) {
-  return <label className={wide ? 'wide' : ''}><span>{label}</span>{children}{help && <small>{help}</small>}</label>;
+export function Field({ label, help, children, wide, anchor }: { anchor?: string; label: string; help?: string; children: React.ReactNode; wide?: boolean }) {
+  return <label data-setting-anchor={anchor} className={wide ? 'wide' : ''}><span>{label}</span>{children}{help && <small>{help}</small>}</label>;
 }
 export function JobProgress({ job }: { job: any }) {
   const [code, setCode] = useState(''), [failure, setFailure] = useState('');
@@ -86,6 +83,13 @@ export function useFormDraft(key: string, initial: any, onDirty: (dirty: boolean
     const cached=localStorage.getItem('form:' + key);
     return prepareFormDraft(initial, cached ? JSON.parse(cached) : null, offerLegacy);
   });
+  const secretFields = useRef(secrets);
+  secretFields.current = secrets;
+  useEffect(() => () => {
+    // The host outlives the editor. Keep the same public draft there as on disk.
+    const fields = secretFields.current;
+    if (fields.length) setEntry(previous => publicFormDraft(previous, fields));
+  }, [setEntry]);
   const entry = stored.version === 1 ? stored : prepareFormDraft(initial, stored, offerLegacy);
   const {value,saved}=entry;
   const dirty = !sameFormValue(value,saved);

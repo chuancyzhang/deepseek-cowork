@@ -489,14 +489,17 @@ export function useWorkbenchController() {
   }, [loading, serviceError, selectedConversationId]);
   useEffect(() => {
     const media = matchMedia('(prefers-color-scheme: dark)');
-    let mounted = true;
+    let mounted = true, generation = 0;
     async function apply() {
+      const request = ++generation;
       try { const inventory = await call('themes.list');
-        if (mounted) setThemeCandidate(inventory.preview);
+        if (!mounted || request !== generation) return;
+        setThemeCandidate(inventory.preview);
         const mode = inventory.appearance.mode;
         const dark = mode === 'dark' || mode === 'system' && media.matches;
         const resolved = await call('themes.resolve', { dark });
-        if (!mounted) return;
+        if (!mounted || request !== generation) return;
+        setSettings(previous => previous && previous.theme !== mode ? {...previous,theme:mode} : previous);
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
         document.documentElement.dataset.density = resolved.density || 'standard';
         for (const [key, value] of Object.entries(themeStyle(resolved))) document.documentElement.style.setProperty(key, String(value));
@@ -509,7 +512,7 @@ export function useWorkbenchController() {
       else if (events.some(event => event.event === 'runtime' && ['tool_result', 'final'].includes(event.data?.type))) void call('themes.preview').then(value => {if (mounted) setThemeCandidate(value.preview);}).catch(failure => error(failure.message));
     });
     return () => { mounted = false; media.removeEventListener('change', apply); unsubscribe(); };
-  }, [theme]);
+  }, [setSettings]);
   useEffect(() => {
     if (loading || !current?.id) return;
     const update = (previous: Conversation[]) => previous.map(item => item.id === current.id ? draftSummaries([item])[0] : item);

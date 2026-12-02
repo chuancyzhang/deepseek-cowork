@@ -304,7 +304,10 @@ class Management:
             if action == "activate":
                 self.themes.activate_theme(p["id"])
             elif action == "appearance":
-                self.themes.save_appearance(p["value"])
+                if "patch" in p:
+                    self.themes.save_appearance(p["patch"], patch=True)
+                else:
+                    self.themes.save_appearance(p["value"])
             elif action == "delete":
                 if p["id"] in BUILTIN_THEMES:
                     raise ValueError("内置主题不能删除。")

@@ -49,6 +49,20 @@ class ManagementTests(unittest.TestCase):
         c.call("themes.activate", id="builtin_mist")
         self.assertEqual(c.call("themes.resolve")["id"], "builtin_mist")
 
+    def test_appearance_patches_preserve_other_writers_and_clear_font(self):
+        c = self.client
+        original = c.call("themes.list")["appearance"]
+        try:
+            c.call("themes.appearance", value={"mode": "light", "reading": {}})
+            c.call("settings.theme", theme="dark")
+            c.call("themes.appearance", patch={"reading": {"font_scale": 1.1, "font_family": "Consolas"}})
+            c.call("themes.appearance", patch={"reading": {"font_family": None}})
+            self.assertEqual(c.call("themes.list")["appearance"], {"mode": "dark", "reading": {"font_scale": 1.1}})
+            c.call("settings.theme", theme="light")
+            self.assertEqual(c.call("themes.list")["appearance"]["reading"]["font_scale"], 1.1)
+        finally:
+            c.call("themes.appearance", value=original)
+
     def test_message_files_restore_existing_references_without_mutating_history(self):
         from core.chat_storage import ChatStorage
         c = self.client

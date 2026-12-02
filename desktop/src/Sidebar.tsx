@@ -107,6 +107,7 @@ function organize(conversations: Conversation[], supplemental: Conversation[], c
     pinned: pins.sort((a, b) => b.time - a.time).map(row => row.item)};
 }
 
+import {BrandLabel} from './branding';
 export default function Sidebar(props: Props) {
   const [update] = useHostField<UpdateState | null>('updates', null);
   const currentVersion = update?.current_version?.trim().replace(/^v/i, '');
@@ -335,7 +336,7 @@ export default function Sidebar(props: Props) {
 
   return <aside ref={sidebar} className="sidebar" style={{width}} onClickCapture={drag.interceptClick}>
     <div className="brand">
-      <strong title="DeepSeek Cowork">DeepSeek Cowork</strong>
+      <BrandLabel/>
       <div ref={props.toolsRef}/>
       {currentVersion && <small className="brand-version" title={`v${currentVersion}`}>v{currentVersion}</small>}
     </div>

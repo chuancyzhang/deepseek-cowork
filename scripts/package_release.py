@@ -184,7 +184,8 @@ def _forbidden_reason(relative: Path) -> str:
         return "local configuration outside the shipped default path"
     if ("user_data" in {part.lower() for part in relative.parts}
             or basename.lower().startswith(("connections.sqlite3", "knowledge_library.sqlite3", "enterprise.sqlite3"))
-            or basename.lower() == "enterprise_connection.json"
+            or basename.lower() in {"enterprise_connection.json", "enterprise_brand.json"}
+            or relative.parts[0].lower() in {"enterprise-brand", "enterprise-branding"}
             or basename.lower().startswith("connection_templates")
             or basename.lower() in {"app_variables.json", "app_variables.previous.json"}
             or "connection_locks" in {part.lower() for part in relative.parts}):

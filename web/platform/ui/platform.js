@@ -259,7 +259,7 @@ async function renderMemberDetail(pane,member,source,models,panel,units){
   const title=`<div class="admin-detail-head"><span class="admin-person">${memberAvatar(member)}<span><h2>${esc(member.name)}</h2><small>${esc(memberLabel(member,source))} · ${memberRole(member)}</small></span></span></div>`;
   const access=(label,status)=>`<div class="admin-access"><span>${label}</span><span class="admin-status ${status==="可登录"?"ok":""}">${status}</span></div>`;
   const desktopStatus=!member.enabled?"账号已停用":source&&!source.enabled?"认证来源已停用":"可登录";
-  const rights=`<section class="admin-detail-section"><h3>访问权限</h3>${webOnly?"":access("Cowork 桌面端",desktopStatus)}${access("企业管理后台",!admin?"未授权":!member.enabled?"账号已停用":"可登录")}</section>`;
+  const rights=`<section class="admin-detail-section"><h3>访问权限</h3>${webOnly?"":access("桌面客户端",desktopStatus)}${access("企业管理后台",!admin?"未授权":!member.enabled?"账号已停用":"可登录")}</section>`;
   pane.innerHTML=title+rights;
   if(webOnly)return;
 
@@ -272,7 +272,7 @@ async function renderMemberDetail(pane,member,source,models,panel,units){
     return;
   }
   if(panel==="role"&&!founder&&me.can_assign_admin){
-    const impact=admin?"收回后，该成员仍可在 Cowork 桌面端使用已授权资源。":"授权后，该成员可以管理成员、模型、企业能力、审计和客户端发布。";
+    const impact=admin?"收回后，该成员仍可在 桌面客户端使用已授权资源。":"授权后，该成员可以管理成员、模型、企业能力、审计和客户端发布。";
     pane.insertAdjacentHTML("beforeend",`<section class="admin-detail-section"><h3>${roleAction}</h3><p>${impact}</p><div class="actions-row" id="member-role-actions">${memberLink("取消",path)}</div></section>`);
     const confirmRole=button(admin?"确认收回":"确认授权",async()=>{
       confirmRole.disabled=true;
@@ -603,6 +603,7 @@ async function chatAuditPage() {
 async function settingsPage(){
   const data = await api("/admin/settings");
   heading("设置");
+  content.querySelector(".page-title").insertAdjacentHTML("beforeend", adminViewLink("/app/settings/branding", "品牌标识"));
   content.querySelector(".page-title").insertAdjacentHTML("beforeend", adminViewLink("/app/sources/new", "添加认证来源", true));
   const sources = data.sources.map(source => `<div class="source-row"><div class="summary"><strong>${esc(source.name)}</strong>
     <small>${esc(authNames[source.mode] || source.mode)} · ${source.enabled ? "已启用" : "草稿"}</small></div>
@@ -768,7 +769,7 @@ function renderReleaseDetail(r,catalog) {
 }
 async function downloads(){
   const data=await api("/client-releases/recommended");const r=data.release;
-  content.innerHTML=`<section class="download"><h1>${esc(platform.platform_name)} · Cowork</h1><p class="muted">下载企业客户端，完整解压后运行。登录后取得管理员分配的模型。</p>${r?`<div class="form"><h2>Windows ${esc(r.arch)} · ${esc(r.app_version)}</h2><dl><dt>发布时间</dt><dd>${date(r.published_at)}</dd><dt>文件大小</dt><dd>${(r.bytes/1024/1024).toFixed(1)} MiB</dd><dt>SHA-256</dt><dd class="code">${esc(r.sha256)}</dd></dl><p>${esc(r.notes||"暂无更新说明")}</p><a class="button primary" href="${base}/api/v1/client-releases/${r.id}/download">下载企业客户端</a><a class="button" href="${base}/api/v1/client-releases/${r.id}/manifest">下载校验清单</a><p class="help">离线更新时，将安装包和本页校验清单放在同一目录。</p><p class="help">完整解压后运行 deepseek-cowork.exe。也可选择暂不登录，继续个人使用。</p></div>`:empty("暂无可下载版本，请联系管理员发布企业客户端。")}<p class="section"><a href="${base}/app" data-route>返回企业平台</a></p></section>`;
+  content.innerHTML=`<section class="download"><h1>${esc(platform.branding?.name || platform.platform_name)}</h1><p class="muted">下载企业客户端，完整解压后运行。登录后取得管理员分配的模型。</p>${r?`<div class="form"><h2>Windows ${esc(r.arch)} · ${esc(r.app_version)}</h2><dl><dt>发布时间</dt><dd>${date(r.published_at)}</dd><dt>文件大小</dt><dd>${(r.bytes/1024/1024).toFixed(1)} MiB</dd><dt>SHA-256</dt><dd class="code">${esc(r.sha256)}</dd></dl><p>${esc(r.notes||"暂无更新说明")}</p><a class="button primary" href="${base}/api/v1/client-releases/${r.id}/download">下载企业客户端</a><a class="button" href="${base}/api/v1/client-releases/${r.id}/manifest">下载校验清单</a><p class="help">离线更新时，将安装包和本页校验清单放在同一目录。</p><p class="help">完整解压后运行 deepseek-cowork.exe。也可选择暂不登录，继续个人使用。</p></div>`:empty("暂无可下载版本，请联系管理员发布企业客户端。")}<p class="section"><a href="${base}/app" data-route>返回企业平台</a></p></section>`;
 }
 async function overview(){
   const [members,units,models,caps,releases,events,usage]=await Promise.all(["members","departments","models","capabilities","client-releases","chat-audit/events?limit=5","model-usage"].map(path=>api("/admin/"+path)));
@@ -802,6 +803,7 @@ async function render(){
   if(route==="/app/administrator"){history.replaceState({},"",base+"/app/overview");updateChrome();return overview();}
   if(route.startsWith("/app/team-spaces") && spaceEnabled())return teamSpaceRoute(route);
   if(/^\/app\/members\/[^/]+\/spaces$/.test(route)){const id=route.split("/")[3],data=await api("/admin/members");const member=data.items.find(m=>m.id===id);if(!member)throw new Error("成员不存在。");return spaceOwnerRecovery(member);}
+  if(route==="/app/settings/branding")return brandSettings();
   if(route==="/app/releases/new")return newRelease();
   if(route.startsWith("/app/releases/"))return releaseDetail(decodeURIComponent(route.split("/").pop()), true);
   if(route==="/app/capabilities"||route.startsWith("/app/capabilities/"))return capabilityRoute(route);

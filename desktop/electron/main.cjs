@@ -1,8 +1,11 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, protocol, Tray, net, clipboard, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, protocol, Tray, nativeImage, nativeTheme, net, clipboard, Notification } = require('electron');
 const { TaskNotifications } = require('./task-notifications.cjs');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
+const {defaults:defaultBrand,readBrand} = require('./branding.cjs');
+let brand = defaultBrand;
+let brandRead = 0;
 const { Backend } = require('./backend.cjs');
 const {applicationMenu} = require('./application-menu.cjs');
 const { PluginHost } = require('./plugins.cjs');
@@ -93,7 +96,30 @@ const startup = new UpdateStartup({installDir: app.isPackaged ? path.dirname(app
 const initialStartupRequest = startupRequest(process.env, startup.installDir);
 startup.accept(initialStartupRequest);
 let installPending = false;
+function trayImage() {
+  const url = nativeTheme.shouldUseDarkColorsForSystemIntegratedUI ? brand.dark : brand.light;
+  return url ? nativeImage.createFromDataURL(url) : path.join(root, app.isPackaged ? 'logo.ico' : 'images/logo.ico');
+}
+function showMainWindow() { window?.restore(); window?.show(); window?.focus(); }
+function refreshTray() {
+  if (!tray || tray.isDestroyed()) return;
+  tray.setImage(trayImage());
+  tray.setToolTip(brand.name);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    {label:'打开 '+brand.name, click:showMainWindow}, {type:'separator'},
+    {label:'退出应用', click:()=>{showMainWindow();void requestExit();}}
+  ]));
+}
+async function loadBrand() {
+  const sequence = ++brandRead;
+  const snapshot = await readBrand(app.isPackaged ? path.dirname(process.resourcesPath) : (process.env.COWORK_DESKTOP_INSTALL_DIR || root), dataDir);
+  if (sequence === brandRead) brand = snapshot;
+}
 function publish(event) {
+  if (event.event === 'branding_changed') {
+    void loadBrand().then(()=>{refreshTray();window?.setTitle(brand.name);publish({event:'branding_applied',data:brand});});
+    return;
+  }
   if (event.event === 'browser_host') { void browserHost?.handle(event.data); return; }
   if (event.event === 'creation_preview_request') {
     void creationPreview.handle(event).catch(error => console.warn('creation_preview_transport_failed', {conversation_id:event.conversation_id,run_id:event.run_id,message:error.message}));
@@ -123,7 +149,7 @@ async function requestExit() {
 }
 async function createWindow() {
   window = new BrowserWindow({ width: 1400, height: 930, minWidth: 850, minHeight: 620,
-    backgroundColor: '#fafafa', title: '', show: false, autoHideMenuBar:true,
+    backgroundColor: '#fafafa', title: brand.name, show: false, autoHideMenuBar:true,
     ...(process.platform === 'win32' ? {titleBarStyle:'hidden', titleBarOverlay:{color:'#fafafa',symbolColor:'#303030',height:40}} : {}),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false } });
   if (app.isPackaged && process.platform === 'win32') {
@@ -295,15 +321,15 @@ else {
         .then(() => fs.appendFile(path.join(dataDir, 'logs', 'desktop-browser.log'), `${new Date().toISOString()} ${event} ${JSON.stringify(details)}\n`))
         .catch(error => console.error('browser_diagnostic_write_failed', error.message));
     } });
-    tray = new Tray(path.join(root, app.isPackaged ? 'logo.ico' : 'images/logo.ico'));
-    tray.setToolTip('DeepSeek Cowork');
-    const showWindow = () => { window?.restore(); window?.show(); window?.focus(); };
-    tray.on('double-click', showWindow);
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: '打开 DeepSeek Cowork', click: showWindow },
-      { type: 'separator' },
-      { label: '退出应用', click: () => { showWindow(); void requestExit(); } }
-    ]));
+    await loadBrand();
+    tray = new Tray(trayImage());
+    refreshTray();
+    nativeTheme.on('updated', refreshTray);
+    ipcMain.on('cowork:initial-brand',event=>{
+      event.returnValue = event.sender === window?.webContents && event.senderFrame === window.webContents.mainFrame && event.senderFrame.url === entry ? brand : defaultBrand;
+    });
+    tray.on('double-click', showMainWindow);
+
     ipcMain.handle('cowork:call', async (event, method, params = {}) => {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== entry) throw new Error('无效的界面连接。');
       if (typeof method !== 'string' || typeof params !== 'object' || params === null) throw new Error('无效请求。');

@@ -8,17 +8,20 @@ import json
 import logging
 import os
 from pathlib import Path
+from string import Template
 import time
 import uuid
 from urllib.parse import parse_qs
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 import httpx
 from sqlalchemy import delete, select, update
 
+from . import branding
+from .database import BrandImage
 from .auth import Authentication, oauth_compatibility_preset
 from .administrator import AdministratorAccess
 from .capabilities import Capabilities, capability_router
@@ -67,6 +70,7 @@ def create_app(settings=None, *, transport=None):
     team_spaces = TeamSpaces(settings, database)
     cleanup_state = {"last_success_at": None, "chats_deleted": 0, "error": ""}
     jobs = set()
+    brand_upload_slots = asyncio.Semaphore(2)
 
     def cleanup():
         now = time.time()
@@ -74,6 +78,7 @@ def create_app(settings=None, *, transport=None):
             # Existing question records still expire on their original schedule.
             count = db.execute(delete(Question).where(Question.expires_at <= now)).rowcount
             chat_count = chat_audit.cleanup(db, now)
+            branding.cleanup(db, now)
             db.execute(delete(LoginSession).where(LoginSession.expires_at <= now))
             db.execute(delete(LoginTransaction).where(LoginTransaction.expires_at <= now))
             if count:
@@ -176,7 +181,46 @@ def create_app(settings=None, *, transport=None):
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
         response.headers["Cache-Control"] = "no-store"
+        if getattr(request.state, "brand_image", False) and response.status_code == 200:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            response.headers["Content-Security-Policy"] = "sandbox"
         return response
+
+    def current_brand():
+        with database.transaction() as db:
+            return branding.describe(branding.published(db))
+
+    @app.get("/api/v1/admin/branding")
+    def get_brand(request: Request):
+        principal(request, admin=True)
+        return branding.with_asset_urls(current_brand(), settings.path_prefix)
+
+    @app.put("/api/v1/admin/branding")
+    async def update_brand(request: Request):
+        actor = principal(request, admin=True)["id"]
+        async with brand_upload_slots:
+            payload = await read_json(request, 6 * 1024 * 1024)
+            saved = await asyncio.to_thread(branding.publish, database, actor, payload)
+        return branding.with_asset_urls(saved, settings.path_prefix)
+
+    @app.get("/api/v1/branding/assets/{digest}.png")
+    def brand_image(digest: str, request: Request):
+        with database.transaction() as db:
+            if digest not in branding.published(db).images.values():
+                raise PlatformError("not_found", "品牌资源不存在。", 404)
+            asset = db.get(BrandImage, digest)
+            if not asset:
+                raise PlatformError("not_found", "品牌资源不存在。", 404)
+            request.state.brand_image = True
+            return Response(content=asset.png, media_type="image/png")
+
+    def auth_page(markup, **kwargs):
+        brand = current_brand()
+        favicon, picture = branding.chrome(brand, settings.path_prefix)
+        name = html.escape(brand["name"])
+        markup = markup.replace("</title>", " · " + name + "</title>" + favicon, 1)
+        markup = markup.replace("<h1>", picture + "<h1>", 1) if "<h1>" in markup else markup.replace("<p>", picture + "<p>", 1)
+        return HTMLResponse(markup, **kwargs)
 
     @app.get("/healthz")
     def health():
@@ -188,7 +232,8 @@ def create_app(settings=None, *, transport=None):
     def platform_info():
         with database.transaction() as db:
             platform = db.get(Platform, 1)
-            return {"platform_id": platform.platform_id, "platform_name": platform.name,
+            return {"branding": branding.with_asset_urls(branding.describe(branding.published(db)), settings.path_prefix),
+                    "platform_id": platform.platform_id, "platform_name": platform.name,
                     "config_version": platform.config_version, "supported_api_versions": [1],
                     "client_distribution": {"app_layouts": ["electron"], "target_os": ["windows"], "arch": ["x64"]},
                     "build": {"version": os.environ.get("COWORK_BUILD_VERSION", "source"),
@@ -239,17 +284,17 @@ def create_app(settings=None, *, transport=None):
                                                    request.query_params.get("code", ""), request.cookies,
                                                    upstream_error="error" in request.query_params)
         except PlatformError as exc:
-            return HTMLResponse("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>登录未完成</title>"
+            return auth_page("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>登录未完成</title>"
                 "<h1>登录未完成</h1><p>" + html.escape(exc.message) + "</p><p>客户端输入和本机历史仍保留。"
-                "桌面用户请返回 Cowork 重新登录。</p><a href='" + html.escape(settings.public_url + "/app", quote=True) + "'>返回企业平台</a></html>", status_code=exc.status)
+                "桌面用户请返回客户端重新登录。</p><a href='" + html.escape(settings.public_url + "/app", quote=True) + "'>返回企业平台</a></html>", status_code=exc.status)
         return login_completed(result)
 
     def login_completed(result):
         if result["mode"] == "web":
             response = set_session(RedirectResponse(settings.public_url + "/app", status_code=303), result)
         else:
-            message = "认证配置已验证，可返回管理页面启用。" if result["mode"] == "test" else "登录已完成，请返回 Cowork 客户端。"
-            response = HTMLResponse("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>登录完成</title><p>" + message + "</p></html>")
+            message = "认证配置已验证，可返回管理页面启用。" if result["mode"] == "test" else "登录已完成，请返回客户端。"
+            response = auth_page("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>登录完成</title><p>" + message + "</p></html>")
         response.delete_cookie("cowork_login_" + result["transaction_id"], path=(settings.path_prefix or "") + "/auth")
         return response
 
@@ -257,9 +302,9 @@ def create_app(settings=None, *, transport=None):
         transaction = app.state.auth.directory_transaction(transaction_id, cookies)
         action = html.escape(settings.public_url + "/auth/directory/" + transaction_id, quote=True)
         stylesheet = html.escape(settings.path_prefix + "/assets/platform.css", quote=True)
-        return HTMLResponse("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>"
+        return auth_page("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>"
             "<title>企业账号登录</title><link rel='stylesheet' href='" + stylesheet + "'><main><section class='login'><h1>登录"
-            + html.escape(settings.platform_name) + "</h1><p>请输入企业账号密码，登录后返回 Cowork。</p>"
+            + html.escape(current_brand()["name"]) + "</h1><p>请输入企业账号密码，登录后返回客户端。</p>"
             + ("<p role='alert'>" + html.escape(error) + "</p>" if error else "")
             + "<form class='form' method='post' action='" + action + "'><input type='hidden' name='state' value='"
             + html.escape(transaction["state"], quote=True) + "'><label>账号<input name='username' autocomplete='username' required maxlength='512' value='"
@@ -300,10 +345,10 @@ def create_app(settings=None, *, transport=None):
                 try:
                     return directory_form(transaction_id, request.cookies, username=username, error=exc.message, status=exc.status)
                 except PlatformError:
-                    return HTMLResponse("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>登录未完成</title>"
+                    return auth_page("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>登录未完成</title>"
                         "<h1>登录未完成</h1><p>本次登录尝试已结束。请返回客户端重新登录，或联系管理员检查账号与认证配置。</p></html>", status_code=401)
             if exc.code in {"account_locked", "account_changed", "member_disabled", "source_changed", "source_disabled", "web_admin_required"}:
-                return HTMLResponse("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>登录未完成</title>"
+                return auth_page("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>登录未完成</title>"
                     "<h1>登录未完成</h1><p>" + html.escape(exc.message) + "</p><p>客户端输入和本机历史仍保留。"
                     "请按提示处理后返回客户端重新登录。</p><a href='" + html.escape(settings.public_url + "/app", quote=True)
                     + "'>返回企业平台</a></html>", status_code=exc.status)
@@ -736,7 +781,11 @@ def create_app(settings=None, *, transport=None):
     @app.get("/app/{route:path}", response_class=HTMLResponse)
     @app.get("/downloads", response_class=HTMLResponse)
     def page():
-        return (UI / "index.html").read_text(encoding="utf-8").replace("__BASE__", html.escape(settings.path_prefix, quote=True))
+        brand = current_brand()
+        favicon, picture = branding.chrome(brand, settings.path_prefix)
+        return Template((UI / "index.html").read_text(encoding="utf-8")).substitute(
+            base=html.escape(settings.path_prefix, quote=True), brand=html.escape(brand["name"]),
+            favicon=favicon, picture=picture)
 
     app.mount("/assets", StaticFiles(directory=str(UI), check_dir=False), name="assets")
     return app

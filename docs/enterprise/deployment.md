@@ -179,7 +179,9 @@ docker compose up -d --no-build --pull never --wait
 
 ## 数据存储与迁移说明
 
-- **数据库迁移记录**：`platform.schema_version` 记录当前已完成的数据库结构版本（版本 4 切换为纯 Electron 客户端分发，版本 5 新增企业能力与聊天审计表，版本 6 新增部门树与资源分级授权并兼容保留原个人授权）。手动执行迁移命令为 `docker compose run --rm platform python -m server migrate`。
+品牌设置和标准化 PNG 随平台数据库备份。品牌修订独立于企业连接配置版本；更换名称或 Logo 通过后台「品牌标识」发布。
+
+- **数据库迁移记录**：`platform.schema_version` 记录当前已完成的数据库结构版本（版本 4 切换为纯 Electron 客户端分发，版本 5 新增企业能力与聊天审计表，版本 6 新增部门树与资源分级授权，版本 7 新增品牌与图片存储及客户端封装品牌快照）。手动执行迁移命令为 `docker compose run --rm platform python -m server migrate`。
 - **业务文件卷**：团队空间的共享文件存放在 `COWORK_DATA_DIR/team-space-files`，客户端发布包存放在 `releases` 目录，均位于持久化数据卷中（员工桌面协作方式见[员工指南](employee-guide.md#共同完成任务)）。
 
 ## 日常运维

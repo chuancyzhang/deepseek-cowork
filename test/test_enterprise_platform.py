@@ -916,7 +916,7 @@ class PlatformTests(unittest.TestCase):
         self.assertIsNone(self.client.get("/api/v1/client-releases/recommended").json()["release"])
         self.assertIsNone(self.client.get("/api/v1/client-releases/recommended?app_layout=electron").json()["release"])
         with self.db.transaction() as db:
-            self.assertEqual(db.get(Platform, 1).schema_version, 6)
+            self.assertEqual(db.get(Platform, 1).schema_version, 7)
             self.assertEqual(db.get(Platform, 1).catalog_revision, 1)
             self.assertIsNotNone(db.get(Member, actor))
             record = db.get(ClientRelease, release["id"])
@@ -984,7 +984,7 @@ class PlatformTests(unittest.TestCase):
             CapabilityVersion.__table__.drop(connection)
             Capability.__table__.drop(connection)
         self.db.migrate(self.settings)
-        self.assertEqual(self.client.get("/healthz").json()["schema_version"], 6)
+        self.assertEqual(self.client.get("/healthz").json()["schema_version"], 7)
         self.assertEqual(self.client.get("/api/v1/admin/capabilities").json()["items"], [])
         with self.db.transaction() as db:
             self.assertEqual(db.get(Platform, 1).catalog_revision, 2)
@@ -1012,6 +1012,58 @@ class PlatformTests(unittest.TestCase):
         item = asyncio.run(run())
         current = self.client.get("/api/v1/admin/client-releases/" + item["id"]).json()
         self.assertEqual((current["state"], current["stage"], current["error"]), ("draft", "received", "new upload"))
+
+    def test_brand_publication_frozen_seed_and_package_inventory(self):
+        from PIL import Image
+        from core.desktop_update_payload import _inventory
+        from web.platform.server import branding
+
+        actor = self.web_login()["member"]["id"]
+        path = "/api/v1/admin/branding"
+        revision = self.client.get(path).json()["revision"]
+        png = io.BytesIO()
+        Image.new("RGBA", (37, 71), "#27465f").save(png, format="PNG")
+        image = base64.b64encode(png.getvalue()).decode()
+        request = {"expected_revision": revision, "display_name": "某某证券",
+                   "images": {"light": image, "dark": image}}
+        brand = self.client.put(path, headers=self.headers(), json=request).json()
+        self.assertEqual(brand["name"], "某某证券")
+        self.assertIn("某某证券", self.client.get("/downloads").text)
+        self.assertEqual(self.client.put(path, headers=self.headers(), json=request).status_code, 409)
+        invalid = dict(request, expected_revision=brand["revision"], images={"light": "PHN2Zy8+"})
+        self.assertEqual(self.client.put(path, headers=self.headers(), json=invalid).status_code, 400)
+        resource = "/api/v1/branding/assets/" + brand["images"]["light"] + ".png"
+        self.assertIn("immutable", self.client.get(resource).headers["cache-control"])
+        self.assertEqual(self.client.get("/api/v1/platform-info").json()["config_version"], 1)
+
+        data, _ = self.desktop_package()
+        with zipfile.ZipFile(io.BytesIO(data)) as source:
+            index = {info.filename.split("/", 1)[1]: {"size": info.file_size,
+                     "sha256": hashlib.sha256(source.read(info)).hexdigest()} for info in source.infolist()}
+        data, report = self.desktop_package(extra={"desktop-files.json": json.dumps({"schema_version": 1, "files": index})})
+        releases = self.app.state.releases
+        record = releases.create({"app_version": "99.0.0"}, actor)
+        endpoint = "/api/v1/admin/client-releases/" + record["id"]
+        self.assertEqual(self.client.put(endpoint+"/report", json=report, headers=self.headers()).status_code, 200)
+        self.assertEqual(self.client.put(endpoint+"/source", content=data, headers=self.headers()).status_code, 200)
+        generation = releases.prepare(record["id"], actor)
+        reset = self.client.put(path, headers=self.headers(), json={"reset": True, "expected_revision": brand["revision"]}).json()
+        self.assertTrue(reset["is_default"])
+        self.assertGreater(reset["revision"], brand["revision"])
+        with self.db.transaction() as db:
+            branding.cleanup(db, time.time()+172800)
+        releases.process(record["id"], generation)
+        result = self.client.get(endpoint+"/download")
+        self.assertEqual(result.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(result.content)) as archive:
+            files = {i.filename.split("/", 1)[1]: i for i in archive.infolist()}
+            inventory = _inventory(archive, files, None)
+            seed = json.loads(archive.read(files["enterprise_brand.json"]))
+            self.assertEqual(seed["revision"], brand["revision"])
+            self.assertEqual(seed["images"], brand["images"])
+            for digest in seed["images"].values():
+                self.assertEqual(inventory[f"enterprise-brand/{digest}.png"]["sha256"], digest)
+        self.assertEqual(self.client.get(resource).status_code, 404)
 
     def test_release_validation_publish_withdraw_and_immutable_config(self):
         import zipfile

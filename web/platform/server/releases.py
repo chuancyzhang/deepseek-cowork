@@ -13,6 +13,8 @@ import httpx
 
 from sqlalchemy import select, update
 
+from . import branding
+from .database import BrandImage
 from .connection_contract import CONNECTION_FILE, validate_connection
 from .package_policy import DESKTOP_ARCHIVE_ROOT, MAX_DEFAULT_CONFIG_BYTES, validate_default_config
 from .database import ClientRelease, Operation, Platform, uid
@@ -96,8 +98,9 @@ def inspect_archive(archive, settings, *, enterprise=False, layout="electron", v
                 raise PlatformError("private_archive", "_internal/config.json 不是空白默认配置，不能分发；请使用默认配置重新构建标准包。") from None
         elif any(p.casefold() in FORBIDDEN_ROOTS for p in parts[1:]) or PurePosixPath(relative).name.casefold() in FORBIDDEN_FILES:
             raise PlatformError("private_archive", "标准包包含用户数据或本机配置，不能分发：" + relative)
-        if relative == CONNECTION_FILE and not enterprise:
-            raise PlatformError("already_enterprise", "请上传不含企业连接文件的标准客户端包。")
+        reserved = parts[1].casefold() if len(parts) > 1 else ""
+        if not enterprise and reserved in {"enterprise_brand.json", "enterprise-brand", CONNECTION_FILE}:
+            raise PlatformError("already_enterprise", "标准客户端包不能包含企业连接或品牌种子。")
         total += info.file_size
         if total > settings.max_unpacked_bytes or (info.file_size > 1024 * 1024 and info.file_size > max(info.compress_size, 1) * 1000):
             raise PlatformError("archive_too_large", "安装包展开体积或压缩比超过限制。")
@@ -322,6 +325,7 @@ class Releases:
                                                  "platform_id": platform.platform_id, "platform_name": platform.name,
                                                  "platform_url": platform.public_url, "distribution_channel": "enterprise"},
                                                 development=self.settings.development)
+            item.brand_snapshot = branding.describe(branding.published(db, lock=True))
             item.state, item.stage, item.error = "processing", "validate", ""
             item.revision += 1
             generation = uid()
@@ -343,12 +347,23 @@ class Releases:
         try:
             with self.database.transaction() as db:
                 item = db.get(ClientRelease, release_id)
+                if not item or item.generation != generation or item.state != "processing":
+                    return
+                brand = {**item.brand_snapshot, "platform_id": item.snapshot["platform_id"],
+                         "platform_url": item.snapshot["platform_url"], "schema_version": 1}
+                additions = {"enterprise_brand.json": encode(brand).encode("utf-8")}
+                for digest in set(brand["images"].values()):
+                    asset = db.get(BrandImage, digest)
+                    if asset is None or hashlib.sha256(asset.png).hexdigest() != digest:
+                        raise PlatformError("brand_asset_missing", "品牌快照图片缺失或已损坏。")
+                    additions[f"enterprise-brand/{digest}.png"] = asset.png
                 snapshot, expected_sha, expected_bytes = item.snapshot, item.source_sha256, item.source_bytes
                 layout, version = item.app_layout, item.app_version
             source_path = directory / (expected_sha + ".source.zip")
             if source_path.stat().st_size != expected_bytes or sha256(source_path) != expected_sha:
                 raise PlatformError("checksum_mismatch", "完整源文件摘要复核失败，请重新上传。")
-            source_hashes = {}
+            expected_files = {}
+            original_inventory = None
             with zipfile.ZipFile(source_path) as source:
                 files = inspect_archive(source, self.settings, layout=layout, version=version)
                 root = files["desktop-release.json"].filename.partition("/")[0]
@@ -357,24 +372,42 @@ class Releases:
                     for index, (name, info) in enumerate(files.items()):
                         if index % 100 == 0:
                             self.stage(release_id, generation, "package")
+                        if name == "desktop-files.json":
+                            if info.file_size > 16 * 1024 * 1024:
+                                raise PlatformError("invalid_inventory", "文件清单超过大小限制。")
+                            original_inventory = json.loads(source.read(info))
+                            continue
                         hasher = hashlib.sha256()
                         with source.open(info) as reader, output.open(info, "w", force_zip64=True) as writer:
                             for block in iter(lambda: reader.read(1024 * 1024), b""):
                                 hasher.update(block)
                                 writer.write(block)
-                        source_hashes[name] = hasher.hexdigest()
-                    output.writestr(root + "/" + CONNECTION_FILE, encode(snapshot).encode("utf-8"))
+                        expected_files[name] = {"size": info.file_size, "sha256": hasher.hexdigest()}
+                    if "desktop-files.json" in files and (
+                        not isinstance(original_inventory, dict) or original_inventory.get("schema_version") != 1
+                        or original_inventory.get("files") != expected_files
+                    ):
+                        raise PlatformError("invalid_inventory", "标准安装包清单与文件内容不一致。")
+                    for name, data in additions.items():
+                        expected_files[name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                    additions["desktop-files.json"] = encode({"schema_version": 1, "files": expected_files}).encode("utf-8")
+                    if len(additions["desktop-files.json"]) > 16 * 1024 * 1024:
+                        raise PlatformError("invalid_inventory", "企业包文件清单超过更新器上限。")
+                    additions[CONNECTION_FILE] = encode(snapshot).encode("utf-8")
+                    for name, data in additions.items():
+                        output.writestr(root + "/" + name, data)
+                        expected_files[name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
             self.stage(release_id, generation, "recheck")
             with zipfile.ZipFile(candidate) as output:
                 files = inspect_archive(output, self.settings, enterprise=True, layout=layout, version=version)
-                if set(files) != set(source_hashes) | {CONNECTION_FILE}:
+                if set(files) != set(expected_files):
                     raise PlatformError("output_changed", "封装结果的文件集合不一致。")
-                for name, expected in source_hashes.items():
+                for name, expected in expected_files.items():
                     hasher = hashlib.sha256()
                     with output.open(files[name]) as reader:
                         for block in iter(lambda: reader.read(1024 * 1024), b""):
                             hasher.update(block)
-                    if hasher.hexdigest() != expected:
+                    if hasher.hexdigest() != expected["sha256"] or files[name].file_size != expected["size"]:
                         raise PlatformError("output_changed", "封装改变了标准文件内容。")
             result_hash, result_bytes = sha256(candidate), candidate.stat().st_size
             self.stage(release_id, generation, "ready")

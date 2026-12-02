@@ -22,6 +22,43 @@ CONNECTION = {"schema_version": 1, "config_version": 1, "platform_id": "company"
               "distribution_channel": "enterprise"}
 
 
+def test_brand_sync_retains_complete_snapshot_on_failure_and_accepts_reset(tmp_path):
+    import httpx
+    from PIL import Image
+    from core.enterprise_branding import BrandingSync, tenant_key
+
+    (tmp_path / "enterprise_connection.json").write_text(json.dumps(CONNECTION), encoding="utf-8")
+    png = io.BytesIO()
+    Image.new("RGBA", (128, 128), "navy").save(png, format="PNG")
+    blob = png.getvalue()
+    digest = hashlib.sha256(blob).hexdigest()
+    brand = {"revision": 2, "display_name": "某某证券", "images": {"light": digest}}
+    events = []
+    sync = BrandingSync(tmp_path / "data", events.append)
+
+    def remote(request):
+        if request.url.path.endswith("platform-info"):
+            return httpx.Response(200, json={"platform_id": CONNECTION["platform_id"], "branding": brand})
+        return httpx.Response(200, content=blob)
+    transport = httpx.MockTransport(remote)
+    sync.sync(tmp_path, transport)
+    manifest = sync.root / tenant_key(CONNECTION) / "manifest.json"
+    from core.platform_runtime import platform_runtime
+    manifest = platform_runtime.filesystem_path(manifest)
+    before = manifest.read_bytes()
+    brand.update(revision=3, images={"light": digest, "dark": "a" * 64})
+    with pytest.raises(ValueError, match="invalid_brand_asset"):
+        sync.sync(tmp_path, transport)
+    assert manifest.read_bytes() == before
+    assert len(events) == 1
+    brand.update(revision=4, display_name="", images={})
+    sync.sync(tmp_path, transport)
+    assert json.loads(manifest.read_bytes())["images"] == {}
+    assert len(events) == 2
+    (tmp_path / "enterprise_connection.json").unlink()
+    sync.sync(tmp_path, httpx.MockTransport(lambda _: pytest.fail("个人版不得读取企业品牌")))
+
+
 def package_files(connection=None):
     files = {"deepseek-cowork.exe": "new exe", "resources/app.asar": "interface",
              "resources/service/cowork-service.exe": "service", "resources/service/_internal/data.txt": "data",

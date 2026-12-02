@@ -15,6 +15,7 @@ const call = <T = any,>(method: string, params?: unknown) => window.cowork.call<
 const menuNames = [['file','文件'],['edit','编辑'],['view','视图'],['help','帮助']] as const;
 const shortcuts = [['新建聊天','Ctrl+N'],['新建项目','Ctrl+O'],['搜索聊天与项目','Ctrl+K'],['显示 / 隐藏侧边栏','Ctrl+Shift+S'],['设置','Ctrl+,'],['保存当前文稿','Ctrl+S']];
 
+import {BrandLabel} from './branding';
 export default function AppNavigation() {
   const c = useWorkbench();
   const [runs] = useHostField<Record<string,Run>>('runs',{});
@@ -92,7 +93,7 @@ export default function AppNavigation() {
       <span className="navigation-divider" aria-hidden="true"/>
       <nav className="application-menus" aria-label="应用菜单">{menuNames.map(([id,label])=><button key={id} aria-haspopup="menu" aria-expanded={menu===id} onMouseDown={event=>event.preventDefault()} onClick={event=>void openMenu(id,event.currentTarget)} onKeyDown={event=>{if(event.key==='ArrowDown'){event.preventDefault();void openMenu(id,event.currentTarget);}}}>{label}</button>)}</nav>
       <div className="navigation-space"/>
-      {!toolsTarget && tools}
+      {!toolsTarget && <><BrandLabel/>{tools}</>}
     </header>
     {toolsTarget && createPortal(tools, toolsTarget)}
     {panel==='search'&&<GlobalSearch conversations={c.conversations} projects={c.settings?.projects || []} close={close} onChat={async id=>{close();await c.switchConversation(id);}} onProject={async path=>{close();await c.newConversation(path);}} onAction={command} error={c.error}/>}

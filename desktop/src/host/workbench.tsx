@@ -21,6 +21,7 @@ import {conversationAt,receiveConversation,receiveEvents,receiveRun,presentOpene
 import {useDraft} from './draftState';
 import {SaveCoordinator} from './saveCoordinator';
 import {noticeForEvent, resolveTaskNotice, type TaskTarget} from './taskNotices';
+import {currentBrand} from '../branding';
 export function useWorkbenchController() {
   const host = useHost();
   const [selectedConversationId] = useHostField('navigation:selected', '');
@@ -607,7 +608,7 @@ export function useWorkbenchController() {
         if (!await leaveManagement.current()) return;
         const update = await call('updates.get');
         const label = update.reinstall ? '重启并重新安装' : '重启并更新';
-        if (await confirm(label + ' DeepSeek Cowork？', `目标版本 ${update.version}。草稿和未保存编辑已保留。应用将关闭，安装完成后自动重新打开。`, ['继续工作', label]) !== 1) return;
+        if (await confirm(label + ' ' + currentBrand().name + '？', `目标版本 ${update.version}。草稿和未保存编辑已保留。应用将关闭，安装完成后自动重新打开。`, ['继续工作', label]) !== 1) return;
         const preparation=await call('app.install_update');
         if(preparation.cancelled)return;
         transaction=preparation;
@@ -625,7 +626,7 @@ export function useWorkbenchController() {
         return;
       }
       if (unsaved || state.active_runs.length) {
-        const choice = await confirm('退出 DeepSeek Cowork？', `${state.active_runs.length ? '进行中的任务将停止，已完成的内容会保留。' : ''}${unsaved ? '未保存的编辑已作为草稿保留，下次打开可以继续。' : ''}`, ['继续工作', '退出应用']);
+        const choice = await confirm('退出 '+currentBrand().name+'？', `${state.active_runs.length ? '进行中的任务将停止，已完成的内容会保留。' : ''}${unsaved ? '未保存的编辑已作为草稿保留，下次打开可以继续。' : ''}`, ['继续工作', '退出应用']);
         if (choice !== 1) return;
       }
       await call('app.quit');

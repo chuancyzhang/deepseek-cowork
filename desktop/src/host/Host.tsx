@@ -1,3 +1,4 @@
+import {BrandLabel} from '../branding';
 import {createContext,useContext,useEffect,useRef,useState,type ReactNode} from 'react';
 import {HostStore} from './store';
 import {StoreContext,useHostField} from './context';
@@ -75,7 +76,7 @@ function Runtime({children}:{children:ReactNode}) {
     return()=>{alive=false;unsubscribe();};
   },[host]);
   if(!started)return <main className="loading host-startup" aria-busy={retrying||!failure}>
-    <h1>DeepSeek Cowork</h1>
+    <h1><BrandLabel/></h1>
     <p role="status">{exiting?'正在停止后台并退出…':failure?'暂时无法打开工作台':startupMessage}</p>
     {failure&&<><p>原有数据仍保留。可查看诊断日志，处理后重试。</p>
       <details><summary>错误详情</summary><pre>{failure}</pre></details>

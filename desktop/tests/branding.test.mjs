@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import branding from '../electron/branding.cjs';
+
+test('offline package, cache, reset, corruption and personal distribution select a complete brand',async t=>{
+  const root=fileURLToPath(new URL('../../.tmp/brand-reader-tests/',import.meta.url));
+  await fs.mkdir(root,{recursive:true});
+  const install=await fs.mkdtemp(path.join(root,'case-'));
+  t.after(()=>fs.rm(install,{recursive:true,force:true}));
+  const data=path.join(install,'data'),id='company',url='https://example.invalid/team';
+  const conn={schema_version:1,config_version:1,distribution_channel:'enterprise',platform_name:'平台',platform_id:id,platform_url:url+'/'};
+  const base={schema_version:1,platform_id:id,platform_url:url,images:{},display_name:'某某证券',revision:2};
+  const tenant=createHash('sha256').update(id+'\n'+url).digest('hex');
+  const cacheDir=path.join(data,'enterprise-branding',tenant);
+  await fs.mkdir(cacheDir,{recursive:true});
+  const connectionFile=path.join(install,'enterprise_connection.json');
+  const manifest=path.join(cacheDir,'manifest.json');
+  await fs.writeFile(path.join(install,'enterprise_brand.json'),JSON.stringify(base));
+  assert.equal((await branding.readBrand(install,data)).name,branding.defaults.name);
+  await fs.writeFile(connectionFile,JSON.stringify(conn));
+  assert.equal((await branding.readBrand(install,data)).name,'某某证券');
+  await fs.writeFile(manifest,JSON.stringify({...base,display_name:'',revision:3}));
+  assert.equal((await branding.readBrand(install,data)).revision,3);
+  assert.equal((await branding.readBrand(install,data)).name,branding.defaults.name);
+  await fs.writeFile(manifest,JSON.stringify({...base,platform_id:'other',revision:4}));
+  assert.equal((await branding.readBrand(install,data)).revision,2);
+  await fs.writeFile(manifest,JSON.stringify({...base,images:{dark:'a'.repeat(64)},revision:5}));
+  assert.equal((await branding.readBrand(install,data)).revision,2);
+});

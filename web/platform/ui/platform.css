@@ -93,6 +93,20 @@ textarea { min-height: 110px; resize: vertical; }
   letter-spacing: -.035em;
   white-space: nowrap;
 }
+.branding-pair {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:16px}
+.brand-picture,.brand-picture img {display:block;flex:none;object-fit:contain}
+.brand-name,.brand-preview strong {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.brand-preview {padding:12px;background:#f6f6f6;color:#303030;border:1px solid var(--line);border-radius:6px;min-width:0}
+.brand-preview.dark {background:#202020;color:#ededed}
+.brand-preview img {width:24px;height:24px;object-fit:contain}
+.brand-preview img.backed {background:#e7eaed}
+.preview-web,.preview-desktop {display:flex;align-items:center;gap:6px;padding-block:8px}
+.preview-desktop {width:204px;max-width:100%;border-top:1px solid var(--line)}
+.preview-desktop div {flex:1;min-width:0}
+.brand-preview.dark small {color:#b3b3b3}
+.brand-preview.light small {color:#626262}
+.preview-desktop svg {flex:none}
+.preview-desktop strong,.preview-desktop small {display:block}
 .brand:hover { text-decoration: none; }
 .brand-mark, .admin-avatar, .admin-icon {
   display: inline-grid;

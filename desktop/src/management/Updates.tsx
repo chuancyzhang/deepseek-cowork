@@ -1,3 +1,4 @@
+import {BrandLabel} from '../branding';
 import {useState} from 'react';
 import {LoaderCircle, RefreshCw, X} from 'lucide-react';
 import {useHost, useHostField} from '../host/context';
@@ -47,7 +48,7 @@ export default function Updates() {
   const installing=['planning','installing'].includes(state.phase);
   const preparing=!!state.install&&['preparing','ready','cancelling','cleanup_failed'].includes(state.install.phase);
   return <div className="update-settings">
-    <section className="settings-section"><h3>DeepSeek Cowork</h3><p className="muted">当前版本 {state.current_version}</p>
+    <section className="settings-section"><h3><BrandLabel/></h3><p className="muted">当前版本 {state.current_version}</p>
       <div className="button-row"><button className={state.ready?'secondary':'primary'} disabled={requesting||state.busy||installing} onClick={()=>void action('updates.check')}>检查更新</button>
         <button className="secondary" disabled={requesting||installing||!state.packaged} onClick={async()=>{try{const path=await rpc('dialog.choose',{kind:'update'});if(path)await action('updates.local',{path});}catch(error){setFailure((error as Error).message);}}}>选择本地安装包</button>
         {(state.can_cancel_install||state.busy&&!installing||state.install?.phase==='cleanup_failed')&&<button className="secondary" disabled={requesting} onClick={()=>void action('updates.cancel')}>取消准备</button>}</div>

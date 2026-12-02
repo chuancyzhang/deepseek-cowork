@@ -19,7 +19,7 @@ from core.app_version import APP_VERSION
 
 PLATFORM = ROOT / "web/platform"
 ENTERPRISE_DOCS = ROOT / "docs/enterprise"
-FILES = ("Dockerfile", "Dockerfile.dockerignore", "requirements.txt", "compose.local.yaml",
+FILES = ("Dockerfile", "Dockerfile.dockerignore", "requirements.txt", "ui/brand-default.svg", "compose.local.yaml",
          "compose.yaml", "compose.http.yaml", "Caddyfile", "start-local.ps1", "start.sh", ".env.example", "README.md")
 BUNDLE_GUIDES = {"deployment.md": "DEPLOYMENT.md", "admin-guide.md": "ADMIN_GUIDE.md"}
 GENERATED = {"images.tar", "deployment.json", "SHA256SUMS", *BUNDLE_GUIDES.values()}

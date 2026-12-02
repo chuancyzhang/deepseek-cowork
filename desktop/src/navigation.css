@@ -11,6 +11,12 @@
 .navigation-tools .icon-button{position:relative;width:28px;height:30px;padding:0;color:var(--muted);flex-shrink:0}
 .navigation-count{position:absolute;top:0;right:0;display:inline-flex;align-items:center;justify-content:center;min-width:13px;height:13px;padding:0 2px;font-size:9px;font-variant-numeric:tabular-nums;background:var(--soft);color:var(--text);border-radius:5px}
 .app-shell .sidebar{padding-top:16px}
+.brand-label{display:inline-flex;align-items:center;gap:5px;min-width:0}
+.brand-label strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.brand-label img{width:20px;height:20px;flex:none;object-fit:contain}
+.brand-label .brand-dark,html[data-theme="dark"] .brand-label .brand-light{display:none}
+html[data-theme="dark"] .brand-label .brand-dark{display:block}
+.app-navigation .brand-label{max-width:clamp(0px,18vw,150px)}
 .app-shell .sidebar .brand{display:grid;grid-template-columns:minmax(0,1fr) auto;min-height:36px;height:auto;margin-bottom:12px;margin-inline-end:-5px;padding-inline:2px 0;gap:0 3px;flex-shrink:0}
 .app-shell .sidebar .brand strong{font-size:calc(13px * var(--font-scale,1));min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .app-shell .sidebar .brand-version{grid-column:1/-1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:calc(11px * var(--font-scale,1));line-height:1.2;font-variant-numeric:tabular-nums}

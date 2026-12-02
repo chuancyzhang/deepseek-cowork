@@ -34,5 +34,5 @@ export type Extension = {id:string; kind:'workbench'|'page'|'panel'|'editor'|'co
 export type Plugin = { id: string; name: string; version: string; description: string; capabilities: string[]; hash: string; builtin?: boolean; previous?: boolean; html?: string; url?: string; token?: string; hostApi:1|2; stateVersion?:number; entry?:string; contributes:Extension[]; enabled?:boolean };
 export type HostEvent = { event: string; data?: any; conversation_id?: string; run_id?: string; run?:Run; error?: string };
 declare global {
-  interface Window { cowork: { pathForFile: (file: File) => string; call: <T = any>(method: string, params?: any) => Promise<T>; onEvents: (callback: (events: HostEvent[]) => void) => () => void } }
+  interface Window { cowork: { initialBrand?: () => import('./branding').DisplayBrand;  pathForFile: (file: File) => string; call: <T = any>(method: string, params?: any) => Promise<T>; onEvents: (callback: (events: HostEvent[]) => void) => () => void } }
 }

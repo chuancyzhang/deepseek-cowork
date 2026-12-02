@@ -10,7 +10,7 @@ from sqlalchemy import Boolean, Float, Integer, JSON, String, Text, UniqueConstr
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 log = logging.getLogger(__name__)
 
 
@@ -31,6 +31,23 @@ class Platform(Base):
     config_version: Mapped[int] = mapped_column(default=1)
     catalog_revision: Mapped[int] = mapped_column(default=0)
     schema_version: Mapped[int] = mapped_column(default=1)
+
+
+class PlatformBranding(Base):
+    __tablename__ = "platform_branding"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    display_name: Mapped[str] = mapped_column(String(40), default="")
+    images: Mapped[dict] = mapped_column(JSON, default=dict)
+    revision: Mapped[int] = mapped_column(default=1)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time)
+    updated_by: Mapped[str] = mapped_column(String(32), default="")
+
+
+class BrandImage(Base):
+    __tablename__ = "brand_images"
+    sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    png: Mapped[bytes]
+    unreferenced_at: Mapped[float | None] = mapped_column(Float, nullable=True)
 
 
 class ModelUsageDay(Base):
@@ -186,6 +203,7 @@ class ClientRelease(Base):
     arch: Mapped[str] = mapped_column(String(16), default="x64")
     app_layout: Mapped[str] = mapped_column(String(16), default="electron", server_default="electron")
     notes: Mapped[str] = mapped_column(Text, default="")
+    brand_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
     source_sha256: Mapped[str] = mapped_column(String(64), default="")
     source_bytes: Mapped[int] = mapped_column(Integer, default=0)
     report: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -252,16 +270,19 @@ class Database:
                 platform = connection.execute(select(Platform.__table__).where(Platform.id == 1)).mappings().first()
             if platform and platform["platform_id"] != settings.platform_id:
                 raise ValueError("数据库属于其他 platform_id；不得复用为新企业实例。")
-            if platform and platform["schema_version"] not in {1, 2, 3, 4, 5, SCHEMA_VERSION}:
+            if platform and platform["schema_version"] not in {1, 2, 3, 4, 5, 6, SCHEMA_VERSION}:
                 raise ValueError("数据库结构版本不兼容，需执行对应版本迁移。")
             Base.metadata.create_all(connection, tables=[t for t in Base.metadata.sorted_tables if t not in SPACE_TABLES])
             for table, column, definition in [
+                ("client_releases", "brand_snapshot", "JSON NOT NULL DEFAULT '{}'"),
                 ("members", "department_id", "VARCHAR(32) NOT NULL DEFAULT ''"),
                 ("models", "department_ids", "JSON NOT NULL DEFAULT '[]'"),
                 ("enterprise_capabilities", "department_ids", "JSON NOT NULL DEFAULT '[]'"),
             ]:
                 if column not in {c["name"] for c in inspect(connection).get_columns(table)}:
                     connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {definition}"))
+            if not connection.scalar(select(PlatformBranding.id).where(PlatformBranding.id == 1)):
+                connection.execute(PlatformBranding.__table__.insert().values(id=1))
             if platform is None:
                 connection.execute(Platform.__table__.insert().values(id=1, platform_id=settings.platform_id,
                     name=settings.platform_name, public_url=settings.public_url, schema_version=1))

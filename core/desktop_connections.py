@@ -22,8 +22,11 @@ class Connections:
         from core.local_library import LocalLibrary
         self.local = LocalLibrary(service)
         self.enterprise = EnterpriseClient(EnterpriseStore(service.config.data_dir))
+        from core.enterprise_branding import BrandingSync
+        self.branding = BrandingSync(service.config.data_dir, service.publish)
         from core.enterprise_chat_audit import start_sync
         start_sync(self.enterprise.store)
+        self.branding.start()
 
     def dispatch(self, method, p):
         action = method.split(".")[1]
@@ -202,6 +205,7 @@ class Connections:
                         self.s.publish({"event": "enterprise_changed"})
                         self.s.publish({"event": "settings_changed"})
                 if action in {"bind", "login", "refresh"}:
+                    self.branding.start()
                     self.s.publish({"event": "enterprise_changed"})
                     self.s.publish({"event": "settings_changed"})
                 return self.enterprise.store.connection_status()  # never persist bearer tokens in job results

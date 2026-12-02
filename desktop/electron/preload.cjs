@@ -1,5 +1,6 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('cowork', Object.freeze({
+  initialBrand: () => ipcRenderer.sendSync('cowork:initial-brand'),
   pathForFile: file => webUtils.getPathForFile(file),
   call: async (method, params) => {
     try { return await ipcRenderer.invoke('cowork:call', method, params); }

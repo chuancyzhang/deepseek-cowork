@@ -202,6 +202,7 @@ class DesktopUpdates:
                     if initial:
                         self.coordinator.start_automatic()
                     else:
+                        self.s.connections.branding.start()
                         self.coordinator.check()
             except Exception as exc:
                 log.exception("automatic_update_failed")

@@ -511,6 +511,13 @@ async function checkEnterpriseLogin() {
 
 async function checkSidebar() {
   await until('document.querySelectorAll(".brand .navigation-tools button").length===2');
+  const update=await rpc('updates.get');
+  const runningVersion='v'+update.current_version.replace(/^v/i,'');
+  await until(`document.querySelector(".brand-version")?.textContent===${JSON.stringify(runningVersion)}`);
+  window.webContents.send('cowork:events',[{event:'update_state',data:{...update,version:'99.0.0',ready:true,notice:true}}]);
+  await until('document.querySelector(".update-notice")?.textContent.includes("99.0.0")');
+  assert.equal(await read('document.querySelector(".brand-version").textContent'),runningVersion);
+  window.webContents.send('cowork:events',[{event:'update_state',data:update}]);
   command('sidebar');await until('document.querySelectorAll(".app-navigation .navigation-tools button").length===2');
   command('sidebar');await until('document.querySelectorAll(".brand .navigation-tools button").length===2');
   const projectActions='.sidebar [aria-label="项目"] .sidebar-section-actions';

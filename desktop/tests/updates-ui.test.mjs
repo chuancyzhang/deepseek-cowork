@@ -47,7 +47,7 @@ app.whenReady().then(async()=>{
  assert.equal(await run("document.body.innerText.includes('已恢复原版本')"),true);
  if(process.env.COWORK_UPDATE_SCREENSHOTS)await fs.writeFile(path.join(process.env.COWORK_UPDATE_SCREENSHOTS,'update-recovered-dark.png'),(await window.webContents.capturePage()).toPNG());
  await run("window.setUpdate({install:null,notice:false,ready:false,updated_version:'5.4.3'})");await delay(50);
- assert.equal(await run("document.querySelector('aside [role=status]').textContent"),'已更新至 5.4.3');
+ assert.equal(await run("document.querySelector('aside .update-notice') === null"),true);
  await run("window.setUpdate({recovery_message:'上次更新的恢复文件已丢失。请将完整安装包解压到空目录后使用；便携版请保留原 user_data。',interrupted_ids:['old'],updated_version:''})");await delay(100);
  assert.equal(await run("document.querySelector('main button').textContent"),'我已重新解压完整包，结束旧更新');
  assert.equal(await run("document.documentElement.scrollWidth<=innerWidth"),true);

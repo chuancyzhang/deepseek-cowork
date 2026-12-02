@@ -2,6 +2,7 @@ import {useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useStat
 import {Archive, BookOpen, Check, ChevronDown, ChevronRight, Folder, FolderOpen, LoaderCircle, MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, Plus, Settings, Sparkles, SquarePen, Star, Trash2, Undo2, Users, X} from 'lucide-react';
 import type {Conversation, ProjectAction, ProjectRecord, SidebarEntry, SidebarLayout, SidebarMethod} from './types';
 import {useHost, useHostField} from './host/context';
+import type {UpdateState} from './host/updates';
 import {UpdateNotice} from './management/Updates';
 import {chatWorkspace, pathKey, projectLayoutPath, projectPaths} from './projects';
 import {conversationTime} from './runtime';
@@ -107,6 +108,8 @@ function organize(conversations: Conversation[], supplemental: Conversation[], c
 }
 
 export default function Sidebar(props: Props) {
+  const [update] = useHostField<UpdateState | null>('updates', null);
+  const currentVersion = update?.current_version?.trim().replace(/^v/i, '');
   const [unread] = useHostField<Record<string,string>>('task:unread', {});
   const hasCompletion = (chat:Conversation) => Boolean(unread[chat.id]) && !props.running.has(chat.id);
   const completionDot = <i className="completion-dot" role="img" aria-label="任务已完成，尚未查看" title="任务已完成，尚未查看"/>;
@@ -331,7 +334,11 @@ export default function Sidebar(props: Props) {
   const canOrganize = !archive && !!props.layout;
 
   return <aside ref={sidebar} className="sidebar" style={{width}} onClickCapture={drag.interceptClick}>
-    <div className="brand"><strong title="DeepSeek Cowork">DeepSeek Cowork</strong><div ref={props.toolsRef}/></div>
+    <div className="brand">
+      <strong title="DeepSeek Cowork">DeepSeek Cowork</strong>
+      <div ref={props.toolsRef}/>
+      {currentVersion && <small className="brand-version" title={`v${currentVersion}`}>v{currentVersion}</small>}
+    </div>
     <button className="new-chat" onClick={() => props.onNew()}><SquarePen size={18}/>新建聊天</button>
     <nav id={listId} className={'conversation-list' + (drag.dragging ? ' sidebar-dragging' : '')} ref={drag.list} aria-label="分组、项目与聊天"
       onScroll={() => {if (menu) setMenu(null);}} onDragStart={event => event.preventDefault()}>

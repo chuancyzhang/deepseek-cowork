@@ -11,9 +11,9 @@
 .navigation-tools .icon-button{position:relative;width:28px;height:30px;padding:0;color:var(--muted);flex-shrink:0}
 .navigation-count{position:absolute;top:0;right:0;display:inline-flex;align-items:center;justify-content:center;min-width:13px;height:13px;padding:0 2px;font-size:9px;font-variant-numeric:tabular-nums;background:var(--soft);color:var(--text);border-radius:5px}
 .app-shell .sidebar{padding-top:16px}
-.app-shell .sidebar .brand{min-height:36px;height:auto;margin-bottom:12px;margin-inline-end:-5px;padding-inline:2px 0;gap:3px;justify-content:space-between}
+.app-shell .sidebar .brand{display:grid;grid-template-columns:minmax(0,1fr) auto;min-height:36px;height:auto;margin-bottom:12px;margin-inline-end:-5px;padding-inline:2px 0;gap:0 3px;flex-shrink:0}
 .app-shell .sidebar .brand strong{font-size:calc(13px * var(--font-scale,1));min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.app-shell .sidebar .brand > div{margin-inline-start:auto}
+.app-shell .sidebar .brand-version{grid-column:1/-1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:calc(11px * var(--font-scale,1));line-height:1.2;font-variant-numeric:tabular-nums}
 .sidebar .navigation-tools .icon-button{width:27px}
 .app-shell .sidebar .new-chat{border:0;box-shadow:none;background:transparent;min-height:36px;padding:8px 5px;margin-bottom:12px;flex-shrink:0;font-size:calc(14px * var(--font-scale,1))}
 .app-shell .sidebar .new-chat:hover{background:var(--hover)}

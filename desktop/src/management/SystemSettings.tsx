@@ -8,8 +8,8 @@ type Props = { kind: string; onError: (message: string) => void; onDirty: (dirty
 export default function SystemSettings(props: Props) {
   const [page, setPage] = useState<any>(null), [failure, setFailure] = useState(''), [revision, setRevision] = useState(0), [context, setContext] = useState('');
   useEffect(() => { let alive = true; setPage(null); setFailure(''); void rpc('settings.page', {page: props.kind, context}).then(value => {if (alive) setPage(value);}).catch(failure => {if (alive) setFailure(failure.message);}); return () => {alive = false;}; }, [props.kind, revision, context]);
-  if (failure) return <ErrorState message={failure} retry={() => setRevision(value => value + 1)}/>;
-  return page ? <SettingsForm key={props.kind + revision + context} {...props} page={page} context={context} setContext={setContext} reload={() => setRevision(value => value + 1)}/> : <div className="loading"><LoaderCircle className="spin" size={20}/>正在读取设置…</div>;
+  if (failure) return <div data-setting-loading><ErrorState message={failure} retry={() => setRevision(value => value + 1)}/></div>;
+  return page ? <SettingsForm key={props.kind + revision + context} {...props} page={page} context={context} setContext={setContext} reload={() => setRevision(value => value + 1)}/> : <div className="loading" data-setting-loading><LoaderCircle className="spin" size={20}/>正在读取设置…</div>;
 }
 function SettingsForm({ page, kind, onDirty, onError, confirm, reload, context, setContext }: Props & {page: any; reload: () => void; context: string; setContext: (value: string) => void}) {
   const fields = page.sections.flatMap((section: any) => section.fields || []), secrets = fields.filter((field: any) => field.type === 'password').map((field: any) => field.key);

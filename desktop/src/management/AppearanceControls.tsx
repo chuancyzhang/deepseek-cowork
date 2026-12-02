@@ -34,10 +34,9 @@ export function useAppearanceInventory() {
     return () => { mounted.current = false; generation.current++; off(); };
   }, [load]);
   function write(patch: Patch) {
-    generation.current++;
     const task = queue.current.then(() => rpc('themes.appearance', {patch}));
     queue.current = task.then(() => {}, () => {});
-    return task.finally(load);
+    return task;
   }
   return {value, failure, load, write};
 }
@@ -49,14 +48,19 @@ export function AppearanceControls({value, write}: {
 }) {
   const [fonts, setFonts] = useState<string[] | null>(null);
   const [fontError, setFontError] = useState('');
+  const [loadingFonts, setLoadingFonts] = useState(false);
   const [errors, setErrors] = useState<Record<string, {message: string; patch: Patch}>>({});
   const reading = value.appearance.reading;
   const defaults = value.themes.find(theme => theme.id === value.active)?.overrides;
   const scale = Number(reading.font_scale ?? defaults?.font_scale ?? 1);
   const scales = Array.from(new Set([.9,1,1.1,1.2,1.3,1.5,scale])).sort((a,b)=>a-b);
   async function loadFonts() {
-    try { setFonts(await rpc('themes.fonts')); setFontError(''); }
+    if (loadingFonts) return;
+    setLoadingFonts(true);
+    setFontError('');
+    try { setFonts(await rpc('themes.fonts')); }
     catch (error) { setFontError((error as Error).message); }
+    finally { setLoadingFonts(false); }
   }
   async function change(key: string, patch: Patch) {
     try {
@@ -86,9 +90,10 @@ export function AppearanceControls({value, write}: {
     {segments('density','界面密度',densities,String(reading.density || defaults?.density || 'standard'))}
     <details onToggle={e => { if (e.currentTarget.open && !fonts && !fontError) void loadFonts(); }}>
       <summary>字体设置</summary>
+      {loadingFonts && <p className="muted" role="status">正在读取字体…</p>}
       {fontError && <ErrorState message={fontError} retry={() => void loadFonts()}/>}
       {[['font_family','界面字体'],['mono_font_family','代码字体']].map(([key,label]) => row(key,label,
-        <select aria-label={label} value={reading[key] || ''} onChange={e => void change(key,{reading:{[key]:e.target.value || null}})}>
+        <select aria-label={label} aria-busy={loadingFonts} value={reading[key] || ''} onChange={e => void change(key,{reading:{[key]:e.target.value || null}})}>
           <option value="">使用主题字体</option>
           {Array.from(new Set([String(reading[key] || ''),...(fonts || [])])).filter(Boolean).map(font => <option key={font}>{font}</option>)}
         </select>))}

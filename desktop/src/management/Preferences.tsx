@@ -150,6 +150,7 @@ function ModelForm({ item, back, onDirty, updateSettings, confirm }: Props & { i
   const v = form.value, set = (key: string, value: any) => form.change({ ...v, [key]: value });
   const [busy, setBusy] = useState(false), [failure, setFailure] = useState('');
   const [job, setJob] = useState<any>(null), [catalog, setCatalog] = useState<any[] | null>(null), [chosen, setChosen] = useState<string[]>([]), [testResult, setTestResult] = useState('');
+  const [leaveNotice, setLeaveNotice] = useState(false);
   const names = new Set<string>(v.models.map((model: any) => model.model_name?.trim()));
   const available = (catalog || []).filter(model => !names.has(model.model_name));
   const getModelsRef = useRef<HTMLButtonElement>(null), saveRef = useRef<HTMLButtonElement>(null);
@@ -164,8 +165,13 @@ function ModelForm({ item, back, onDirty, updateSettings, confirm }: Props & { i
     if (catalog && !busy) catalogRef.current?.querySelector('button')?.focus();
   }, [catalog,busy]);
   function closeCatalog(focus: 'get' | 'save') {focusAfterCatalog.current = focus;setCatalog(null);setChosen([]);}
+  function beginOperation() {
+    setLeaveNotice(false);
+    setFailure('');
+    setBusy(true);
+  }
   async function discover() {
-    setBusy(true);setFailure('');
+    beginOperation();
     try {
       const result = await operation('models.discover', {channel:v}, setJob);
       setCatalog([...new Map<string, any>(result.models.map((model: any) => [model.model_name, model])).values()]);
@@ -174,13 +180,16 @@ function ModelForm({ item, back, onDirty, updateSettings, confirm }: Props & { i
     finally {setBusy(false);setJob(null);}
   }
   const latestValue=useRef(v);latestValue.current=v;
-  async function test(model:any) {const tested=v;setBusy(true);setFailure('');setTestResult('');try{await operation('models.test',{channel:tested,model},setJob);setTestResult(latestValue.current===tested?(model.display_name || model.model_name)+'：对话接口测试通过':'测试已完成，配置已修改，请重新测试。');updateSettings(await rpc('settings.get'));}catch(error){setFailure((error as Error).message);}finally{setBusy(false);setJob(null);}}
+  async function test(model:any) {const tested=v;beginOperation();setTestResult('');try{await operation('models.test',{channel:tested,model},setJob);setTestResult(latestValue.current===tested?(model.display_name || model.model_name)+'：对话接口测试通过':'测试已完成，配置已修改，请重新测试。');updateSettings(await rpc('settings.get'));}catch(error){setFailure((error as Error).message);}finally{setBusy(false);setJob(null);}}
   useEffect(()=>setTestResult(''),[v]);
   const add = () => set('models', [...v.models, { id: crypto.randomUUID(), display_name: '', model_name: '', api_protocol: 'chat_completions', supports_vision: false }]);
   const changeModel = (index: number, values: any) => set('models', v.models.map((model: any, i: number) => i === index ? { ...model, ...values } : model));
-  const canLeave = useSettingsExit(async () => !busy && (!form.dirty || await confirm('保留编辑草稿？', '普通字段会保留。API Key 不写入草稿，下次需要重新填写。', ['继续编辑', '返回']) === 1));
+  const canLeave = useSettingsExit(async () => {
+    if (busy) { setLeaveNotice(true); return false; }
+    return !form.dirty || await confirm('保留编辑草稿？', '普通字段会保留。API Key 不写入草稿，下次需要重新填写。', ['继续编辑', '返回']) === 1;
+  });
   async function leave() { if (await canLeave()) back(); }
-  return <><PageHead title={item.channel_id ? '编辑模型服务' : '添加模型服务'} back={() => void leave()}/><form className="detail-form" onSubmit={async e => { e.preventDefault(); if (busy || catalog) return; setBusy(true); setFailure(''); try {
+  return <><PageHead title={item.channel_id ? '编辑模型服务' : '添加模型服务'} back={() => void leave()}/>{busy && leaveNotice && <p role="status">正在处理模型服务，请在完成后离开。</p>}<form className="detail-form" onSubmit={async e => { e.preventDefault(); if (busy || catalog) return; beginOperation(); try {
     updateSettings(await rpc('settings.channel_save', {value:v, existing:Boolean(item.channel_id)}));form.done();back();
   } catch (error) { setFailure((error as Error).message); } finally { setBusy(false); } }}><div className="form-grid">
     <Field label="服务名称"><input required value={v.display_name} onChange={e => set('display_name', e.target.value)}/></Field><Field label="服务类型"><select value={v.provider_type} onChange={e => set('provider_type', e.target.value)}><option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic</option></select></Field>
@@ -209,8 +218,8 @@ function AppearanceEntry() {
   const {value, failure, load, write} = useAppearanceInventory();
   return <div className="appearance-page">
     <PageHead title="外观与阅读" detail="更改后立即生效。"/>
-    {failure && <ErrorState message={failure} retry={load}/>}
-    {!value && !failure && <p role="status">正在读取外观设置…</p>}
+    {failure && <div data-setting-loading={!value || undefined}><ErrorState message={failure} retry={load}/></div>}
+    {!value && !failure && <p role="status" data-setting-loading>正在读取外观设置…</p>}
     {value && <><AppearanceControls value={value} write={write}/>
       <section className="appearance-design"><div><h3>主题与工作台设计</h3>
         <p>当前主题：{value.themes.find(theme => theme.id === value.active)?.name || value.active}</p></div>
@@ -247,11 +256,16 @@ function Variables(props: Props) {
     <button className="secondary" onClick={async () => { if (await props.confirm('恢复上一版变量？', '当前变量列表将被上一版替换。', ['取消','恢复']) === 1) { try { await rpc('variables.undo'); await load(); } catch (error) { setFailure((error as Error).message); } } }}><RefreshCw size={15}/>恢复上一版</button></>;
 }
 function VariableForm({ item, back, onDirty, confirm }: Props & { item: any; back: () => void }) {
-  const form = useFormDraft('variable:' + (item.id || 'new'), { name: '', kind: 'text', value: '', description: '', allow_ai_read: false, ...item }, onDirty, ['value']);
+  const form = useFormDraft('variable:' + (item.id || 'new'), { name: '', kind: 'text', value: '', description: '', allow_ai_read: false, ...item }, onDirty, snapshot => snapshot.kind === 'text' ? [] : ['value']);
   const v = form.value, set = (key: string, value: any) => form.change({ ...v, [key]: value });
   const [failure, setFailure] = useState(''), [busy, setBusy] = useState(false);
-  const canLeave = useSettingsExit(async () => !busy && (!form.dirty || await confirm('离开变量编辑？','普通字段保留为草稿，内容需要重新填写。',['继续编辑','离开']) === 1));
-  return <><PageHead title="编辑变量" back={() => void canLeave().then(ok => { if(ok) back(); })}/><form className="detail-form" onSubmit={async e => { e.preventDefault(); setBusy(true); try { await rpc('variables.save', { value: { name: v.name, kind: v.kind, value: v.kind === 'secret' && !v.value && item.id ? null : v.value, description: v.description, allow_ai_read: v.allow_ai_read, variable_id: item.id || '' } }); form.done(); back(); } catch (error) { setFailure((error as Error).message); } finally { setBusy(false); } }}><div className="form-grid"><Field label="名称"><input required value={v.name} onChange={e => set('name', e.target.value)}/></Field><Field label="类型"><select value={v.kind} onChange={e => set('kind', e.target.value)}><option value="text">普通文本</option><option value="secret">敏感凭据</option></select></Field><Field label="内容" wide><input type={v.kind === 'secret' ? 'password' : 'text'} autoComplete="off" placeholder={v.kind === 'secret' && item.id ? '留空保留现有凭据' : ''} value={v.value || ''} onChange={e => set('value', e.target.value)}/></Field><Field label="用途" wide><input value={v.description} onChange={e => set('description', e.target.value)}/></Field><label className="check-line wide"><input type="checkbox" checked={v.allow_ai_read} onChange={e => set('allow_ai_read', e.target.checked)}/>允许 AI 读取内容</label></div>{failure && <ErrorState message={failure}/>}<button className="primary" disabled={busy}>保存</button></form></>;
+  const [leaveNotice, setLeaveNotice] = useState(false);
+  const canLeave = useSettingsExit(async () => {
+    if (busy) { setLeaveNotice(true); return false; }
+    const message = v.kind === 'secret' ? '名称等字段会保留为草稿，敏感内容下次需要重新填写。' : '普通文本和其他字段会保留为草稿，下次可继续编辑。';
+    return !form.dirty || await confirm('离开变量编辑？',message,['继续编辑','离开']) === 1;
+  });
+  return <><PageHead title="编辑变量" back={() => void canLeave().then(ok => { if(ok) back(); })}/>{busy && leaveNotice && <p role="status">变量正在保存，请在完成后离开。</p>}<form className="detail-form" onSubmit={async e => { e.preventDefault(); setLeaveNotice(false); setBusy(true); setFailure(''); try { await rpc('variables.save', { value: { name: v.name, kind: v.kind, value: v.kind === 'secret' && !v.value && item.id ? null : v.value, description: v.description, allow_ai_read: v.allow_ai_read, variable_id: item.id || '' } }); form.done(); back(); } catch (error) { setFailure((error as Error).message); } finally { setBusy(false); } }}><div className="form-grid"><Field label="名称"><input required value={v.name} onChange={e => set('name', e.target.value)}/></Field><Field label="类型" help={v.kind === 'secret' ? '切换为普通文本会清空当前输入的敏感内容。' : undefined}><select value={v.kind} onChange={e => form.change({...v, kind:e.target.value, value:v.kind === 'secret' ? '' : v.value})}><option value="text">普通文本</option><option value="secret">敏感凭据</option></select></Field><Field label="内容" wide><input type={v.kind === 'secret' ? 'password' : 'text'} autoComplete="off" placeholder={v.kind === 'secret' && item.id ? '留空保留现有凭据' : ''} value={v.value || ''} onChange={e => set('value', e.target.value)}/></Field><Field label="用途" wide><input value={v.description} onChange={e => set('description', e.target.value)}/></Field><label className="check-line wide"><input type="checkbox" checked={v.allow_ai_read} onChange={e => set('allow_ai_read', e.target.checked)}/>允许 AI 读取内容</label></div>{failure && <ErrorState message={failure}/>}<button className="primary" disabled={busy}>保存</button></form></>;
 }
 const jobStatuses: Record<string,string> = {queued:'等待处理',running:'进行中',stopping:'正在取消',completed:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
 export function Jobs({ onError }: Pick<Props, "onError">) {

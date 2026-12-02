@@ -36,12 +36,14 @@ const businessCapabilities=[
   {id:'sales',kind:'mcp',name:'经营数据服务',description:'读取销售、成本和费用明细。',version:1,selection_key:'mcp-server-enterprise_demo_sales',requires_credential:true,endpoint_host:'data.example.test'},
   {id:'analyst',kind:'expert',name:'经营分析专家',description:'整理核心指标，编写经营分析报告。',version:3,selection_key:'enterprise.demo.analyst'},
 ];
+let settingsProbe;
 const preparedTerms=[];
 const errors=[],runs=new Map(),stops=[],snapshots=new Map();
 const {BrowserHost}=require('../electron/browser.cjs'),originalShow=BrowserHost.prototype.show;
 BrowserHost.prototype.show=function(params){browserHost=this;return originalShow.call(this,params);};
 Backend.prototype.call=async function(method,p={}){
   backend=this;
+  if (settingsProbe) await settingsProbe(method,p);
   if(process.env.COWORK_TEST_SETTINGS && method==='themes.appearance' && p.patch?.reading?.font_scale===1.5)
     throw Error('测试：字号写入失败');
   if(method==='enterprise.status' && enterpriseLoginStatus!==null) return enterpriseLoginStatus;
@@ -799,6 +801,91 @@ async function checkSettings() {
     await until('!!document.querySelector(".settings-results [role=option]")');
     await read('document.querySelector(".settings-results [role=option]").click()');
   }
+  await fill('.settings-search input','日常');
+  assert.deepEqual(await read('[...document.querySelectorAll(".settings-results [role=option] span")].map(el=>el.textContent)'),['外观与阅读','回答偏好','长期记忆']);
+  await snap('settings-group-search','.settings-shell',0);
+  assert.ok(await read(`(() => {
+    const inline = document.documentElement.style;
+    const keys = ['--management-line','--settings-nav-selected'];
+    const saved = keys.map(key => inline.getPropertyValue(key));
+    try {
+      keys.forEach(key => inline.removeProperty(key));
+      const root = getComputedStyle(document.documentElement);
+      const line = getComputedStyle(document.querySelector('.settings-shell')).getPropertyValue('--line');
+      const hover = getComputedStyle(document.querySelector('.settings-nav')).getPropertyValue('--hover');
+      return !!line.trim() && !!hover.trim() && line===root.getPropertyValue('--line') && hover===root.getPropertyValue('--hover');
+    } finally { keys.forEach((key,i) => inline.setProperty(key,saved[i])); }
+  })()`));
+  await search('深色 主题');
+  await until('document.activeElement.closest("[data-setting-anchor]")?.dataset.settingAnchor==="mode"');
+
+  let storageReads=0, releaseStorage;
+  settingsProbe=async (method,p)=>{
+    if(method!=='settings.page' || p.page!=='storage') return;
+    if(++storageReads===1) throw Error('测试目录读取失败');
+    await new Promise(resolve=>{releaseStorage=resolve;});
+  };
+  await search('存储 工作目录');
+  await until('!!document.querySelector("[data-setting-retry]")');
+  await read('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",bubbles:true}));document.querySelector("[data-setting-retry]").focus()');
+  await read('document.activeElement.click()');
+  await wait(()=>Boolean(releaseStorage));releaseStorage();
+  await until('document.activeElement?.closest("[data-setting-anchor]")?.dataset.settingAnchor==="default_workspace"');
+  await search('字号缩放');
+  await until('document.activeElement?.getAttribute("aria-label")==="字号缩放"');
+  releaseStorage=null;
+  await search('默认工作区');
+  await wait(()=>Boolean(releaseStorage));
+  await fill('.settings-search input','日常');
+  releaseStorage();settingsProbe=null;
+  await until('!!document.querySelector("[data-setting-anchor=default_workspace] input")');
+  assert.equal(await read('document.activeElement?.getAttribute("aria-label")'),'搜索设置项');
+
+  // Re-enter both variable kinds through the normal editor and its leave dialog.
+  async function openVariable() {
+    await search('添加变量');
+    await until('document.activeElement?.dataset.settingAnchor==="add_variable"');
+    await read('document.activeElement.click()');
+    await until('document.querySelector(".settings-content h2")?.textContent==="编辑变量"');
+  }
+  async function leaveVariable() {
+    await search('字号缩放');
+    await until('!!document.querySelector("dialog[open]")');
+    await clickText('dialog[open] button','离开');
+    await until('!!document.querySelector(".appearance-page")');
+  }
+  const variableContent='.settings-content .form-grid label:nth-child(3) input';
+  const variableKind=kind=>read('(()=>{const s=document.querySelector(".settings-content .form-grid select");s.value='+JSON.stringify(kind)+';s.dispatchEvent(new Event("change",{bubbles:true}));})()');
+  await openVariable();
+  await fill('.settings-content .form-grid input','test-variable');
+  await fill(variableContent,'正文草稿');
+  await leaveVariable();
+  await openVariable();
+  assert.equal(await read('document.querySelector('+JSON.stringify(variableContent)+').value'),'正文草稿');
+  await variableKind('secret');
+  await fill(variableContent,'private-fixture');
+  assert.ok(!await read('localStorage.getItem("form:variable:new").includes("private-fixture")'));
+  await variableKind('text');
+  assert.equal(await read('document.querySelector('+JSON.stringify(variableContent)+').value'),'');
+  await variableKind('secret');
+  await fill(variableContent,'private-fixture');
+  let finishSave;
+  settingsProbe=async method=>{
+    if(method==='variables.save') {
+      await new Promise(resolve=>{finishSave=resolve;});
+      throw Error('测试保存失败');
+    }
+  };
+  await clickText('.settings-content form button','保存');
+  await wait(()=>Boolean(finishSave));
+  await clickText('.settings-nav button','外观与阅读');
+  await until('document.querySelector(".settings-content [role=status]")?.textContent.includes("变量正在保存")');
+  finishSave();settingsProbe=null;
+  await until('document.querySelector(".settings-content [role=alert]")?.textContent.includes("测试保存失败")');
+  await leaveVariable();
+  await openVariable();
+  assert.equal(await read('document.querySelector('+JSON.stringify(variableContent)+').value'),'');
+  await leaveVariable();
   const selectScale=value=>read('(()=>{const s=document.querySelector("[aria-label=字号缩放]");s.value='+JSON.stringify(value)+';s.dispatchEvent(new Event("change",{bubbles:true}));})()');
   await rpc('settings.theme',{theme:'dark'});
   await selectScale('1.2');
@@ -807,14 +894,37 @@ async function checkSettings() {
   await selectScale('1.5');
   await until('document.querySelector(".appearance-setting [role=alert]")?.textContent.includes("字号写入失败")');
   assert.equal((await rpc('themes.list')).appearance.reading.font_scale,1.2);
+  let fontCalls=0, releaseFonts;
+  settingsProbe=async method=>{
+    if(method==='themes.fonts'){fontCalls++;await new Promise(resolve=>{releaseFonts=resolve;});}
+  };
   await search('代码字体');
   await until('document.activeElement?.getAttribute("aria-label")==="代码字体"');
+  await until('document.querySelector(".appearance-controls [role=status]")?.textContent.includes("正在读取字体")');
+  await read('document.querySelector(".appearance-controls details").open=false');
+  await read('document.querySelector(".appearance-controls details").open=true');
+  await wait(()=>Boolean(releaseFonts));releaseFonts();settingsProbe=null;
+  await until('!document.querySelector(".appearance-controls [role=status]")');
+  assert.equal(fontCalls,1);
   await rpc('themes.appearance',{value:{mode:'light',reading:{}}});
   await search('API Key');
   await until('document.activeElement?.textContent==="填写 API Key"');
   await read('document.activeElement.click()');
   await until('!!document.querySelector("input[data-setting-anchor=api_key]")');
   await fill('input[data-setting-anchor=api_key]','test-draft');
+  let releaseModels;
+  settingsProbe=async method=>{
+    if(method==='models.discover') {
+      await new Promise(resolve=>{releaseModels=resolve;});
+      throw Error('测试获取模型失败');
+    }
+  };
+  await clickText('.settings-content button','获取模型');
+  await wait(()=>Boolean(releaseModels));
+  await clickText('.settings-nav button','外观与阅读');
+  await until('document.querySelector(".settings-content [role=status]")?.textContent.includes("正在处理模型服务")');
+  releaseModels();settingsProbe=null;
+  await until('document.querySelector(".settings-content [role=alert]")?.textContent.includes("测试获取模型失败")');
   await search('API Key');
   assert.ok(await read('document.activeElement?.value==="test-draft"'));
   await search('默认工作区');
@@ -860,6 +970,14 @@ async function checkSettings() {
   }
   await read('document.activeElement.blur();document.getAnimations().forEach(a=>a.finish())');
   await snap('settings-narrow');
+  window.webContents.setZoomFactor(1);
+  window.setSize(1390,650);
+  await search('启用数据安全');
+  await until('document.activeElement?.closest("[data-setting-anchor]")?.dataset.settingAnchor==="enabled"');
+  const scrollTop=await read('(()=>{const pane=document.querySelector(".settings-content");pane.scrollTop=pane.scrollHeight;return pane.scrollTop;})()');
+  assert.ok(scrollTop>0);
+  await clickText('.settings-nav button','数据安全');
+  assert.equal(await read('document.querySelector(".settings-content").scrollTop'),scrollTop);
   for (const old of ['jobs','logs']) {
     await read('localStorage.setItem("management:tab:settings",'+JSON.stringify(old)+')');
     window.webContents.reload();

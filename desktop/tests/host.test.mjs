@@ -236,6 +236,17 @@ test('form baselines preserve real edits without restoring stale unchanged field
   assert.ok(sameFormValue({a:1,b:{x:2,y:3}},{b:{y:3,x:2},a:1}));
 });
 
+test('variable drafts identify sensitive content independently in current, saved and recovery values',async()=>{
+  const {publicFormDraft,prepareFormDraft}=await import('../src/host/forms.ts');
+  const text={kind:'text',value:'editable'}, secret={kind:'secret',value:'private-fixture'};
+  const snapshot=publicFormDraft({version:1,value:text,saved:secret,recovery:{value:secret,saved:text}},
+    fields=>fields.kind==='text'?[]:['value']);
+  assert.deepEqual(snapshot.value,text);
+  assert.deepEqual(snapshot.saved,{kind:'secret'});
+  assert.deepEqual(snapshot.recovery,{value:{kind:'secret'},saved:text});
+  assert.equal(prepareFormDraft({kind:'secret',value:''},snapshot).value.value,'editable');
+});
+
 test('legacy host snapshots recover only actual edits, while clean snapshots follow current settings',async()=>{
   const {prepareFormDraft,sameFormValue}=await import('../src/host/forms.ts');
   const saved={enabled_provider:'feishu',label:'old'},initial={enabled_provider:'wechat',label:'current'};

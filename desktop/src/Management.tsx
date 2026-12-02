@@ -3,7 +3,7 @@ import { ArrowLeft, BookOpen, Boxes, CircleUserRound, Clock3, LoaderCircle, Plug
 import { rpc } from './managementApi';
 import type { Settings } from './types';
 import {useHostField} from './host/context';
-import {prepareFormDraft, publicFormDraft, restoreFormRecovery, sameFormValue, type FormDraft} from './host/forms';
+import {prepareFormDraft, publicFormDraft, restoreFormRecovery, sameFormValue, type FormDraft, type SecretFields} from './host/forms';
 import type { LibrarySelection } from './management/libraryCatalog';
 import type {EnterpriseCapability} from './enterpriseCapabilities';
 const Capabilities = lazy(() => import('./management/Capabilities'));
@@ -65,7 +65,7 @@ export function PageToolbar({ title, children }: { title: string; children?: Rea
   return <header className="management-toolbar"><h2 className="sr-only">{title}</h2>{children}</header>;
 }
 export function ErrorState({ message, retry }: { message: string; retry?: () => void }) {
-  return <div className="inline-error" role="alert"><p>{message}</p>{retry && <button className="secondary" onClick={retry}>重试</button>}</div>;
+  return <div className="inline-error" role="alert"><p>{message}</p>{retry && <button className="secondary" data-setting-retry onClick={retry}>重试</button>}</div>;
 }
 export function Empty({ icon: Icon = Boxes, title, detail, children }: { icon?: any; title: string; detail: string; children?: React.ReactNode }) {
   return <div className="management-empty"><Icon size={32}/><h3>{title}</h3><p>{detail}</p>{children}</div>;
@@ -78,7 +78,7 @@ export function JobProgress({ job }: { job: any }) {
   return job && !['completed', 'failed', 'cancelled'].includes(job.status) ? <div className="job-progress" role="status"><LoaderCircle size={16} className="spin"/><span>{job.message || '正在处理…'}</span>{job.url && <button className="secondary" onClick={() => void rpc('external.open', { url: job.url })}>打开登录页</button>}<button className="icon-button" title="取消操作" onClick={() => void rpc('jobs.cancel', { id: job.id })}><X size={15}/></button>{job.qr_data && <img className="connection-qr" src={job.qr_data} alt="连接二维码"/>}{job.verification_required && <div className="input-action"><input aria-label="手机配对码" value={code} onChange={e => setCode(e.target.value)}/><button type="button" onClick={async () => {try {await rpc('im.verify', {code}); setCode(''); setFailure('');} catch (error) {setFailure((error as Error).message);}}}>确认配对码</button></div>}{failure && <span className="error-text">{failure}</span>}</div> : null;
 }
 
-export function useFormDraft(key: string, initial: any, onDirty: (dirty: boolean) => void, secrets: string[] = [], offerLegacy = false) {
+export function useFormDraft(key: string, initial: any, onDirty: (dirty: boolean) => void, secrets: SecretFields = [], offerLegacy = false) {
   const [stored,setEntry] = useHostField<FormDraft>('form:' + key, () => {
     const cached=localStorage.getItem('form:' + key);
     return prepareFormDraft(initial, cached ? JSON.parse(cached) : null, offerLegacy);
@@ -88,7 +88,7 @@ export function useFormDraft(key: string, initial: any, onDirty: (dirty: boolean
   useEffect(() => () => {
     // The host outlives the editor. Keep the same public draft there as on disk.
     const fields = secretFields.current;
-    if (fields.length) setEntry(previous => publicFormDraft(previous, fields));
+    if (typeof fields === 'function' || fields.length) setEntry(previous => publicFormDraft(previous, fields));
   }, [setEntry]);
   const entry = stored.version === 1 ? stored : prepareFormDraft(initial, stored, offerLegacy);
   const {value,saved}=entry;

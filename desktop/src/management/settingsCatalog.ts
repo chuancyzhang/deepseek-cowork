@@ -7,7 +7,7 @@ export type SettingTarget = { page: string; anchor?: string; subTab?: Diagnostic
 export const sections: {label:string; pages:Page[]}[] = [
   {label:'日常',pages:[
     {id:'appearance',label:'外观与阅读',icon:Palette,fields:[
-      ['mode','明暗模式','深色 浅色 跟随系统'],['font_scale','字号缩放','大小 放大'],['density','界面密度','紧凑 留白'],
+      ['mode','明暗模式','深色 浅色 跟随系统 主题'],['font_scale','字号缩放','大小 放大'],['density','界面密度','紧凑 留白'],
       ['font_family','界面字体'],['mono_font_family','代码字体'],['creation','主题与工作台设计','创造模式 配色 导入主题']]},
     {id:'preferences',label:'回答偏好',icon:MessageSquare,fields:[['soul','回答个性与偏好','语气 风格']]},
     {id:'memory',label:'长期记忆',icon:BookOpen,fields:[['summary','记忆摘要','全局记忆 项目摘要'],['memory.generate','从历史更新']]}
@@ -39,11 +39,17 @@ const index: Result[] = sections.flatMap(section => section.pages.flatMap(page =
     ...(page.fields || []).map(([anchor,label,aliases])=>({page:page.id,anchor,label,path,terms:aliases || ''}))];
 }));
 index.push(
-  {page:'diagnostics',subTab:'jobs',label:'后台操作',path:'诊断与日志',terms:'任务 进度 失败 取消'},
-  {page:'diagnostics',subTab:'logs',label:'运行日志',path:'诊断与日志',terms:'查询 排错'},
-  {page:'diagnostics',subTab:'logs',anchor:'logs.export',label:'导出日志',path:'诊断与日志 › 运行日志',terms:'诊断记录'}
+  {page:'diagnostics',subTab:'jobs',label:'后台操作',path:'系统维护 › 诊断与日志',terms:'任务 进度 失败 取消'},
+  {page:'diagnostics',subTab:'logs',label:'运行日志',path:'系统维护 › 诊断与日志',terms:'查询 排错'},
+  {page:'diagnostics',subTab:'logs',anchor:'logs.export',label:'导出日志',path:'系统维护 › 诊断与日志 › 运行日志',terms:'诊断记录'}
 );
 export function searchSettings(query:string) {
   const key=query.trim().toLocaleLowerCase();
-  return key ? index.filter(item=>(item.label+' '+item.terms).toLocaleLowerCase().includes(key)) : [];
+  if (!key) return [];
+  if (sections.some(section => section.label === key)) return index.filter(item => item.path === key);
+  const words = key.split(/\s+/);
+  return index.filter(item => {
+    const text = [item.label,item.terms,item.path].join(' ').toLocaleLowerCase();
+    return words.every(word => text.includes(word));
+  });
 }

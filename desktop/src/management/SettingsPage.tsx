@@ -58,23 +58,43 @@ export default function SettingsPage({pageId, selectPage, leave, exitSlot, openC
   },[isLegacy,pageId,setLast,selectPage]);
   useLayoutEffect(()=>{
     const root=content.current;
-    if(!pending || pending.page!==page || !root) return;
+    if(!pending || !root) return;
+    if(pending.page!==page){setPending(null);return;}
     if(!pending.anchor){root.scrollTop=0;root.focus({preventScroll:true});setPending(null);return;}
     function locate() {
       const node=findAnchor(root,pending?.anchor);
-      if(node){focusTarget(node);setPending(null);return true;}
+      if(node) focusTarget(node);
+      if(node || !root?.querySelector('[data-setting-loading]')) {
+        setPending(null);
+        return true;
+      }
       return false;
     }
     if(locate()) return;
     const observer=new MutationObserver(()=>{if(locate())observer.disconnect();});
+    function cancelOnInteraction(event:Event) {
+      const retry = root?.querySelector('[data-setting-loading] [data-setting-retry]');
+      if (retry && (retry.contains(event.target as Node) || (event instanceof KeyboardEvent && event.key === 'Tab'))) return;
+      observer.disconnect();
+      setPending(null);
+    }
     observer.observe(root,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});
-    return ()=>observer.disconnect();
+    const interactions = new AbortController();
+    for (const event of ['pointerdown','keydown','input']) {
+      document.addEventListener(event,cancelOnInteraction,{capture:true,signal:interactions.signal});
+    }
+    return ()=>{
+      observer.disconnect();
+      interactions.abort();
+    };
   },[pending,page,revision,subTab]);
   async function navigate(target:SettingTarget) {
     const request=++navigation.current;
     const samePage=target.page===page;
+    setPending(null);
+    if(samePage && !target.anchor && !exitSlot.current && (!target.subTab || target.subTab===subTab)) return true;
     const visible=samePage && findAnchor(content.current,target.anchor);
-    if(visible && (!target.subTab || target.subTab===subTab)){focusTarget(visible);setPending(null);return true;}
+    if(visible && (!target.subTab || target.subTab===subTab)){focusTarget(visible);return true;}
     const resetSubview=samePage && Boolean(exitSlot.current);
     if((!samePage || resetSubview) && !await leave()) return false;
     if(request!==navigation.current)return false;

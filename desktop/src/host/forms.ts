@@ -34,8 +34,13 @@ export function restoreFormRecovery(entry: FormDraft): FormDraft {
   return entry.recovery ? { version: 1, value: rebase(entry.saved, entry.recovery), saved: entry.saved } : entry;
 }
 
-export function publicFormDraft(entry: FormDraft, secrets: string[]): FormDraft {
-  const publicValues = (value: Values) => Object.fromEntries(Object.entries(value).filter(([key]) => !secrets.includes(key)));
+export type SecretFields = string[] | ((values: Values) => string[]);
+
+export function publicFormDraft(entry: FormDraft, secrets: SecretFields): FormDraft {
+  const publicValues = (values: Values) => {
+    const fields = typeof secrets === 'function' ? secrets(values) : secrets;
+    return Object.fromEntries(Object.entries(values).filter(([key]) => !fields.includes(key)));
+  };
   const publicSnapshot = (snapshot: Snapshot) => ({ value: publicValues(snapshot.value), saved: publicValues(snapshot.saved) });
   return { version: 1, ...publicSnapshot(entry), ...(entry.recovery ? { recovery: publicSnapshot(entry.recovery) } : {}) };
 }

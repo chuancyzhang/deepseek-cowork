@@ -61,7 +61,7 @@ chmod 600 .env
   COWORK_ALLOW_PLATFORM_HTTP=1
   ```
 
-> **可选容量与并发调优**：首次部署保持 `.env.example` 默认值即可；后续可按需调整 `COWORK_SESSION_SECONDS`（登录有效期）、`COWORK_MAX_MODEL_CONCURRENCY`（模型代理并发上限）、`COWORK_CLEANUP_SECONDS`（过期审计清理周期），以及团队空间单文件与总容量上限 `COWORK_MAX_SPACE_FILE_BYTES`、`COWORK_MAX_SPACE_BYTES`。
+> **可选容量与并发调优**：首次部署保持 `.env.example` 默认值即可；新部署的登录有效期默认 30 天，可通过 `COWORK_SESSION_SECONDS` 指定初始秒数。管理员在「认证与系统设置」保存的期限优先生效。后续可按需调整 `COWORK_MAX_MODEL_CONCURRENCY`（模型代理并发上限）、`COWORK_CLEANUP_SECONDS`（过期审计清理周期），以及团队空间单文件与总容量上限 `COWORK_MAX_SPACE_FILE_BYTES`、`COWORK_MAX_SPACE_BYTES`。
 
 ## 3. 准备容器镜像
 

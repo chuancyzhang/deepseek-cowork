@@ -19,7 +19,7 @@ from sqlalchemy import select
 
 from web.platform.server.app import create_app
 from web.platform.server.config import Settings
-from web.platform.server.database import AuthSource, ClientRelease, LoginTransaction, Member, Model, Question
+from web.platform.server.database import AuthSource, ClientRelease, LoginSession, LoginTransaction, Member, Model, Question
 from web.platform.server.releases import DESKTOP_ROOT
 from web.platform.server.security import challenge, digest
 
@@ -123,6 +123,47 @@ class PlatformTests(unittest.TestCase):
 
     def headers(self):
         return {"X-CSRF-Token": self.client.cookies.get("cowork_csrf", "")}
+
+    def test_admin_session_duration_applies_at_login(self):
+        path = "/api/v1/admin/settings/session-duration"
+        self.web_login()
+        original = digest(self.client.cookies["cowork_session"])
+        def expiry(session_hash):
+            with self.db.transaction() as db:
+                return db.get(LoginSession, session_hash).expires_at
+
+        original_expiry = expiry(original)
+        self.assertAlmostEqual(original_expiry - time.time(), 30 * 86400, delta=5)
+        self.assertEqual(self.client.put(path, headers=self.headers(), json={"session_seconds": 0}).status_code, 400)
+        for seconds in (28800, 86400, 2592000, 604800):
+            response = self.client.put(path, headers=self.headers(), json={"session_seconds": seconds})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(self.client.get("/api/v1/admin/settings").json()["session_seconds"], seconds)
+
+        self.db.migrate(self.settings)
+        _, login = self.federated_callback("admin-subject")
+        for name in ("cowork_csrf", "cowork_session"):
+            cookie = next(value for value in login.headers.get_list("set-cookie") if value.startswith(name + "="))
+            self.assertIn("Max-Age=604800", cookie)
+        self.assertAlmostEqual(expiry(digest(self.client.cookies["cowork_session"])) - time.time(), 604800, delta=5)
+        staff = self.desktop_login("staff")
+        staff_token = staff["Authorization"].removeprefix("Bearer ")
+        self.assertAlmostEqual(expiry(digest(staff_token)) - time.time(), 604800, delta=5)
+        self.assertEqual(self.client.put(path, headers=staff, json={"session_seconds": 86400}).status_code, 403)
+        self.assertEqual(expiry(original), original_expiry)
+
+    def test_upgrade_preserves_legacy_login_duration(self):
+        from dataclasses import replace
+        from sqlalchemy import text
+        for deployment_seconds in (1800, None):
+            with self.db.engine.begin() as connection:
+                connection.execute(text("ALTER TABLE platform DROP COLUMN session_seconds"))
+                connection.execute(text("UPDATE platform SET schema_version = 7"))
+            settings = replace(self.settings, session_seconds=deployment_seconds)
+            self.db.migrate(settings)
+            with TestClient(create_app(settings), base_url="http://localhost") as client:
+                with client.app.state.database.transaction() as db:
+                    self.assertEqual(client.app.state.auth.session_seconds(db), deployment_seconds or 28800)
 
     def test_enterprise_capabilities_publish_and_check_versioned_member_grants(self):
         admin_path = "/api/v1/admin/capabilities"
@@ -916,7 +957,7 @@ class PlatformTests(unittest.TestCase):
         self.assertIsNone(self.client.get("/api/v1/client-releases/recommended").json()["release"])
         self.assertIsNone(self.client.get("/api/v1/client-releases/recommended?app_layout=electron").json()["release"])
         with self.db.transaction() as db:
-            self.assertEqual(db.get(Platform, 1).schema_version, 7)
+            self.assertEqual(db.get(Platform, 1).schema_version, 8)
             self.assertEqual(db.get(Platform, 1).catalog_revision, 1)
             self.assertIsNotNone(db.get(Member, actor))
             record = db.get(ClientRelease, release["id"])
@@ -984,7 +1025,7 @@ class PlatformTests(unittest.TestCase):
             CapabilityVersion.__table__.drop(connection)
             Capability.__table__.drop(connection)
         self.db.migrate(self.settings)
-        self.assertEqual(self.client.get("/healthz").json()["schema_version"], 7)
+        self.assertEqual(self.client.get("/healthz").json()["schema_version"], 8)
         self.assertEqual(self.client.get("/api/v1/admin/capabilities").json()["items"], [])
         with self.db.transaction() as db:
             self.assertEqual(db.get(Platform, 1).catalog_revision, 2)

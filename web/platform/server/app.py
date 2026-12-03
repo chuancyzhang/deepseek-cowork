@@ -146,7 +146,7 @@ def create_app(settings=None, *, transport=None):
 
     def set_session(response, session):
         options = dict(secure=settings.secure_cookie, samesite="lax", path=settings.path_prefix or "/",
-                       max_age=settings.session_seconds)
+                       max_age=session["expires_in"])
         response.set_cookie("cowork_session", session["access_token"], httponly=True, **options)
         response.set_cookie("cowork_csrf", session["csrf_token"], httponly=False, **options)
         return response
@@ -598,10 +598,23 @@ def create_app(settings=None, *, transport=None):
             entry = db.get(LoginEntry, 1)
             login_provider = entry.provider_id if entry else settings.login_provider
             login_revision = entry.revision if entry else 0
+            session_seconds = app.state.auth.session_seconds(db)
         return {"sources": sources, "cleanup": cleanup_state, "events": events,
                 "login_provider": login_provider, "login_revision": login_revision,
                 "platform_id": settings.platform_id, "public_url": settings.public_url,
-                "session_seconds": settings.session_seconds, "refresh": "not_enabled", "global_logout": "not_enabled"}
+                "session_seconds": session_seconds, "refresh": "not_enabled", "global_logout": "not_enabled"}
+
+    @app.put("/api/v1/admin/settings/session-duration")
+    async def save_session_duration(request: Request):
+        actor = principal(request, admin=True)
+        payload = await read_json(request, 8192)
+        seconds = payload.get("session_seconds")
+        if type(seconds) is not int or seconds not in (8 * 3600, 86400, 7 * 86400, 30 * 86400):
+            raise PlatformError("invalid_session_duration", "请选择 8 小时、1 天、7 天或 30 天。")
+        with database.transaction() as db:
+            db.execute(update(Platform).where(Platform.id == 1).values(session_seconds=seconds))
+            database.audit(db, "session_duration.saved", member_id=actor["id"], target=str(seconds))
+        return {"session_seconds": seconds}
 
     @app.get("/api/v1/admin/auth-preset")
     def auth_preset(request: Request):

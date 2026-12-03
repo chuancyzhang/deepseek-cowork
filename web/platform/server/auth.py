@@ -418,6 +418,10 @@ class Authentication:
                 if attempt:
                     raise
 
+    def session_seconds(self, db):
+        configured = db.scalar(select(Platform.session_seconds).where(Platform.id == 1))
+        return configured or self.settings.session_seconds or 30 * 86400
+
     def session(self, member_id, kind, *, expected_revision=None):
         with self.database.transaction() as db:
             return self._issue_session(db, member_id, kind, expected_revision=expected_revision)
@@ -432,11 +436,12 @@ class Authentication:
             log.info("login.web_denied member=%s", member_id)
             raise PlatformError("web_admin_required", "网页版仅供平台管理员登录。员工请在 Cowork 客户端登录企业账号。", 403)
         session_token, csrf = token(), token()
-        expires_at = time.time() + self.settings.session_seconds
+        session_seconds = self.session_seconds(db)
+        expires_at = time.time() + session_seconds
         db.add(LoginSession(token_hash=digest(session_token), member_id=member_id, kind=kind,
                             csrf_hash=digest(csrf), expires_at=expires_at))
         self.database.audit(db, "login.completed", member_id=member_id)
-        return {"access_token": session_token, "csrf_token": csrf, "expires_at": expires_at}
+        return {"access_token": session_token, "csrf_token": csrf, "expires_at": expires_at, "expires_in": session_seconds}
 
     async def callback(self, source_id, state, code, cookies, upstream_error=False, credentials=None):
         with self.database.transaction() as db:

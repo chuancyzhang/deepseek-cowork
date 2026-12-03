@@ -530,7 +530,7 @@ async function chatAuditPage() {
   const form = document.getElementById("audit-filters"), list = document.getElementById("audit-items"), pager = document.getElementById("audit-pager");
   const summary = document.getElementById("audit-detail");
   const actionName = value => ({"model.grants_changed":"调整模型授权", "member.updated":"调整成员权限",
-    "capability.published":"发布企业能力", "release.publish":"发布客户端"})[value] || value;
+    "session_duration.saved":"修改登录有效期", "capability.published":"发布企业能力", "release.publish":"发布客户端"})[value] || value;
   let offset = 0, revision = 0, selectedRevision = 0;
   const load = async () => {
     const pending = ++revision;
@@ -611,13 +611,68 @@ async function settingsPage(){
     <button type="button" class="danger" data-delete-source="${esc(source.id)}" aria-label="删除 ${esc(source.name)}">删除</button></div>`).join("");
   const loginSources = '<section><h2>账号认证</h2><div id="sources">' +
     (sources || empty("尚未配置企业认证。")) + '</div></section>';
-  let summary = '<h2>平台</h2>' + adminFields([["平台标识",data.platform_id],["访问地址",data.public_url],
-    ["会话期限",Math.round(data.session_seconds / 3600) + " 小时"]]);
+  const durations = [[28800, "8 小时"], [86400, "1 天"], [604800, "7 天"], [2592000, "30 天"]];
+  let summary = '<h2>平台</h2>' + adminFields([["平台标识",data.platform_id],["访问地址",data.public_url]]) +
+    `<form id="session-duration" class="form"><label>登录有效期<select name="session_seconds">
+    ${durations.map(([seconds, label]) => `<option value="${seconds}">${esc(label)}</option>`).join("")}
+    </select></label><small>从下次登录起生效。</small><button disabled>保存有效期</button></form>`;
   if (spaceEnabled()) summary += '<div class="admin-record-actions">' + adminViewLink("/app/team-spaces", "团队空间") + '</div>';
   content.insertAdjacentHTML("beforeend", adminSplit(loginSources, summary));
   content.querySelectorAll("[data-source]").forEach(b=>b.onclick=()=>navigate("/app/sources/"+b.dataset.source));
-  content.querySelectorAll("[data-delete-source]").forEach(b=>b.onclick=()=>action(async()=>{const source=data.sources.find(s=>s.id===b.dataset.deleteSource);if(dirty)throw new Error("请先保存登录入口的修改，再删除认证来源。");if(!confirm(`确定删除认证来源“${source.name}”？删除后无法恢复此配置；已关联成员的来源不能删除。`))return;b.disabled=true;try{await api("/admin/auth-sources/"+encodeURIComponent(source.id),{method:"DELETE",body:{revision:source.revision}});await settingsPage();message("认证来源已删除。","success");}finally{b.disabled=false;}}));
-  const entry=document.createElement("form");entry.className="toolbar";entry.innerHTML=`<label>客户端统一登录方式<select name="provider_id"><option value="">未指定（仅一个来源时自动使用）</option>${data.sources.map(source=>`<option value="${esc(source.id)}" ${source.id===data.login_provider?"selected":""} ${source.enabled&&source.verified?"":"disabled"}>${esc(source.name)}${source.enabled?"":"（未启用）"}</option>`).join("")}</select></label><button>保存登录入口</button>`;document.getElementById("sources").after(entry);watchForm(entry);entry.onsubmit=e=>{e.preventDefault();action(async()=>{await api("/admin/login-entry",{method:"PUT",body:{provider_id:entry.elements.provider_id.value,revision:data.login_revision}});dirty=false;await settingsPage();message("客户端登录入口已保存。","success");});};
+  content.querySelectorAll("[data-delete-source]").forEach(b=>b.onclick=()=>action(async()=>{const source=data.sources.find(s=>s.id===b.dataset.deleteSource);if(dirty)throw new Error("请先保存设置的修改，再删除认证来源。");if(!confirm(`确定删除认证来源“${source.name}”？删除后无法恢复此配置；已关联成员的来源不能删除。`))return;b.disabled=true;try{await api("/admin/auth-sources/"+encodeURIComponent(source.id),{method:"DELETE",body:{revision:source.revision}});await settingsPage();message("认证来源已删除。","success");}finally{b.disabled=false;}}));
+  const entry=document.createElement("form");entry.className="toolbar";entry.innerHTML=`<label>客户端统一登录方式<select name="provider_id"><option value="">未指定（仅一个来源时自动使用）</option>${data.sources.map(source=>`<option value="${esc(source.id)}" ${source.id===data.login_provider?"selected":""} ${source.enabled&&source.verified?"":"disabled"}>${esc(source.name)}${source.enabled?"":"（未启用）"}</option>`).join("")}</select></label><button>保存登录入口</button>`;document.getElementById("sources").after(entry);
+  const duration = document.getElementById("session-duration");
+  const seconds = duration.elements.session_seconds;
+  let deploymentOption;
+  if (!durations.some(([value]) => value === data.session_seconds)) {
+    deploymentOption = new Option(`当前部署配置（${data.session_seconds} 秒）`, data.session_seconds);
+    seconds.add(deploymentOption, 0);
+  }
+  seconds.value = String(data.session_seconds);
+  const provider = entry.elements.provider_id;
+  const saveDuration = duration.querySelector("button");
+  const saveEntry = entry.querySelector("button");
+  const updateDirty = () => {
+    const durationChanged = Number(seconds.value) !== data.session_seconds;
+    const providerChanged = provider.value !== data.login_provider;
+    saveDuration.disabled = seconds.disabled || !durationChanged;
+    saveEntry.disabled = provider.disabled || !providerChanged;
+    dirty = durationChanged || providerChanged;
+  };
+  duration.onchange = entry.onchange = updateDirty;
+  updateDirty();
+  duration.onsubmit = event => {
+    event.preventDefault();
+    action(async () => {
+      const selected = Number(seconds.value);
+      seconds.disabled = saveDuration.disabled = true;
+      try {
+        const saved = await api("/admin/settings/session-duration", {method:"PUT", body:{session_seconds:selected}});
+        data.session_seconds = saved.session_seconds;
+        deploymentOption?.remove();
+        message("登录有效期已保存。", "success");
+      } finally {
+        seconds.disabled = false;
+        if (duration.isConnected) updateDirty();
+      }
+    });
+  };
+  entry.onsubmit = event => {
+    event.preventDefault();
+    action(async () => {
+      const selected = provider.value;
+      provider.disabled = saveEntry.disabled = true;
+      try {
+        await api("/admin/login-entry", {method:"PUT", body:{provider_id:selected, revision:data.login_revision}});
+        data.login_provider = selected;
+        data.login_revision++;
+        message("客户端登录入口已保存。","success");
+      } finally {
+        provider.disabled = false;
+        if (entry.isConnected) updateDirty();
+      }
+    });
+  };
 
 }
 async function editSource(source){

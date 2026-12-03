@@ -35,7 +35,7 @@ class Settings:
     bootstrap_subject: str = ""
     login_provider: str = ""
     development: bool = False
-    session_seconds: int = 8 * 60 * 60
+    session_seconds: int | None = None
     max_model_concurrency: int = 64
     max_request_bytes: int = 32 * 1024 * 1024
     max_archive_bytes: int = 512 * 1024 * 1024
@@ -67,7 +67,7 @@ class Settings:
         if not self.database_url.startswith("postgresql+psycopg://"):
             if not (self.development and self.database_url.startswith("sqlite")):
                 raise ValueError("正式部署必须配置 PostgreSQL；SQLite 仅用于显式开发与契约测试。")
-        if not 300 <= self.session_seconds <= 30 * 86400:
+        if self.session_seconds is not None and not 300 <= self.session_seconds <= 30 * 86400:
             raise ValueError("平台会话期限须在 5 分钟至 30 天之间。")
         if self.max_model_concurrency < 1 or not 1 <= self.cleanup_seconds <= 300:
             raise ValueError("并发上限或清理周期无效。")
@@ -109,7 +109,7 @@ class Settings:
             bootstrap_subject=os.environ.get("COWORK_BOOTSTRAP_SUBJECT", ""),
             login_provider=os.environ.get("COWORK_LOGIN_PROVIDER", ""),
             development=os.environ.get("COWORK_DEVELOPMENT") == "1",
-            session_seconds=int(os.environ.get("COWORK_SESSION_SECONDS", 28800)),
+            session_seconds=int(os.environ["COWORK_SESSION_SECONDS"]) if "COWORK_SESSION_SECONDS" in os.environ else None,
             max_model_concurrency=int(os.environ.get("COWORK_MAX_MODEL_CONCURRENCY", 64)),
             cleanup_seconds=int(os.environ.get("COWORK_CLEANUP_SECONDS", 60)),
             allow_model_http=os.environ.get("COWORK_ALLOW_MODEL_HTTP") == "1",

@@ -1,6 +1,6 @@
 param([switch]$VerifyOnly)
 $ErrorActionPreference = 'Stop'
-$expectedDatabaseSchema = 7
+$expectedDatabaseSchema = 8
 Set-Location -LiteralPath $PSScriptRoot
 docker info --format '{{.OSType}}' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Start Docker Desktop with Linux containers first.' }
@@ -63,7 +63,7 @@ if (-not (Test-Path -LiteralPath '.env.local')) {
         'COWORK_PLATFORM_ID=cowork-local'
         'COWORK_PLATFORM_NAME=Cowork Local'
         "COWORK_ENCRYPTION_KEY=$($localKey.Trim())"
-        'COWORK_SESSION_SECONDS=28800'
+        'COWORK_SESSION_SECONDS=2592000'
     ) -join "`n"
     [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot '.env.local'), $localConfig + "`n", (New-Object System.Text.UTF8Encoding $false))
 }

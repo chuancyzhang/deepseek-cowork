@@ -6,7 +6,7 @@ import { operation, rpc } from '../managementApi';
 type Props = { kind: string; onError: (message: string) => void; onDirty: (value: boolean) => void; openConversation: (id: string) => void;
   confirm: (title: string, detail: string, choices: string[]) => Promise<number> };
 export default function Enterprise(props: Props) {
-  const {state,statusFailure,failure,busy,job,signedIn,load,act,logout}=useEnterpriseAccount();
+  const {state,statusFailure,failure,busy,job,signedIn,load,act,switchEnterprise,logout}=useEnterpriseAccount();
   if (props.kind === 'team' && signedIn) return <TeamSpaces {...props}/>;
   return <><PageHead title={props.kind === 'team' ? '连接团队空间' : '企业账号'} detail="使用企业提供的账号与模型，个人资料继续保存在本机。"/>
     <JobProgress job={job}/>{failure && <ErrorState message={failure}/>}
@@ -18,11 +18,7 @@ export default function Enterprise(props: Props) {
       : state?.connection_error ? <ErrorState message={state.connection_error + ' 请向管理员获取正确的企业安装包。'}/>
       : state?.previous_connection ? <section className="connection-form"><Building2 size={32}/><h3>{state.connection?.platform_name}</h3>
         <p>此安装包连接 {state.connection?.platform_url}。本机原来连接 {state.previous_connection.platform_name}（{state.previous_connection.platform_url}）。</p>
-        <button className="primary" disabled={busy} onClick={async () => {
-          if (await props.confirm('切换企业连接？', '切换后需要重新登录。已有对话、草稿和文件会保留。', ['取消','切换']) === 1) {
-            if (await act('enterprise.bind', {use_package: true, confirm_switch: true})) await act('enterprise.login');
-          }
-        }}>切换到安装包企业</button>
+        <button className="primary" disabled={busy} onClick={()=>void switchEnterprise()}>切换到安装包企业</button>
       </section>
       : state && signedIn ? <section className="enterprise-account"><Building2 size={36}/><h3>{state.member?.name || state.member?.display_name || state.member?.username}</h3><p>{state.connection?.platform_name}</p><div className="button-row"><button className="secondary" disabled={busy} onClick={() => void act('enterprise.refresh')}><RefreshCw size={15}/>刷新授权</button><button className="secondary" disabled={busy} onClick={event => void logout(event.currentTarget)}><LogOut size={15}/>退出登录</button></div></section>
       : state?.connection ? <section className="connection-form"><Building2 size={32}/><h3>{state.connection?.platform_name}</h3>

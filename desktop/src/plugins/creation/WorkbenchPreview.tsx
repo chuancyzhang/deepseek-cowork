@@ -13,7 +13,7 @@ import './creation.css';
 
 export const previewPages = [['对话','对话'], ['首页布局','首页'], ['工作区','工作区'], ['管理页面','管理页面']] as const;
 const conversation: Conversation = {...previewSnapshot('light').conversation, updated_at:0};
-const sampleAccount = {state:{}, statusFailure:'', signedIn:false, busy:false, logout:async()=>{}};
+const sampleAccount = {state:{}, statusFailure:'', signedIn:false, loggingOut:false, busy:false, logout:async()=>{}};
 const sampleRun = 'preview';
 const contextPolicy = {context_policy:{enabled:false,target_tokens:0}};
 const chunks = ['本周已完成资料整理。','接下来核对待办，','补全负责人和时间，','最后同步更新给团队。'];

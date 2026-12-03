@@ -127,7 +127,7 @@
 .account-avatar {width:26px;height:26px;border-radius:50%;border:1px solid var(--line);background:var(--soft);display:inline-grid;place-items:center;position:relative;flex-shrink:0;font-size:13px}
 .account-avatar.authorized::after,.account-avatar.warning::after {content:"";position:absolute;right:-1px;bottom:-1px;width:7px;height:7px;border-radius:50%;background:var(--success);border:1px solid var(--sidebar)}
 .account-avatar.warning::after {background:var(--warning)}
-.account-label {min-width:0;flex:1;display:grid;text-align:left}
+.account-label {min-width:0;flex:1;display:grid;gap:1px;line-height:1.3;text-align:left}
 .account-label > * {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .account-label small,.account-menu small {font-size:11px;color:var(--muted)}
 .account-label .account-warning {color:var(--warning)}

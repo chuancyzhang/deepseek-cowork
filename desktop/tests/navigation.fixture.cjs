@@ -50,6 +50,11 @@ Backend.prototype.call=async function(method,p={}){
   if(method==='team.list' && enterpriseLoginStatus!==null) return {items:[]};
   if(method==='enterprise.logout' && enterpriseLoginStatus!==null){enterpriseLoginStatus={connection:enterpriseLoginStatus.connection};return enterpriseLoginStatus;}
   if(method==='enterprise.bind' && enterpriseLoginStatus!==null) {
+    if(p.use_package){
+      assert.equal(p.confirm_switch,true);
+      enterpriseLoginStatus={connection:enterpriseLoginStatus.connection};
+      return enterpriseLoginStatus;
+    }
     assert.equal(p.connection.platform_url,'https://personal.example.test');
     enterpriseLoginStatus={connection:p.connection};return enterpriseLoginStatus;
   }
@@ -562,6 +567,53 @@ async function checkEnterpriseLogin() {
   await read('document.querySelector(".account-logout").click()');
   await clickText('dialog button','退出');
   await until('document.querySelector(".management-content")?.textContent.includes("连接团队空间")');
+
+  // Foregrounding after wall-clock time advanced must not wait for the original timer.
+  const bound=enterpriseLoginStatus.connection;
+  enterpriseLoginStatus={connection:bound,member:{name:'测试成员'},expires_at:Date.now()/1000+120};
+  window.webContents.send('cowork:events',[{event:'enterprise_changed'}]);
+  await until('!!document.querySelector(".account-avatar.authorized")');
+  await read('window.fixtureNow=Date.now;Date.now=()=>window.fixtureNow()+180000;window.dispatchEvent(new Event("focus"))');
+  try {
+    await until('document.querySelector(".sidebar-utilities .account-warning")?.textContent==="登录已过期"');
+    let finishLogout;
+    settingsProbe=async method=>{if(method==='enterprise.logout')await new Promise(resolve=>{finishLogout=resolve;});};
+    await read('document.querySelector(".sidebar-utilities > button").click()');
+    await read('document.querySelector(".account-logout").click()');
+    await clickText('dialog button','退出');
+    await wait(()=>Boolean(finishLogout));
+    await until('document.querySelector(".sidebar-utilities .account-label small")?.textContent==="正在退出…"');
+    assert.equal(await read('!!document.querySelector(".sidebar-utilities .account-warning")'),false);
+    finishLogout();
+    await until('document.querySelector(".sidebar-utilities small")?.textContent.startsWith("未登录")');
+  } finally {
+    await read('Date.now=window.fixtureNow;delete window.fixtureNow');
+    settingsProbe=null;
+  }
+
+  enterpriseLoginStatus={connection:bound,previous_connection:{platform_name:'旧企业',platform_url:'https://old.example.test'}};
+  window.webContents.send('cowork:events',[{event:'enterprise_changed'}]);
+  await openAccountMenu('enterprise');
+  await until('document.querySelector(".connection-form button")?.textContent==="切换到安装包企业"');
+  const calls=[];
+  settingsProbe=async method=>{if(method==='enterprise.bind'||method==='enterprise.login')calls.push(method);};
+  const clickSwitch=()=>read('(()=>{const b=document.querySelector(".connection-form button");b.click();b.click();})()');
+  await clickSwitch();
+  assert.ok(await read('document.querySelector(".connection-form button").disabled'));
+  await clickText('dialog button','取消');
+  await until('!document.querySelector(".connection-form button").disabled');
+  assert.deepEqual(calls,[]);
+  await clickSwitch();
+  await clickText('dialog button','切换');
+  await until('document.querySelector(".job-progress")?.textContent.includes("打开登录页")');
+  assert.deepEqual(calls,['enterprise.bind','enterprise.login']);
+  settingsProbe=null;
+  await read('document.querySelector(".back-link").click()');
+  await until('!document.querySelector(".management-content")');
+  enterpriseLoginJob={...enterpriseLoginJob,status:'failed',error:'企业授权已超时'};
+  window.webContents.send('cowork:events',[{event:'job',data:enterpriseLoginJob}]);
+  await until('document.querySelector(".host-notice")?.textContent.includes("企业授权已超时")');
+
 }
 
 async function checkSidebar() {

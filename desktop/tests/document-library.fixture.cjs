@@ -327,7 +327,9 @@ async function run(){
   await snapshot('workspace-library','.workspace');
   await rpc('settings.save_model',{channel_id:'local-qa',model_id:'fixture-chat',name:'测试服务',model_name:'example-chat',api_key:'fixture',base_url:'http://127.0.0.1:1/v1'});
   await rpc('settings.select_model',{model_id:'fixture-chat'});
-  await click('设置');
+  await read('document.querySelector(".sidebar-utilities > button").click()');
+  await until('!!document.querySelector(".account-menu [data-route=settings]")');
+  await read('document.querySelector(".account-menu [data-route=settings]").click()');
   await click('模型与服务','.management-nav');
   await until('Boolean(document.querySelector(\'.model-service .model-row[aria-current="true"]\'))');
   const modelLayout=await read(`(() => {

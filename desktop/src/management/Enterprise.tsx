@@ -1,46 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {useEnterpriseAccount} from '../host/EnterpriseAccount';
+import { useEffect, useState } from 'react';
 import { Building2, Check, ChevronRight, FileText, LoaderCircle, LogOut, Plus, RefreshCw, Users } from 'lucide-react';
 import { Empty, ErrorState, Field, JobProgress, PageHead, PageToolbar, useFormDraft } from '../Management';
 import { operation, rpc } from '../managementApi';
 type Props = { kind: string; onError: (message: string) => void; onDirty: (value: boolean) => void; openConversation: (id: string) => void;
   confirm: (title: string, detail: string, choices: string[]) => Promise<number> };
 export default function Enterprise(props: Props) {
-  const [state, setState] = useState<any>(null), [failure, setFailure] = useState(''), [busy, setBusy] = useState(false), [job, setJob] = useState<any>(null);
-  const [statusFailure, setStatusFailure] = useState('');
-  const reading = useRef(0);
-  const load = useCallback(async () => {
-    const request = ++reading.current;
-    try {
-      const value = await rpc('enterprise.status');
-      if (request === reading.current) {setState(value); setStatusFailure('');}
-    } catch (error) {
-      if (request === reading.current) {setState(null); setStatusFailure((error as Error).message);}
-    }
-  }, []);
-  useEffect(() => {
-    void load();
-    const unsubscribe = window.cowork.onEvents(events => {if (events.some(event => event.event === 'enterprise_changed')) void load();});
-    return () => {reading.current++; unsubscribe();};
-  }, [load]);
-  async function act(method: string, params: any = {}) {
-    setBusy(true); setFailure('');
-    let browserStarted = false;
-    try {
-      const result = await operation(method, params, value => {
-        setJob(value);
-        if (method === 'enterprise.login' && value.url && !browserStarted && value.status === 'running') {
-          browserStarted = true;
-          void rpc('external.open', {url: value.url}).catch(() => setFailure('暂时无法打开浏览器，请点击“打开登录页”重试。'));
-        }
-      });
-      setFailure(''); await load();
-      return result;
-    } catch (error) { setFailure((error as Error).message); }
-    finally { setBusy(false); setJob(null); }
-  }
-  const signedIn = Boolean(state?.member && state.expires_at * 1000 > Date.now());
+  const {state,statusFailure,failure,busy,job,signedIn,load,act,logout}=useEnterpriseAccount();
   if (props.kind === 'team' && signedIn) return <TeamSpaces {...props}/>;
-  return <><PageHead title={props.kind === 'team' ? '连接团队空间' : '企业连接'} detail="使用企业提供的账号与模型，个人资料继续保存在本机。"/>
+  return <><PageHead title={props.kind === 'team' ? '连接团队空间' : '企业账号'} detail="使用企业提供的账号与模型，个人资料继续保存在本机。"/>
     <JobProgress job={job}/>{failure && <ErrorState message={failure}/>}
     {statusFailure && <ErrorState message={statusFailure} retry={() => void load()}/>}
     {state?.connection && !state.previous_connection && <p className="muted">支持聊天审计的企业中心会按聊天保留最近一次符合规则的模型请求 30 天。请求可能包含此前的对话文字。使用自配模型的企业任务按企业设置记录。</p>}
@@ -48,18 +16,21 @@ export default function Enterprise(props: Props) {
     {!!state?.chat_audit_sync?.failed && <p className="muted">{state.chat_audit_sync.failed} 个聊天请求未能同步。后续符合条件的新请求可替换这些记录。</p>}
     {!state && !statusFailure ? <div className="loading" role="status"><LoaderCircle className="spin"/>正在读取企业账号…</div>
       : state?.connection_error ? <ErrorState message={state.connection_error + ' 请向管理员获取正确的企业安装包。'}/>
-      : state?.previous_connection ? <section className="connection-form"><Building2 size={32}/><h3>{state.connection.platform_name}</h3>
-        <p>此安装包连接 {state.connection.platform_url}。本机原来连接 {state.previous_connection.platform_name}（{state.previous_connection.platform_url}）。</p>
+      : state?.previous_connection ? <section className="connection-form"><Building2 size={32}/><h3>{state.connection?.platform_name}</h3>
+        <p>此安装包连接 {state.connection?.platform_url}。本机原来连接 {state.previous_connection.platform_name}（{state.previous_connection.platform_url}）。</p>
         <button className="primary" disabled={busy} onClick={async () => {
           if (await props.confirm('切换企业连接？', '切换后需要重新登录。已有对话、草稿和文件会保留。', ['取消','切换']) === 1) {
             if (await act('enterprise.bind', {use_package: true, confirm_switch: true})) await act('enterprise.login');
           }
         }}>切换到安装包企业</button>
       </section>
-      : signedIn ? <section className="enterprise-account"><Building2 size={36}/><h3>{state.connection.platform_name}</h3><p>{state.member.name || state.member.display_name || state.member.username}</p><div className="button-row"><button className="secondary" disabled={busy} onClick={() => void act('enterprise.refresh')}><RefreshCw size={15}/>刷新授权</button><button className="secondary" disabled={busy} onClick={async () => { if (await props.confirm('退出企业账号？', '企业模型和空间将暂停使用。已有对话、草稿和文件会保留。', ['取消','退出']) === 1) await act('enterprise.logout'); }}><LogOut size={15}/>退出登录</button></div></section>
-      : state?.connection ? <section className="connection-form"><Building2 size={32}/><h3>{state.connection.platform_name}</h3>
+      : state && signedIn ? <section className="enterprise-account"><Building2 size={36}/><h3>{state.member?.name || state.member?.display_name || state.member?.username}</h3><p>{state.connection?.platform_name}</p><div className="button-row"><button className="secondary" disabled={busy} onClick={() => void act('enterprise.refresh')}><RefreshCw size={15}/>刷新授权</button><button className="secondary" disabled={busy} onClick={event => void logout(event.currentTarget)}><LogOut size={15}/>退出登录</button></div></section>
+      : state?.connection ? <section className="connection-form"><Building2 size={32}/><h3>{state.connection?.platform_name}</h3>
         <p className="muted">{state.member ? '企业登录已过期，请在浏览器重新登录。' : '使用企业账号在浏览器完成登录。'}</p>
-        <button className="primary" disabled={busy} onClick={() => void act('enterprise.login')}>登录企业账号</button>
+        <div className="button-row">
+          <button className="primary" disabled={busy} onClick={() => void act('enterprise.login')}>{state.member ? '重新登录企业账号' : '登录企业账号'}</button>
+          {state.member && <button className="secondary" disabled={busy} onClick={event=>void logout(event.currentTarget)}><LogOut size={15}/>退出登录</button>}
+        </div>
       </section>
       : state && <ConnectionForm {...props} submit={async value => Boolean(await act('enterprise.bind', { connection: value }))} busy={busy}/>}
   </>;

@@ -1,3 +1,4 @@
+import {useEnterpriseAccount} from '../host/EnterpriseAccount';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, lazy, Suspense, useSyncExternalStore } from 'react';
 import {ArrowLeft, ChartColumn, ChevronDown, Copy, ExternalLink, FileDiff, Folder, History, LoaderCircle, PanelRight, RefreshCw, Sparkles, X} from 'lucide-react';
 import type { Conversation, TurnFile } from '../types';
@@ -31,7 +32,7 @@ const Management = lazy(() => import('../Management'));
 const ChatMediaTasks = lazy(() => import('./multimedia/ChatTasks'));
 const VideoTasks = lazy(() => import('./multimedia/ChatTasks').then(module => ({default: module.VideoTasks})));
 const CodeEditor = lazy(() => import('../CodeEditor'));
-const managementNames: Record<string, string> = { settings: '设置', capabilities: '能力', library: '资料库', favorites: '常用任务', team: '团队空间' };
+const managementNames: Record<string, string> = { enterprise: '企业账号', settings: '设置', capabilities: '能力', library: '资料库', favorites: '常用任务', team: '团队空间' };
 
 const call = <T = any,>(method: string, params?: any) => window.cowork.call<T>(method, params);
 type Ask = { title: string; detail: string; choices: string[]; resolve: (index: number) => void };
@@ -40,6 +41,7 @@ import {useWorkbench} from '../host/Host';
 import {resolveTaskNotice} from '../host/taskNotices';
 import {useHostField, useSessionField} from '../host/context';
 export default function BuiltinWorkbench() {
+  const account=useEnterpriseAccount();
   const {
     projectDialog, sidebarLayout, sidebarConversations, changeSidebar, host, usePluginAction,
     creationOpen, creationTab, enterCreation, exitCreation, settings, setSettings,
@@ -252,7 +254,7 @@ const fileTools = editor && current && <>{editor.file.payload.untitled?<input cl
   ]} error={error}/></>;
 
 return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
-    {sidebar && <Sidebar conversations={conversations} supplemental={sidebarConversations} layout={sidebarLayout} toolsRef={sidebarTools} onLayoutAction={changeSidebar} onError={error} projects={settings?.projects || []} selected={current?.id || ''} route={route} running={runningConversations}
+    {sidebar && <Sidebar account={account} conversations={conversations} supplemental={sidebarConversations} layout={sidebarLayout} toolsRef={sidebarTools} onLayoutAction={changeSidebar} onError={error} projects={settings?.projects || []} selected={current?.id || ''} route={route} running={runningConversations}
       onSelect={id => void switchConversation(id)} onNew={async workspace => {await newConversation(workspace).catch(failure => error(failure.message));}}
       onRoute={next => void goRoute(next)} onProject={() => void addProject()}
       onProjectAction={(action, project) => void projectAction(action, project)} onAction={(action, item) => void conversationAction(action, item)} onMore={moreConversations} hasMore={hasMoreConversations}/>}
@@ -353,7 +355,7 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
         <div className="composer-container">
 <DraftRecovery pending={drafts.needsRecovery(selectedId.current)} busy={sending} recover={retry => void recoverSend(retry)}/>
           {current?.meta.ppt_agent_mode && <p className="muted" role="status">PPT 助手已下线，历史与文件保留。后续消息将通过普通对话处理。</p>}
-          <Composer useAction={usePluginAction} modes={registry.inventory.modes} creation={creationOpen && Boolean(current?.meta.creation_session)} enterCreation={enterCreation} exitCreation={exitCreation} conversation={current} conversations={conversations} settings={settings} text={draft} setText={setDraft} attachments={attachments} setAttachments={setAttachments} skills={selectedSkills} active={active} sending={sending} textarea={composer} ensureConversation={ensureConversation} preferences={preferences} send={send} stop={stop} attach={attach} browseLibrary={browseLibrary} openFile={path => void openFile(path).catch(error)} route={next => {if (next === 'settings') setSettingsTab('models'); return goRoute(next);}} error={error}
+          <Composer useAction={usePluginAction} modes={registry.inventory.modes} creation={creationOpen && Boolean(current?.meta.creation_session)} enterCreation={enterCreation} exitCreation={exitCreation} conversation={current} conversations={conversations} settings={settings} text={draft} setText={setDraft} attachments={attachments} setAttachments={setAttachments} skills={selectedSkills} active={active} sending={sending} textarea={composer} ensureConversation={ensureConversation} preferences={preferences} send={send} stop={stop} attach={attach} browseLibrary={browseLibrary} openFile={path => void openFile(path).catch(error)} route={async next => {if (next === 'settings') setSettingsTab('models'); await goRoute(next);}} error={error}
             home={home}
             selectModel={async id => {await preferences({selected_model_id: id}); setSettings(await call('settings.select_model', {model_id: id}));}}
             permission={async enabled => {setSettings(await call('settings.permission', {enabled}));}}/>
@@ -391,7 +393,7 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
         </FileToolbarProvider>}/></PluginSlot>}
 
       </div> : <Suspense fallback={<div className="loading"><LoaderCircle className="spin"/>正在载入…</div>}><Management returnToChat={()=>void goRoute('chat')} key={route} route={route} settings={settings} updateSettings={setSettings} openConversation={id => void switchConversation(id)} onError={error} confirm={confirm} registerLeave={registerLeave}
-        onReference={addLibraryReference} useEnterpriseCapability={useEnterpriseCapability} openEnterpriseAccount={() => {setSettingsTab('enterprise'); void goRoute('settings');}}/></Suspense>}
+        onReference={addLibraryReference} useEnterpriseCapability={useEnterpriseCapability} openEnterpriseAccount={() => goRoute('enterprise')}/></Suspense>}
       </PluginSlot>
     </main>
 

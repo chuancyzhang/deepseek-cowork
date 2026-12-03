@@ -892,15 +892,19 @@ export function useWorkbenchController() {
     requestAnimationFrame(() => {if(selectedId.current===id)composer.current?.focus();});
   }
 
-  async function goRoute(next: string) {
-    if (next !== route && !await leaveManagement.current()) return;
+  async function goRoute(next: string): Promise<boolean> {
+    if (next !== route && !await leaveManagement.current()) return false;
     if (next !== 'chat') pendingReveal.current = null;
     try {
       if (next === 'plugins') { host.set('management:tab:capabilities', 'plugins'); next = 'capabilities'; }
       if (next === 'multimedia') { host.set('management:tab:capabilities', 'skills'); host.set('management:skill','multimedia'); next = 'capabilities'; }
-      await saveDraft(); await saveView(); setRoute(next);
-      if (next === 'settings') setSettings(await call('settings.get'));
-    } catch (failure) { error((failure as Error).message); }
+      await saveDraft(); await saveView();
+      setRoute(next);
+      if (next === 'settings') {
+        try {setSettings(await call('settings.get'));} catch (failure) {error((failure as Error).message);}
+      }
+      return true;
+    } catch (failure) { error((failure as Error).message); return false; }
   }
   async function enterCreation(tab = 'design') {
     if (host.get('creation:opening',false) || host.get('loading',true)) return;

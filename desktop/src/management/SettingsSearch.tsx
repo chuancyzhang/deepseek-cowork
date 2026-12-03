@@ -26,7 +26,7 @@ export default function SettingsSearch({navigate}:{navigate:(target:SettingTarge
     setOpen(false);
     if(await navigate(item)) setQuery('');
     else requestAnimationFrame(() => {
-      if (restore?.isConnected) restore.focus({preventScroll:true});
+      if (restore?.isConnected && input.current?.value===query) restore.focus({preventScroll:true});
     });
   }
   return <div className="settings-toolstrip"><div className="settings-search" onBlur={e=>{

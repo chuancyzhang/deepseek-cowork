@@ -14,6 +14,11 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms)),errors=[];let windo
 const deadline=setTimeout(()=>{console.error('EDITOR_TIMEOUT',errors);app.exit(1);},100000);
 const read=async code=>{try{return await window.webContents.executeJavaScript(code);}catch(error){throw Error(code+'\n'+error.message);}};
 const until=async(code,timeout=12000)=>{const start=Date.now();while(Date.now()-start<timeout){if(await read(`Boolean(${code})`))return;await delay(40);}throw Error('Timed out: '+code+'\n'+await read('document.body.innerText')+'\n'+errors.join('\n'));};
+async function openSettings(){
+  await read('document.querySelector(".sidebar-utilities > button").click()');
+  await until('!!document.querySelector(".account-menu [data-route=settings]")');
+  await read('document.querySelector(".account-menu [data-route=settings]").click()');
+}
 const click=async text=>{const selector=`[...document.querySelectorAll('button')].find(el=>el.textContent.trim()===${JSON.stringify(text)}&&!el.closest('[hidden]'))`;await until(`Boolean(${selector})`);await read(`${selector}.click()`);};
 const rpc=(method,params={})=>read(`window.cowork.call(${JSON.stringify(method)},${JSON.stringify(params)})`);
 const snapshot=async(name,selector)=>{const target=process.env.COWORK_EDITOR_SCREENSHOTS;if(!target)return;await read('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');await window.webContents.capturePage();await delay(150);await fs.mkdir(target,{recursive:true});
@@ -150,7 +155,7 @@ async function run(){
   for(const model of ['agnes-video-2.5-flash','agnes-image-2.5-flash','my-video-chat-model'])await rpc('settings.save_model',{channel_id:channelId,model_name:model,name:'验证服务',base_url:'https://apihub.agnes-ai.com/v1'});
   const settings=await rpc('settings.get'),chat=settings.models.find(item=>item.model_name==='my-video-chat-model');
   await rpc('settings.select_model',{model_id:chat.id});
-  await click('设置');await click('返回聊天');await until('document.querySelector("[aria-label=消息输入]")');
+  await openSettings();await click('返回聊天');await until('document.querySelector("[aria-label=消息输入]")');
   await read('document.querySelector(".model-trigger").click()');await until('document.querySelector(".model-menu")');
   assert.ok(await read('document.querySelector(".model-menu .picker-list").textContent.includes("my-video-chat-model")'));
   assert.equal(await read('document.querySelector(".model-menu .picker-list").textContent.includes("agnes-video-2.5-flash")'),false);
@@ -186,7 +191,7 @@ async function run(){
     const localBase='http://127.0.0.1:'+server.address().port+'/v1';
     const updated=await rpc('settings.save_model',{name:'本地验证',model_name:'fixture',api_key:'local-fixture-key',base_url:localBase});
     await rpc('settings.permission',{enabled:true});await rpc('conversation.preferences',{conversation_id:cid,value:{selected_model_id:updated.selected_model_id}});
-    await click('设置');await click('返回聊天');await until('document.querySelector("[aria-label=消息输入]")');
+    await openSettings();await click('返回聊天');await until('document.querySelector("[aria-label=消息输入]")');
     await input('分析这个视频 https://example.test/video.mp4');await read('document.querySelector(".send-button").click()');
     await until('document.querySelector(".chat-media-tasks")?.textContent.includes("配置模型")',30000);
     const pending=(await rpc('media.tasks',{conversation_id:cid}))[0];assert.equal(pending.status,'needs_configuration');assert.equal(analyses,0);
@@ -215,7 +220,7 @@ async function run(){
     const spare=await rpc('settings.save_model',{name:'备用服务',model_name:'spare',api_key:'spare-fixture-key',base_url:localBase});
     await rpc('settings.select_model',{model_id:updated.selected_model_id});
     window.setSize(960,760);window.webContents.setZoomFactor(1.25);
-    await click('设置');await click('模型与服务');
+    await openSettings();await click('模型与服务');
     await until('[...document.querySelectorAll(".model-service h3")].some(el=>el.textContent==="本地验证")');
     await read('document.querySelector(\'[aria-label="编辑服务 本地验证"]\').click()');await click('获取模型');
     await until('document.querySelectorAll(".model-catalog input[type=checkbox]").length===3');

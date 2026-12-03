@@ -47,6 +47,8 @@ Backend.prototype.call=async function(method,p={}){
   if(process.env.COWORK_TEST_SETTINGS && method==='themes.appearance' && p.patch?.reading?.font_scale===1.5)
     throw Error('测试：字号写入失败');
   if(method==='enterprise.status' && enterpriseLoginStatus!==null) return enterpriseLoginStatus;
+  if(method==='team.list' && enterpriseLoginStatus!==null) return {items:[]};
+  if(method==='enterprise.logout' && enterpriseLoginStatus!==null){enterpriseLoginStatus={connection:enterpriseLoginStatus.connection};return enterpriseLoginStatus;}
   if(method==='enterprise.bind' && enterpriseLoginStatus!==null) {
     assert.equal(p.connection.platform_url,'https://personal.example.test');
     enterpriseLoginStatus={connection:p.connection};return enterpriseLoginStatus;
@@ -398,7 +400,7 @@ async function checkUsagePersistence(report) {
   assert.deepEqual(await read('[...document.querySelectorAll(".usage-overview-metrics dd")].map(el=>el.textContent)'), ['—','—','—']);
   assert.equal(await read('!!document.querySelector(".usage-files")'),false);
 
-  await read('document.querySelector(".sidebar-utilities button").click()');
+  await openAccountMenu('settings');
   await until('!!document.querySelector(".back-link")&&!document.querySelector(".usage-popover")');
   await read('document.querySelector(".back-link").click()');
   await until(reportVisible + '&&!!document.querySelector(".usage-overview")');
@@ -481,18 +483,27 @@ async function checkEnterpriseCapabilities() {
   await until('document.querySelector("[role=tabpanel]")?.textContent.includes("BrowserSkill")');
 }
 
+async function openAccountMenu(route) {
+  await read('document.querySelector(".sidebar-utilities > button").click()');
+  const selector='.account-menu button[data-route="'+route+'"]';
+  await until('!!document.querySelector('+JSON.stringify(selector)+')');
+  await read('document.querySelector('+JSON.stringify(selector)+').click()');
+}
 async function checkEnterpriseLogin() {
   const personalForm='document.querySelector(".management-content .detail-form input[type=url]")';
   enterpriseLoginStatus={connection_source:'package',connection:{platform_name:'示例企业',platform_url:'https://enterprise.example.test'}};
-  await read('document.querySelector(".sidebar-utilities button").click()');
-  await until('[...document.querySelectorAll(".management-nav button")].some(button=>button.textContent.trim()==="企业账号")');
-  await clickText('.management-nav button','企业账号');
+  window.webContents.send('cowork:events',[{event:'enterprise_changed'}]);
+  await until('document.querySelector(".sidebar-utilities")?.textContent.includes("未登录 · 示例企业")');
+  await openAccountMenu('enterprise');
   await until('document.querySelector(".connection-form")?.textContent.includes("示例企业")');
   assert.equal(await read(`Boolean(${personalForm})`),false);
   assert.equal(await read('!!document.querySelector(".connection-form select")'),false);
   await snap('enterprise-package-login');
   await clickText('.connection-form button','登录企业账号');
   await wait(()=>openedBrowserUrls.length===1);
+  await clickText('.sidebar-destinations button','团队空间');
+  await until('document.querySelector(".job-progress")?.textContent.includes("打开登录页")');
+  await openAccountMenu('enterprise');
   assert.equal(openedBrowserUrls[0],'https://enterprise.example.test/auth/start/fixture');
   window.webContents.send('cowork:events',[{event:'job',data:enterpriseLoginJob},{event:'job',data:enterpriseLoginJob}]);
   await until('document.querySelector(".job-progress")?.textContent.includes("打开登录页")');
@@ -501,6 +512,34 @@ async function checkEnterpriseLogin() {
   enterpriseLoginJob={...enterpriseLoginJob,status:'completed',result:enterpriseLoginStatus};
   window.webContents.send('cowork:events',[{event:'job',data:enterpriseLoginJob},{event:'enterprise_changed'}]);
   await until('document.querySelector(".enterprise-account")?.textContent.includes("测试成员")');
+
+  await openAccountMenu('settings');
+  await until('!!document.querySelector(".settings-shell")');
+  await clickText('.settings-nav button','回答偏好');
+  await until('!!document.querySelector(".settings-content textarea")');
+  await fill('.settings-content textarea','保留未保存的回答偏好');
+  await read('document.querySelector(".sidebar-utilities > button").click()');
+  await snap('enterprise-account-menu');
+  await read('document.querySelector(".account-logout").click()');
+  await clickText('dialog button','取消');
+  await until('document.activeElement.matches(".sidebar-utilities > button")');
+  await read('document.querySelector(".sidebar-utilities > button").click()');
+  await read('document.querySelector(".account-logout").click()');
+  await clickText('dialog button','退出');
+  await until('document.querySelector(".sidebar-utilities")?.textContent.includes("未登录 · 示例企业")');
+  assert.equal(await read('document.querySelector(".settings-content textarea").value'),'保留未保存的回答偏好');
+  await fill('.settings-search input','企业登录');
+  await until('!!document.querySelector(".settings-results [role=option]")');
+  await read('document.querySelector(".settings-results [role=option]").click()');
+  await until('!!document.querySelector("dialog[open]")');
+  await clickText('dialog button','继续编辑');
+  assert.equal(await read('document.querySelector(".settings-search input").value'),'企业登录');
+  await read('document.querySelector(".settings-search input").click()');
+  await until('!!document.querySelector(".settings-results [role=option]")');
+  await read('document.querySelector(".settings-results [role=option]").click()');
+  await until('!!document.querySelector("dialog[open]")');
+  await read('document.querySelector("dialog .button-row button:last-child").click()');
+  await until('!!document.querySelector(".connection-form")');
 
   enterpriseLoginStatus={};
   window.webContents.send('cowork:events',[{event:'enterprise_changed'}]);
@@ -511,6 +550,18 @@ async function checkEnterpriseLogin() {
   await clickText('.management-content .detail-form button','连接企业');
   await until('document.querySelector(".connection-form")?.textContent.includes("个人接入测试")');
   assert.equal(await read('document.querySelector(".connection-form .primary").textContent'),'登录企业账号');
+
+  enterpriseLoginStatus={...enterpriseLoginStatus,member:{name:'测试成员'},expires_at:Date.now()/1000+1};
+  window.webContents.send('cowork:events',[{event:'enterprise_changed'}]);
+  await until('document.querySelector(".sidebar-utilities small")?.textContent==="登录已过期"');
+  enterpriseLoginStatus.expires_at=Date.now()/1000+3600;
+  window.webContents.send('cowork:events',[{event:'enterprise_changed'}]);
+  await clickText('.sidebar-destinations button','团队空间');
+  await until('[...document.querySelectorAll(".management-content button")].some(b=>b.textContent==="创建空间")');
+  await read('document.querySelector(".sidebar-utilities > button").click()');
+  await read('document.querySelector(".account-logout").click()');
+  await clickText('dialog button','退出');
+  await until('document.querySelector(".management-content")?.textContent.includes("连接团队空间")');
 }
 
 async function checkSidebar() {
@@ -785,10 +836,10 @@ async function checkSettings() {
   // A hidden offscreen window otherwise updates activeElement without dispatching focusin.
   window.webContents.debugger.attach('1.3');
   await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true});
+  await openAccountMenu('settings');
   window.setSize(1390,900);
-  await read('document.querySelector(".sidebar-utilities button").click()');
   await until('document.querySelector(".appearance-design") && document.querySelector(".settings-nav").offsetWidth>0');
-  assert.equal(await read('document.querySelectorAll(".settings-nav button").length'),11);
+  assert.equal(await read('document.querySelectorAll(".settings-nav button").length'),10);
   await snap('settings-overview');
   for(const width of [799,800]) {
     await read('document.querySelector(".settings-shell").style.width='+JSON.stringify(width+'px'));
@@ -982,7 +1033,7 @@ async function checkSettings() {
     await read('localStorage.setItem("management:tab:settings",'+JSON.stringify(old)+')');
     window.webContents.reload();
     await until('!!document.querySelector(".sidebar-utilities button")');
-    await read('document.querySelector(".sidebar-utilities button").click()');
+    await openAccountMenu('settings');
     await until('document.querySelector(".settings-diagnostics header [aria-pressed=true]")?.textContent==='+JSON.stringify(old==='jobs'?'后台操作':'运行日志'));
   }
 }
@@ -1118,6 +1169,10 @@ async function run(){
   await until('Boolean([...document.querySelectorAll(".workspace-tab")].find(button=>button.textContent.includes("navigation")))');
   await read('[...document.querySelectorAll(".workspace-tab [role=tab]")].find(button=>button.textContent.includes("navigation")).click()');
   await wait(()=>browserHost?.visible?.id===opened.tab.id);
+  await read('document.querySelector(".sidebar-utilities > button").click()');
+  await wait(()=>browserHost.visible===null);
+  await read('document.querySelector(".account-menu button").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
+  await wait(()=>browserHost.visible?.id===opened.tab.id);
   await openRow('cross-platform-cowork 项目操作');await wait(()=>browserHost.visible===null);
   await clickText('.sidebar-context-menu button','编辑项目');await until('!!document.querySelector(".project-dialog[open]")');
   assert.equal(browserHost.visible,null);
@@ -1199,7 +1254,7 @@ async function run(){
   await snap('home-projects-dark-scaled');
   await read('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}))');
   await until('!document.querySelector(".home-project-menu")');
-  await read('document.querySelector(".sidebar-utilities button").click()');await until('!!document.querySelector(".management-nav")');
+  await openAccountMenu('settings');await until('!!document.querySelector(".management-nav")');
   assert.equal(await read('document.querySelector(".management-nav").textContent.includes("实验")'),false);
   await read('[...document.querySelectorAll(".sidebar-destinations button")].find(e=>e.textContent==="能力").click()');
   await until('[...document.querySelectorAll(".resource-title")].some(e=>e.textContent.includes("BrowserSkill"))');

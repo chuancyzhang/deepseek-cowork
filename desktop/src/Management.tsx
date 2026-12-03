@@ -12,8 +12,9 @@ const Library = lazy(() => import('./management/Library'));
 const Enterprise = lazy(() => import('./management/Enterprise'));
 const PluginManager = lazy(() => import('./plugins/PluginManager'));
 
-export const managementNames: Record<string, string> = { capabilities: '能力', library: '资料库', favorites: '常用任务', team: '团队空间', settings: '设置' };
+export const managementNames: Record<string, string> = { enterprise: '企业账号', capabilities: '能力', library: '资料库', favorites: '常用任务', team: '团队空间', settings: '设置' };
 const groups: Record<string, [string, string, any][]> = {
+  enterprise: [['enterprise', '企业账号', Users]],
   capabilities: [['skills', '技能', Sparkles], ['mcp', 'MCP 服务', Plug], ['experts', '专家', CircleUserRound], ['plugins', '插件', Puzzle]],
   favorites: [['favorites', '常用任务', Star], ['schedule_history', '运行记录', Clock3]],
   library: [['library', '资料库', BookOpen]], team: [['team', '团队空间', Users]],
@@ -23,7 +24,7 @@ export default function Management({ returnToChat, route, settings, updateSettin
   returnToChat:()=>void; route: string; settings: Settings | null; updateSettings: (value: Settings) => void; openConversation: (id: string) => void;
   onReference: (source: string, items: LibrarySelection[]) => Promise<void>; onError: (message: string) => void;
   confirm: (title: string, detail: string, choices: string[]) => Promise<number>; registerLeave: (callback: () => Promise<boolean>) => void;
-  openEnterpriseAccount: () => void; useEnterpriseCapability: (item: EnterpriseCapability) => Promise<void>;
+  openEnterpriseAccount: () => Promise<boolean>; useEnterpriseCapability: (item: EnterpriseCapability) => Promise<void>;
 }) {
   const tabs = groups[route] || [];
   const [selectedTab, setTab] = useHostField('management:tab:' + route, tabs[0]?.[0] || 'appearance');
@@ -43,7 +44,7 @@ export default function Management({ returnToChat, route, settings, updateSettin
   useEffect(() => { registerLeave(leave); return () => registerLeave(async () => true); }, [leave, registerLeave]);
   const common = { onError, confirm, onDirty: setDirty };
   if (route === 'settings') return <Suspense fallback={<div className="loading">正在打开设置…</div>}>
-    <SettingsPage pageId={selectedTab} selectPage={setTab} leave={leave} exitSlot={settingsExit} settings={settings}
+    <SettingsPage openEnterpriseAccount={openEnterpriseAccount} pageId={selectedTab} selectPage={setTab} leave={leave} exitSlot={settingsExit} settings={settings}
       updateSettings={updateSettings} openConversation={openConversation} {...common}/>
   </Suspense>;
   return <div className={'management-layout ' + (route === 'capabilities' ? 'capabilities-layout' : route === 'library' ? 'library-layout' : '')}>

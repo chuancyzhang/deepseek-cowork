@@ -1,3 +1,4 @@
+import {EnterpriseAccountProvider} from './EnterpriseAccount';
 import {BrandLabel} from '../branding';
 import {createContext,useContext,useEffect,useRef,useState,type ReactNode} from 'react';
 import {HostStore} from './store';
@@ -84,7 +85,7 @@ function Runtime({children}:{children:ReactNode}) {
         <button className="secondary" onClick={()=>void window.cowork.call('app.logs').catch(error=>setFailure(error.message))}>查看诊断日志</button></div></>}
     <button className="secondary" disabled={exiting} onClick={()=>void exit()}>退出应用</button>
   </main>;
-  return <ControllerContext.Provider value={value}>{children}</ControllerContext.Provider>;
+  return <ControllerContext.Provider value={value}><EnterpriseAccountProvider confirm={controller.confirm} onError={controller.error}>{children}</EnterpriseAccountProvider></ControllerContext.Provider>;
 }
 export function HostProvider({children}:{children:ReactNode}) {
   const [store]=useState(()=>new HostStore());store.get('saveCoordinator',()=>new SaveCoordinator());

@@ -22,8 +22,7 @@
 :root{--management-line:var(--line);--settings-nav-selected:var(--hover);--font-scale:1;--radius-scale:1;--font-family:'Microsoft YaHei UI','Segoe UI',sans-serif;--mono-font:Consolas,monospace;--muted:#686868}
 body{font-family:var(--font-family);font-size:calc(14px * var(--font-scale))}
 .sidebar-destinations{display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:10px 0;border-top:1px solid var(--line)}
-.sidebar-destinations button,.sidebar-utilities button{padding:9px 10px;border-radius:7px;justify-content:flex-start;font-size:13px;min-width:0}
-.sidebar-utilities{border-top:1px solid var(--line);padding-top:8px}.sidebar-utilities>button{width:100%;gap:7px}.sidebar-settings-arrow{margin-left:auto;flex-shrink:0}
+.sidebar-destinations button{padding:9px 10px;border-radius:7px;justify-content:flex-start;font-size:13px;min-width:0}
 .history-select,.project-heading>button:first-child{font-size:13px}.history-select{min-height:38px}
 .management-layout{display:flex;flex:1;min-height:0;min-width:0;overflow:hidden}
 .management-nav{width:185px;min-width:160px;padding:24px 13px;overflow:auto;border-right:1px solid var(--line)}

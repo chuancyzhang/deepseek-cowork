@@ -1,4 +1,4 @@
-import { Activity, BookOpen, Boxes, Folder, KeyRound, MessageSquare, Palette, Plug, Settings2, ShieldCheck, Users } from 'lucide-react';
+import { Activity, BookOpen, Boxes, Folder, KeyRound, MessageSquare, Palette, Plug, Settings2, ShieldCheck } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
 type Page = { id: string; label: string; icon: LucideIcon; aliases?: string; fields?: [string,string,string?][] };
@@ -14,8 +14,7 @@ export const sections: {label:string; pages:Page[]}[] = [
   ]},
   {label:'模型与连接',pages:[
     {id:'models',label:'模型与服务',icon:Boxes,aliases:'服务商 默认模型',fields:[['api_key','填写 API Key','apikey 密钥'],['account','账号登录']]},
-    {id:'im',label:'消息连接',icon:Plug,aliases:'渠道 飞书 企微 企业微信 钉钉 QQ 微信'},
-    {id:'enterprise',label:'企业账号',icon:Users,aliases:'企业登录 授权'}
+    {id:'im',label:'消息连接',icon:Plug,aliases:'渠道 飞书 企微 企业微信 钉钉 QQ 微信'}
   ]},
   {label:'数据与安全',pages:[
     {id:'storage',label:'文件与存储',icon:Folder,fields:[['default_workspace','默认工作区','工作目录 文件夹'],['chat_workspace_root','独立聊天目录','工作目录'],['history_dir','聊天记录与记忆目录'],['data_dir','应用数据目录']]},
@@ -39,6 +38,7 @@ const index: Result[] = sections.flatMap(section => section.pages.flatMap(page =
     ...(page.fields || []).map(([anchor,label,aliases])=>({page:page.id,anchor,label,path,terms:aliases || ''}))];
 }));
 index.push(
+  {page:'enterprise',label:'企业账号',path:'账号与设置',terms:'企业登录 授权'},
   {page:'diagnostics',subTab:'jobs',label:'后台操作',path:'系统维护 › 诊断与日志',terms:'任务 进度 失败 取消'},
   {page:'diagnostics',subTab:'logs',label:'运行日志',path:'系统维护 › 诊断与日志',terms:'查询 排错'},
   {page:'diagnostics',subTab:'logs',anchor:'logs.export',label:'导出日志',path:'系统维护 › 诊断与日志 › 运行日志',terms:'诊断记录'}

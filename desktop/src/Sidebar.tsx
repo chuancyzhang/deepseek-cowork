@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type Ref} from 'react';
-import {Archive, BookOpen, Check, ChevronDown, ChevronRight, Folder, FolderOpen, LoaderCircle, MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, Plus, Settings, Sparkles, SquarePen, Star, Trash2, Undo2, Users, X} from 'lucide-react';
+import {Archive, BookOpen, Check, ChevronDown, ChevronRight, Folder, FolderOpen, LoaderCircle, MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, Plus, Sparkles, SquarePen, Star, Trash2, Undo2, Users, X} from 'lucide-react';
 import type {Conversation, ProjectAction, ProjectRecord, SidebarEntry, SidebarLayout, SidebarMethod} from './types';
 import {useHost, useHostField} from './host/context';
 import type {UpdateState} from './host/updates';
@@ -7,12 +7,14 @@ import {UpdateNotice} from './management/Updates';
 import {chatWorkspace, pathKey, projectLayoutPath, projectPaths} from './projects';
 import {conversationTime} from './runtime';
 import SidebarMenu, {type MenuAnchor} from './SidebarMenu';
+import SidebarAccount, {type SidebarIdentity} from './SidebarAccount';
 import {useSidebarDrag} from './sidebarDrag';
 import './sidebar.css';
 
 type Project = ProjectRecord & {sessions: Conversation[]; groupId?: string; pinnedAt: number};
 type Item = {kind: 'chat'; chat: Conversation} | {kind: 'project'; project: Project};
 type Props = {
+  account:SidebarIdentity;
   conversations: Conversation[];
   supplemental: Conversation[];
   projects: ProjectRecord[];
@@ -121,6 +123,7 @@ export default function Sidebar(props: Props) {
   const [limit, setLimit] = useState(40);
   const [projectLimit, setProjectLimit] = useState(5);
   const [menu, setMenu] = useState<{item: Item; anchor: MenuAnchor} | null>(null);
+  const [accountAnchor,setAccountAnchor]=useState<MenuAnchor|null>(null);
   const [draft, setDraft] = useState<{id: string; name: string; entry?: SidebarEntry; error?: string} | null>(null);
   const [saving, setSaving] = useState(false);
   const [startingProject, setStartingProject] = useHostField('sidebar:startingProject', '');
@@ -189,9 +192,9 @@ export default function Sidebar(props: Props) {
   }, [saveWidth, setPreferredWidth, widthLimit]);
 
   useLayoutEffect(() => {
-    host.set('sidebar:overlay', Boolean(menu || drag.dragging));
+    host.set('sidebar:overlay', Boolean(menu || drag.dragging || accountAnchor));
     return () => {host.set('sidebar:overlay', false);};
-  }, [host, Boolean(menu || drag.dragging)]);
+  }, [host, Boolean(menu || drag.dragging || accountAnchor)]);
   useEffect(() => {if (draft) groupInput.current?.focus();}, [draft?.id]);
 
   function setOpen(key: string, value: boolean) {
@@ -250,6 +253,7 @@ export default function Sidebar(props: Props) {
     if (!context && menu?.anchor.trigger === trigger) {setMenu(null); return;}
     const rect = trigger?.getBoundingClientRect() || event.currentTarget.getBoundingClientRect();
     const point = context && (event.clientX || event.clientY);
+    setAccountAnchor(null);
     setMenu({item, anchor: {trigger, x: point ? event.clientX : rect.left, below: point ? event.clientY : rect.bottom + 4, above: point ? event.clientY : rect.top - 4}});
   }
   function closeAction(run: () => void) {
@@ -407,7 +411,7 @@ export default function Sidebar(props: Props) {
     <div className="sidebar-bottom">
       <div className="sidebar-destinations">{destinations.map(([route, label, Icon]) => <button key={route} className={props.route === route || route === 'capabilities' && props.route === 'plugins' ? 'selected' : ''} onClick={() => props.onRoute(route)}><Icon size={17}/><span>{label}</span></button>)}</div>
       <UpdateNotice/>
-      <div className="sidebar-utilities"><button className={props.route === 'settings' ? 'selected' : ''} aria-current={props.route === 'settings' ? 'page' : undefined} onClick={() => props.onRoute('settings')}><Settings size={17}/><span>设置</span><ChevronRight size={15} className="sidebar-settings-arrow" aria-hidden="true"/></button></div>
+      <SidebarAccount account={props.account} route={props.route} onRoute={props.onRoute} anchor={accountAnchor} setAnchor={value=>{setMenu(null);setAccountAnchor(value);}}/>
     </div>
     <div className="sidebar-resizer" role="separator" tabIndex={0} aria-label="调整侧栏宽度" aria-orientation="vertical"
       aria-controls={listId} aria-valuemin={sidebarMinimum} aria-valuemax={widthLimit} aria-valuenow={width}

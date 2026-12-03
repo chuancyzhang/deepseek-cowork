@@ -121,3 +121,15 @@
 @media (pointer: coarse) {
   .sidebar :is(.row-more, .project-new-chat) {opacity: 1}
 }
+
+.sidebar-utilities {border-top:1px solid var(--line);padding-top:8px}
+.sidebar-utilities > button {width:100%;min-height:44px;padding:6px 9px;gap:9px;text-align:left;border-radius:8px}
+.account-avatar {width:26px;height:26px;border-radius:50%;border:1px solid var(--line);background:var(--soft);display:inline-grid;place-items:center;position:relative;flex-shrink:0;font-size:13px}
+.account-avatar.authorized::after,.account-avatar.warning::after {content:"";position:absolute;right:-1px;bottom:-1px;width:7px;height:7px;border-radius:50%;background:var(--success);border:1px solid var(--sidebar)}
+.account-avatar.warning::after {background:var(--warning)}
+.account-label {min-width:0;flex:1;display:grid;text-align:left}
+.account-label > * {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.account-label small,.account-menu small {font-size:11px;color:var(--muted)}
+.account-label .account-warning {color:var(--warning)}
+.account-summary {display:flex;align-items:center;gap:9px;padding:7px 8px 10px;border-bottom:1px solid var(--line);margin-bottom:4px}
+.account-menu .account-logout {color:var(--error)}

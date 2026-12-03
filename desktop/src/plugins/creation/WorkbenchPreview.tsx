@@ -13,6 +13,7 @@ import './creation.css';
 
 export const previewPages = [['对话','对话'], ['首页布局','首页'], ['工作区','工作区'], ['管理页面','管理页面']] as const;
 const conversation: Conversation = {...previewSnapshot('light').conversation, updated_at:0};
+const sampleAccount = {state:{}, statusFailure:'', signedIn:false, busy:false, logout:async()=>{}};
 const sampleRun = 'preview';
 const contextPolicy = {context_policy:{enabled:false,target_tokens:0}};
 const chunks = ['本周已完成资料整理。','接下来核对待办，','补全负责人和时间，','最后同步更新给团队。'];
@@ -73,7 +74,7 @@ export function WorkbenchPreview({theme, page = '对话', scope, picking = false
   function toggleUsage() { if (usageView) closeUsage(); else setUsageView('overview'); }
   return <div className={'creation-sample app-shell' + (picking ? ' is-picking' : '')} style={themeStyle(theme)}>
     <div {...region('侧栏导航')} className={region('侧栏导航').className+' creation-sample-sidebar'}>
-      <StoreContext.Provider value={store}><Sidebar conversations={[conversation]} supplemental={[]} projects={[]} layout={null}
+      <StoreContext.Provider value={store}><Sidebar account={sampleAccount} conversations={[conversation]} supplemental={[]} projects={[]} layout={null}
         selected={inChat ? conversation.id : ''} route={inChat ? 'chat' : page==='管理页面' ? 'capabilities' : 'chat'}
         running={new Set(activeRunId ? [conversation.id] : [])} toolsRef={null} hasMore={false}
         onSelect={() => changePage?.('对话')} onNew={() => changePage?.('首页布局')}

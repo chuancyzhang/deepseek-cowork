@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useHostField } from '../host/context';
-import Enterprise from './Enterprise';
 import Preferences, { Jobs } from './Preferences';
 import SystemSettings from './SystemSettings';
 import Updates from './Updates';
@@ -9,7 +8,7 @@ import { resolveSettingsRoute, sections, type DiagnosticTab, type SettingTarget 
 import { SettingsExitContext, type ExitCheck } from './settingsExit';
 
 type Props = Omit<React.ComponentProps<typeof Preferences>,'kind'> & {
-  pageId: string; selectPage:(page:string)=>void; leave: ExitCheck;
+  openEnterpriseAccount:()=>Promise<boolean>; pageId: string; selectPage:(page:string)=>void; leave: ExitCheck;
   exitSlot:React.MutableRefObject<ExitCheck|null>;
   openConversation:(id:string)=>void;
 };
@@ -43,7 +42,7 @@ function focusTarget(node:HTMLElement) {
     node.animate([{outline:'2px solid var(--muted)'},{outline:'2px solid transparent'}],{duration:950});
 }
 
-export default function SettingsPage({pageId, selectPage, leave, exitSlot, openConversation, ...props}:Props) {
+export default function SettingsPage({pageId, selectPage, leave, exitSlot, openEnterpriseAccount, openConversation, ...props}:Props) {
   const [last,setLast]=useHostField<DiagnosticTab>('management:settings:diagnostics',()=>localStorage.getItem('management:settings:diagnostics')==='logs'?'logs':'jobs');
   const {page,subTab}=resolveSettingsRoute(pageId,last);
   const [revision,setRevision]=useState(0), [pending,setPending]=useState<SettingTarget|null>(null);
@@ -90,6 +89,7 @@ export default function SettingsPage({pageId, selectPage, leave, exitSlot, openC
   },[pending,page,revision,subTab]);
   async function navigate(target:SettingTarget) {
     const request=++navigation.current;
+    if(target.page==='enterprise') return openEnterpriseAccount();
     const samePage=target.page===page;
     setPending(null);
     if(samePage && !target.anchor && !exitSlot.current && (!target.subTab || target.subTab===subTab)) return true;
@@ -116,7 +116,6 @@ export default function SettingsPage({pageId, selectPage, leave, exitSlot, openC
       </div>)}</nav>
       <div ref={content} className="management-content settings-content" tabIndex={-1} aria-label="设置内容">
         {page==='diagnostics'?<Diagnostics tab={subTab || 'jobs'} select={next=>void navigate({page,subTab:next})} {...props}/>
-          :page==='enterprise'?<Enterprise kind={page} {...props} openConversation={openConversation}/>
           :page==='update'?<Updates/>
           :['preferences','im','storage','memory','security'].includes(page)?<SystemSettings key={page} kind={page} {...props}/>
           :<Preferences key={page+revision} kind={page} {...props}/>}

@@ -20,7 +20,7 @@ Documented version: **5.4.3** · [Version notes](docs/releases/5.4.3.md) · [Rel
 ## Get started
 
 1. Extract the complete `cowork-desktop-vVERSION-windows-x64.zip` archive and launch `deepseek-cowork.exe` inside the extracted `Cowork` folder.
-2. Add a model service under **Settings → Models & Services**, or sign in under **Settings → Enterprise Account**. Upgrades reuse your existing local configuration, chat database, attachments, and workspaces automatically.
+2. Add a model service under **Settings → Models & Services**, or sign in under **Account & Settings → Enterprise Account**. Upgrades reuse your existing local configuration, chat database, attachments, and workspaces automatically.
 3. Start a new chat. Pick a project folder below the composer when working on an existing codebase or folder, attach your reference files, and describe what you want produced.
 4. Follow the execution timeline, add follow-up instructions if needed, and click any generated file to inspect, edit, and save it in the right-hand workspace.
 

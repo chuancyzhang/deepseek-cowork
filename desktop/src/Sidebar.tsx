@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type Ref} from 'react';
 import {Archive, BookOpen, Check, ChevronDown, ChevronRight, Folder, FolderOpen, LoaderCircle, MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, Plus, Sparkles, SquarePen, Star, Trash2, Undo2, Users, X} from 'lucide-react';
-import type {Conversation, ProjectAction, ProjectRecord, SidebarEntry, SidebarLayout, SidebarMethod} from './types';
+import type {Conversation, ProjectAction, ProjectRecord, SidebarGroup, SidebarEntry, SidebarLayout, SidebarMethod} from './types';
 import {useHost, useHostField} from './host/context';
 import type {UpdateState} from './host/updates';
 import {UpdateNotice} from './management/Updates';
@@ -132,7 +132,7 @@ export default function Sidebar(props: Props) {
     const timer=window.setTimeout(()=>setUndoMove(null),6000);
     return ()=>window.clearTimeout(timer);
   },[undoMove]);
-  const [draft, setDraft] = useState<{id: string; name: string; entry?: SidebarEntry; ids?:string[]; error?: string} | null>(null);
+  const [draft, setDraft] = useState<{id: string; name: string; entry?: SidebarEntry; batch?:boolean; error?: string} | null>(null);
   const [saving, setSaving] = useState(false);
   const [startingProject, setStartingProject] = useHostField('sidebar:startingProject', '');
   const groupInput = useRef<HTMLInputElement>(null);
@@ -140,6 +140,15 @@ export default function Sidebar(props: Props) {
   const changing = useRef(false);
   const model = useMemo(() => organize(props.conversations, props.supplemental, props.projects, props.layout),
     [props.conversations, props.supplemental, props.projects, props.layout]);
+  useLayoutEffect(() => {
+    setSelection(previous => {
+      if (!previous?.length) return previous;
+      const recent = new Set(model.recent.map(chat => chat.id));
+      const remaining = previous.filter(id => recent.has(id));
+      return remaining.length === previous.length ? previous : remaining;
+    });
+  }, [model.recent]);
+  useEffect(() => { if (!selection?.length) setBatchMenu(null); }, [selection?.length]);
   const selected = model.byId.get(props.selected);
   const selectedGroup = props.layout?.chats[props.selected] || (selected && model.byWorkspace.get(chatWorkspace(selected))?.groupId);
   const groups = props.layout?.groups || [];
@@ -235,24 +244,24 @@ export default function Sidebar(props: Props) {
     setSelection(null);setBatchMenu(null);setOpen('group:'+group,true);
     setUndoMove({ids,group,name});focusGroup(group);
   }
-  async function moveBatch(ids:string[],group:string|null,previous:string|null) {
+  async function moveBatch(ids:string[],target:SidebarGroup|null,previous:string|null) {
     if (changing.current) return;
     changing.current=true;setSaving(true);setBatchMenu(null);
     try {
-      await props.onLayoutAction('sidebar.move_many',{entries:ids.map(id=>({kind:'chat',id})),group_id:group,from_group_id:previous});
-      if(group)finishBatch(ids,group,groups.find(g=>g.id===group)!.name);
+      await props.onLayoutAction('sidebar.move_many',{entries:ids.map(id=>({kind:'chat',id})),group_id:target?.id ?? null,from_group_id:previous});
+      if(target)finishBatch(ids,target.id,target.name);
       else setUndoMove(null);
     } catch(failure){props.onError('移动未完成：'+(failure as Error).message);}
     finally{changing.current=false;setSaving(false);}
   }
   function leaveSelection(){
     if(changing.current)return;
-    setSelection(null);setBatchMenu(null);if(draft?.ids)setDraft(null);
+    setSelection(null);setBatchMenu(null);if(draft?.batch)setDraft(null);
   }
-  function beginGroup(entry?: SidebarEntry, ids?:string[]) {
+  function beginGroup(entry?: SidebarEntry, batch = false) {
     if (saving || !props.layout) return;
     setMenu(null);
-    setDraft({id: crypto.randomUUID().replaceAll('-', ''), name: '', entry, ids});
+    setDraft({id: crypto.randomUUID().replaceAll('-', ''), name: '', entry, batch});
   }
   function cancelGroup() {
     if (saving) return;
@@ -261,14 +270,16 @@ export default function Sidebar(props: Props) {
   }
   async function saveGroup() {
     if (!draft?.name.trim() || changing.current) return;
+    const ids = draft.batch ? selection : null;
+    if (draft.batch && !ids?.length) return;
     changing.current = true;
     setSaving(true);
     try {
       await props.onLayoutAction('sidebar.create_group', {group_id: draft.id, name: draft.name, entry: draft.entry,
-        ...(draft.ids ? {entries:draft.ids.map(id=>({kind:"chat",id})),from_group_id:null} : {})});
+        ...(ids ? {entries:ids.map(id=>({kind:"chat",id})),from_group_id:null} : {})});
       setOpen('group:' + draft.id, true);
       setDraft(null);
-      if(draft.ids)finishBatch(draft.ids,draft.id,draft.name.trim());
+      if(ids)finishBatch(ids,draft.id,draft.name.trim());
       else focusGroup(draft.id);
     } catch (failure) {
       setDraft(previous => previous && {...previous, error: (failure as Error).message});
@@ -398,7 +409,7 @@ export default function Sidebar(props: Props) {
             <div>
               <input ref={groupInput} aria-label="分组名称" placeholder="分组名称" value={draft.name} maxLength={60}
                 readOnly={saving} onChange={event => setDraft({...draft, name: event.target.value, error: undefined})}/>
-              <button className="icon-button" type="submit" title="创建分组" disabled={saving || !draft.name.trim()}>{saving ? <LoaderCircle size={14} className="spin"/> : <Check size={15}/>}</button>
+              <button className="icon-button" type="submit" title="创建分组" disabled={saving || !draft.name.trim() || (draft.batch && !selection?.length)}>{saving ? <LoaderCircle size={14} className="spin"/> : <Check size={15}/>}</button>
               <button className="icon-button" type="button" title="取消新建分组" disabled={saving} onClick={cancelGroup}><X size={15}/></button>
             </div>
             {draft.error && <p role="alert" className="error-text">{draft.error}</p>}
@@ -433,7 +444,7 @@ export default function Sidebar(props: Props) {
           <div className="sidebar-section spaced"><span>最近</span>{(selection || model.recent.length>0) &&
             <button className="batch-toggle" disabled={!props.layout || saving} onClick={()=>selection?leaveSelection():setSelection([])}>{selection?'完成':'多选'}</button>}</div>
           {model.recent.slice(0, limit).map(chat=>selection ? <label key={chat.id} className="batch-chat">
-            <input type="checkbox" checked={selection.includes(chat.id)} disabled={saving || !!draft?.ids} onChange={e=>{
+            <input type="checkbox" checked={selection.includes(chat.id)} disabled={saving} onChange={e=>{
               const checked=e.target.checked;setSelection(prev=>checked?[...(prev||[]),chat.id]:(prev||[]).filter(id=>id!==chat.id));
             }}/><span>{chatLabel(chat)}</span></label> : chatRow(chat))}
         </section>
@@ -443,10 +454,10 @@ export default function Sidebar(props: Props) {
     </nav>
     <div className="sidebar-bottom">
       {undoMove && <div className="batch-feedback" role="status"><span>已移入「{undoMove.name}」</span><button disabled={saving} onClick={()=>void moveBatch(undoMove.ids,null,undoMove.group)}>撤销</button></div>}
-      {selection ? <div className="batch-actions"><button className="primary" disabled={!selection.length || saving || !!draft?.ids} onClick={e=>{
+      {selection && <div className="batch-actions"><button className="primary" disabled={!selection.length || saving || !!draft?.batch} onClick={e=>{
         const trigger=e.currentTarget,r=trigger.getBoundingClientRect();setBatchMenu({trigger,x:r.left,below:r.bottom+4,above:r.top-4});
-      }}>移到分组{selection.length?'（'+selection.length+'）':''}</button><button disabled={saving} onClick={leaveSelection}>取消</button></div> :
-      <div className="sidebar-destinations">{destinations.map(([route, label, Icon]) => <button key={route} className={props.route === route || route === 'capabilities' && props.route === 'plugins' ? 'selected' : ''} onClick={() => props.onRoute(route)}><Icon size={17}/><span>{label}</span></button>)}</div>}
+      }}>移到分组{selection.length?'（'+selection.length+'）':''}</button><button disabled={saving} onClick={leaveSelection}>取消</button></div>}
+      <div className="sidebar-destinations">{destinations.map(([route, label, Icon]) => <button key={route} className={props.route === route || route === 'capabilities' && props.route === 'plugins' ? 'selected' : ''} onClick={() => props.onRoute(route)}><Icon size={17}/><span>{label}</span></button>)}</div>
       <UpdateNotice/>
       <SidebarAccount account={props.account} route={props.route} onRoute={props.onRoute} anchor={accountAnchor} setAnchor={value=>{setMenu(null);setAccountAnchor(value);}}/>
     </div>
@@ -491,8 +502,8 @@ export default function Sidebar(props: Props) {
         <button role="menuitem" onClick={() => closeAction(() => props.onAction('delete', menuChat))}><Trash2 size={15}/>移到回收站</button>
       </>}/>}
     {batchMenu && selection && <SidebarMenu anchor={batchMenu} preferAbove label="选择目标分组" onClose={()=>setBatchMenu(null)}
-      first={<>{groups.map(g=><button key={g.id} role="menuitem" onClick={()=>void moveBatch(selection,g.id,null)}>{g.name}</button>)}
-        <button role="menuitem" onClick={()=>{setBatchMenu(null);beginGroup(undefined,selection);}}>新建分组…</button></>}/>}
+      first={<>{groups.map(g=><button key={g.id} role="menuitem" onClick={()=>void moveBatch(selection,g,null)}>{g.name}</button>)}
+        <button role="menuitem" onClick={()=>{setBatchMenu(null);beginGroup(undefined,true);}}>新建分组…</button></>}/>}
     {drag.preview}
   </aside>;
 }

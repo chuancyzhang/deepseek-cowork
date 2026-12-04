@@ -163,19 +163,30 @@ class TestTaskAutomation(unittest.TestCase):
     def test_migration_only_collects_confirmed_untouched_scheduled_history(self):
         storage = self.host.storage
         rows = []
-        for cid in ("auto", "manual", "draft", "renamed", "pinned", "grouped", "followup"):
+        for cid in ("auto", "manual", "draft", "renamed", "pinned", "grouped", "followup", "no-run-id", "missing-receipt"):
             storage.upsert_conversation(cid, meta={"automation_task_id": "task"})
-            rows.append(dict(id=cid, favorite_id="task", session_id=cid, status="completed",
+            run_id = "" if cid == "no-run-id" else "run-" + cid
+            first_id = "prompt-" + cid
+            messages = [{"id": first_id, "role": "user", "content": "检查云电脑状态"}]
+            if cid == "followup":
+                messages.append({"id": "reply", "role": "user", "content": "请解释本轮结果"})
+            storage.replace_messages(cid, messages)
+            if cid not in {"no-run-id", "missing-receipt"}:
+                with storage._connect() as db:
+                    db.execute("""INSERT INTO desktop_runs
+                        (id, conversation_id, message_id, fingerprint, status, payload, created_at, updated_at)
+                        VALUES (?, ?, ?, 'fixture', 'completed', '{}', 100, 100)""", (run_id, cid, first_id))
+            rows.append(dict(id=cid, favorite_id="task", session_id=cid, run_id=run_id, status="completed",
                              scheduled_at=0 if cid=="manual" else 100, trigger_source="scheduler" if cid!="manual" else "schedule"))
         self.host.store.put_state("draft:draft", {"text":"尚未发送","attachments":[]})
         storage.update_conversation_meta("renamed", {"manual_title":True})
         storage.update_conversation_meta("pinned", {"pinned":True})
         self.host.store.put_state("sidebar_layout", {"chats":{"grouped":"group"}})
-        storage.replace_messages("followup", [{"id":"reply","role":"user","content":"人工追问"}])
         self.host.config.set_favorite_run_history(rows)
         self.host.scheduler.initialize_history()
         visible = {row["id"] for row in storage.list_conversation_summaries(sidebar_only=True)}
-        self.assertEqual(visible, {"manual", "draft", "renamed", "pinned", "grouped", "followup"})
+        self.assertEqual(visible, {"manual", "draft", "renamed", "pinned", "grouped", "followup", "no-run-id", "missing-receipt"})
+        self.assertEqual(storage.get_conversation_meta("auto")["automation_initial_run_id"], "run-auto")
         storage.update_conversation_meta("auto", {"sidebar_visibility":"visible"})
         self.host.scheduler.initialize_history()
         self.assertEqual(storage.get_conversation_meta("auto")["sidebar_visibility"], "visible")

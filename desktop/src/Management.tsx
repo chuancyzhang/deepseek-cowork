@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, BookOpen, Boxes, CircleUserRound, Clock3, LoaderCircle, Plug, Puzzle, Sparkles, Star, Users, X } from 'lucide-react';
 import { rpc } from './managementApi';
 import type { Settings } from './types';
-import {useHostField} from './host/context';
+import {useHost, useHostField} from './host/context';
 import {prepareFormDraft, publicFormDraft, restoreFormRecovery, sameFormValue, type FormDraft, type SecretFields} from './host/forms';
 import type { LibrarySelection } from './management/libraryCatalog';
 import type {EnterpriseCapability} from './enterpriseCapabilities';
@@ -27,6 +27,7 @@ export default function Management({ returnToChat, route, settings, updateSettin
   confirm: (title: string, detail: string, choices: string[]) => Promise<number>; registerLeave: (callback: () => Promise<boolean>) => void;
   openEnterpriseAccount: () => Promise<boolean>; useEnterpriseCapability: (item: EnterpriseCapability) => Promise<void>;
 }) {
+  const host = useHost();
   const tabs = groups[route] || [];
   const [selectedTab, setTab] = useHostField('management:tab:' + route, tabs[0]?.[0] || 'appearance');
   const tab = tabs.some(([id]) => id === selectedTab) ? selectedTab : tabs[0]?.[0];
@@ -43,13 +44,22 @@ export default function Management({ returnToChat, route, settings, updateSettin
     return !dirty || await confirm('保留未保存的编辑？', '编辑草稿会保留在本机，下次进入可以继续。只有点击保存才会修改配置。', ['继续编辑', '保留草稿并离开']) === 1;
   }, [dirty, confirm, route]);
   useEffect(() => { registerLeave(leave); return () => registerLeave(async () => true); }, [leave, registerLeave]);
+  async function openTab(id: string) {
+    if (tab === id || !await leave()) return;
+    if (id === 'schedule_history') {
+      host.set('history:task', '');
+      host.set('history:issue', false);
+    }
+    setDirty(false);
+    setTab(id);
+  }
   const common = { onError, confirm, onDirty: setDirty };
   if (route === 'settings') return <Suspense fallback={<div className="loading">正在打开设置…</div>}>
     <SettingsPage openEnterpriseAccount={openEnterpriseAccount} pageId={selectedTab} selectPage={setTab} leave={leave} exitSlot={settingsExit} settings={settings}
       updateSettings={updateSettings} openConversation={openConversation} {...common}/>
   </Suspense>;
   return <div className={'management-layout ' + (route === 'favorites' ? 'favorites-layout' : route === 'capabilities' ? 'capabilities-layout' : route === 'library' ? 'library-layout' : '')}>
-    {tabs.length > 1 && tab !== 'schedule_history' && <nav className="management-nav" aria-label={managementNames[route]}>{tabs.map(([id, label, Icon]) => <button key={id} aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'selected' : ''} onClick={async () => { if (tab !== id && await leave()) { setDirty(false); setTab(id); } }}><Icon size={17}/><span>{label}</span></button>)}</nav>}
+    {tabs.length > 1 && tab !== 'schedule_history' && <nav className="management-nav" aria-label={managementNames[route]}>{tabs.map(([id, label, Icon]) => <button key={id} aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'selected' : ''} onClick={() => void openTab(id)}><Icon size={17}/><span>{label}</span></button>)}</nav>}
     <div className="management-content"><Suspense fallback={<div className="loading"><LoaderCircle className="spin"/>正在打开…</div>}>
       {tab === 'schedule_history' ? <RunHistory openConversation={openConversation}/> : ['skills', 'mcp', 'experts', 'favorites'].includes(tab) ? <Capabilities key={tab} kind={tab} {...common} openConversation={openConversation} returnToChat={returnToChat}
         openEnterpriseAccount={openEnterpriseAccount} useEnterpriseCapability={useEnterpriseCapability}/>

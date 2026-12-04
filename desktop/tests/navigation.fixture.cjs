@@ -44,7 +44,7 @@ const {BrowserHost}=require('../electron/browser.cjs'),originalShow=BrowserHost.
 BrowserHost.prototype.show=function(params){browserHost=this;return originalShow.call(this,params);};
 Backend.prototype.call=async function(method,p={}){
   backend=this;
-  if(historyRows && method==='favorites.history')return historyRows.filter(r=>p.result_filter!=='issue'||r.issue);
+  if(historyRows && method==='favorites.history')return historyRows.filter(r=>(!p.task_id || r.favorite_id===p.task_id) && (p.result_filter!=='issue'||r.issue));
   if (settingsProbe) await settingsProbe(method,p);
   if(process.env.COWORK_TEST_SETTINGS && method==='themes.appearance' && p.patch?.reading?.font_scale===1.5)
     throw Error('测试：字号写入失败');
@@ -1117,6 +1117,7 @@ async function checkSidebarRuns(){
   await snap('schedule-history');
   await read('document.querySelector(".batch-toggle").click()');
   await read('Array.from(document.querySelectorAll(".batch-chat input")).forEach(box=>box.click())');
+  assert.equal(await read('document.querySelectorAll(".sidebar-destinations button").length'),4);
   await snap('sidebar-batch');
   await read('document.querySelector(".batch-actions .primary").click()');
   await clickText('.sidebar-context-menu button','工作杂项');
@@ -1138,6 +1139,33 @@ async function checkSidebarRuns(){
   await until('document.documentElement.dataset.theme==="dark"');
   assert.ok(await read('document.querySelector(".management-content").scrollWidth<=document.querySelector(".management-content").clientWidth+1'));
   await snap('schedule-history-narrow-dark');
+  await read('document.querySelector("[aria-label=返回常用任务]").click()');
+  await until('document.querySelectorAll(".automation-row").length===2');
+  historyRows.push(...Array.from({length:18},(_,i)=>({...historyRows[0],id:'older-'+i,started_at:stamp-3600-i*300})));
+  await read('Array.from(document.querySelectorAll(".automation-row")).find(row=>row.textContent.includes("TeleAgent")).querySelector(".automation-actions .text-link").click()');
+  await until('document.querySelector(".run-history") && !document.querySelector(".run-history").textContent.includes("每日工作早报") && document.querySelectorAll(".run-record").length>10');
+  await clickText('.run-history header button','仅异常');
+  await until('document.querySelectorAll(".run-record").length===19');
+  const position=await read('document.querySelector(".management-content").scrollTop=150; document.querySelector(".management-content").scrollTop');
+  assert.ok(position>0);
+  await read('document.querySelectorAll(".run-record")[5].click()');
+  await until('document.querySelector(".header-title").textContent.includes("返回运行记录")');
+  await clickText('.header-title button','返回运行记录');
+  await until('document.querySelectorAll(".run-record").length===19 && document.querySelector(".management-content").scrollTop==='+position);
+  await read('document.querySelector("[aria-label=返回常用任务]").click()');
+  await until('!!document.querySelector(".automation-row")');
+  await clickText('.management-nav button','运行记录');
+  await until('document.querySelector(".run-history")?.textContent.includes("每日工作早报") && document.querySelector(".run-history [aria-pressed=true]").textContent==="全部"');
+
+  await read('document.querySelector(".batch-toggle").click()');
+  await read('Array.from(document.querySelectorAll(".batch-chat input")).slice(0,2).forEach(box=>box.click())');
+  const name=await read('document.querySelector(".batch-chat:has(:checked) span").textContent');
+  const removed=(await rpc('conversation.list')).find(c=>c.title===name);
+  await rpc('conversation.pin',{conversation_id:removed.id,pinned:true});
+  await until('document.querySelector(".batch-actions .primary")?.textContent.includes("（1）")');
+  await read('document.querySelector(".batch-actions .primary").click()');
+  await clickText('.sidebar-context-menu button','工作杂项');
+  await until('document.querySelector(".sidebar-group-heading small")?.textContent==="2"');
 }
 async function run(){
   await until('!!document.querySelector(".new-chat")');

@@ -45,7 +45,7 @@ class DesktopScheduler:
                 value = json.loads(draft[0]) if draft else {}
                 if value.get("text", "").strip() or value.get("attachments") or saved_composer(meta):
                     continue
-                # Only the original scheduler submission may be present.
+                # A lone user message without a matching submission receipt may be a follow-up.
                 if db.execute("""SELECT 1 FROM messages WHERE conversation_id=? AND role='user' AND
                         id != COALESCE((SELECT message_id FROM desktop_runs WHERE id=? AND conversation_id=?), '') LIMIT 1""",
                         (cid, record["run_id"], cid)).fetchone():

@@ -824,7 +824,18 @@ function renderReleaseDetail(r,catalog) {
 }
 async function downloads(){
   const data=await api("/client-releases/recommended");const r=data.release;
-  content.innerHTML=`<section class="download"><h1>${esc(platform.branding?.name || platform.platform_name)}</h1><p class="muted">下载企业客户端，完整解压后运行。登录后取得管理员分配的模型。</p>${r?`<div class="form"><h2>Windows ${esc(r.arch)} · ${esc(r.app_version)}</h2><dl><dt>发布时间</dt><dd>${date(r.published_at)}</dd><dt>文件大小</dt><dd>${(r.bytes/1024/1024).toFixed(1)} MiB</dd><dt>SHA-256</dt><dd class="code">${esc(r.sha256)}</dd></dl><p>${esc(r.notes||"暂无更新说明")}</p><a class="button primary" href="${base}/api/v1/client-releases/${r.id}/download">下载企业客户端</a><a class="button" href="${base}/api/v1/client-releases/${r.id}/manifest">下载校验清单</a><p class="help">离线更新时，将安装包和本页校验清单放在同一目录。</p><p class="help">完整解压后运行 deepseek-cowork.exe。也可选择暂不登录，继续个人使用。</p></div>`:empty("暂无可下载版本，请联系管理员发布企业客户端。")}<p class="section"><a href="${base}/app" data-route>返回企业平台</a></p></section>`;
+  const notes = r?.notes?.trim();
+  content.innerHTML=`<section class="download">
+    <h1>${esc(platform.branding?.name || platform.platform_name)}</h1>
+    ${r ? `<div class="form">
+      <h2>Windows ${esc(r.arch)} · ${esc(r.app_version)}</h2>
+      <dl><dt>发布时间</dt><dd>${date(r.published_at)}</dd><dt>文件大小</dt><dd>${(r.bytes/1024/1024).toFixed(1)} MiB</dd></dl>
+      ${notes ? `<p>${esc(notes)}</p>` : ""}
+      <a class="button primary" href="${base}/api/v1/client-releases/${r.id}/download">下载企业客户端</a>
+      <p class="help">下载后完整解压，运行 deepseek-cowork.exe。</p>
+    </div>` : empty("暂无可下载版本，请联系管理员发布企业客户端。")}
+    <p class="section"><a href="${base}/app" data-route>返回企业平台</a></p>
+  </section>`;
 }
 async function overview(){
   const [members,units,models,caps,releases,events,usage]=await Promise.all(["members","departments","models","capabilities","client-releases","chat-audit/events?limit=5","model-usage"].map(path=>api("/admin/"+path)));

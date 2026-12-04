@@ -135,6 +135,62 @@ class TestTaskAutomation(unittest.TestCase):
             self.service.run(task["id"], source="schedule")
         self.assertFalse(self.service.set_schedule(task["id"], task["revision"], "pause")["schedule"]["enabled"])
 
+    def test_overnight_delivery_failure_survives_successes_and_recovery(self):
+        from core.favorite_delivery import FavoriteDeliveryService
+        delivery = FavoriteDeliveryService(self.host.storage)
+        task = self.scheduled()
+        request = delivery.create_binding_request(task["id"])
+        binding = delivery.claim_binding_request(request["request_id"], "feishu",
+            {"target_type": "chat_id", "target_value": "test-room", "display_name": "测试"})
+        self.service.save({"schedule": {"delivery": {"enabled": True, "binding_id": binding["id"]}}},
+                          task["id"], task["revision"])
+        receipt = self.service.run(task["id"], source="schedule")
+        self.host.runs[receipt["run_id"]]["status"] = "completed"
+        self.host.scheduler.reconcile()
+        first = self.service.history(task["id"])[0]
+        later = [dict(first, id=str(i), started_at=first["started_at"]+300*(i+1),
+                      delivery_id="", delivery_status="") for i in range(132)]
+        self.host.scheduler.save_history([first, *later])
+        self.assertEqual(len(self.service.history(task["id"], 200)), 101)
+        job = delivery.get_jobs_for_runs([first["id"]])[0]
+        delivery.save_job_state(job["id"], job["payload"], "failed", "渠道未送达")
+        self.host.scheduler.initialize_history()
+        self.host.scheduler.reconcile()
+        issues = self.service.history(task["id"], 1, result_filter="issue")
+        self.assertEqual([(r["id"], r["delivery_status"]) for r in issues], [(first["id"], "failed")])
+        self.assertEqual(self.host.config.get_favorite_run_history()[-1]["delivery_status"], "failed")
+
+    def test_migration_only_collects_confirmed_untouched_scheduled_history(self):
+        storage = self.host.storage
+        rows = []
+        for cid in ("auto", "manual", "draft", "renamed", "pinned", "grouped", "followup"):
+            storage.upsert_conversation(cid, meta={"automation_task_id": "task"})
+            rows.append(dict(id=cid, favorite_id="task", session_id=cid, status="completed",
+                             scheduled_at=0 if cid=="manual" else 100, trigger_source="scheduler" if cid!="manual" else "schedule"))
+        self.host.store.put_state("draft:draft", {"text":"尚未发送","attachments":[]})
+        storage.update_conversation_meta("renamed", {"manual_title":True})
+        storage.update_conversation_meta("pinned", {"pinned":True})
+        self.host.store.put_state("sidebar_layout", {"chats":{"grouped":"group"}})
+        storage.replace_messages("followup", [{"id":"reply","role":"user","content":"人工追问"}])
+        self.host.config.set_favorite_run_history(rows)
+        self.host.scheduler.initialize_history()
+        visible = {row["id"] for row in storage.list_conversation_summaries(sidebar_only=True)}
+        self.assertEqual(visible, {"manual", "draft", "renamed", "pinned", "grouped", "followup"})
+        storage.update_conversation_meta("auto", {"sidebar_visibility":"visible"})
+        self.host.scheduler.initialize_history()
+        self.assertEqual(storage.get_conversation_meta("auto")["sidebar_visibility"], "visible")
+
+    def test_search_and_sidebar_reserve_space_for_interactive_conversations(self):
+        storage = self.host.storage
+        storage.save_conversation("ordinary", [{"id": "msg", "role": "user", "content": "昨天讨论了云电脑"}], title="项目方案")
+        with storage._connect() as db:
+            db.executemany("""INSERT INTO conversations(id,title,updated_at,meta) VALUES(?,?,?,?)""",
+                           [(f"auto-{i}", "云电脑保活", 2000000000+i, '{"sidebar_visibility":"schedule_only"}') for i in range(510)])
+        self.assertEqual([r["id"] for r in storage.list_conversation_summaries(limit=500, sidebar_only=True)], ["ordinary"])
+        result = storage.search_conversations("云电脑", limit=200)
+        self.assertEqual(len(result), 200)
+        self.assertEqual(result[0], "ordinary")
+
     def test_terminal_claim_recovers_history_after_projection_failure(self):
         task = self.create()
         receipt = self.service.run(task["id"])

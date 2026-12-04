@@ -56,7 +56,8 @@ FAVORITE_RUN_STATUSES = {
 
 DEFAULT_FAVORITES_TIMER_INTERVAL_MS = 30000
 FAVORITE_RUN_GRACE_SECONDS = 90
-FAVORITE_RUN_HISTORY_LIMIT = 400
+FAVORITE_SUCCESS_LIMIT = 100
+FAVORITE_ISSUE_LIMIT = 30
 
 
 def _json_copy(value, fallback):
@@ -450,7 +451,26 @@ def normalize_favorite_run_history(value):
         key=lambda item: item.get("started_at") or item.get("scheduled_at") or item.get("created_at") or 0,
         reverse=True,
     )
-    return normalized[:FAVORITE_RUN_HISTORY_LIMIT]
+    return normalized
+
+
+def favorite_run_issue(row):
+    return row["status"] in {"error", "interrupted", "skipped", "missed"} or row["delivery_status"] in {
+        "failed", "partial", "blocked", "unknown"}
+
+
+def retain_favorite_runs(rows):
+    counts = {}
+    kept = []
+    for row in normalize_favorite_run_history(rows):
+        if row["status"] != "running" and row["delivery_status"] not in {"pending", "sending", "retry_wait"}:
+            issue = favorite_run_issue(row)
+            key = (row["favorite_id"], issue)
+            counts[key] = counts.get(key, 0) + 1
+            if counts[key] > (FAVORITE_ISSUE_LIMIT if issue else FAVORITE_SUCCESS_LIMIT):
+                continue
+        kept.append(row)
+    return kept
 
 
 def make_favorite_run_record(favorite, status=FAVORITE_RUN_STATUS_RUNNING, trigger_source="scheduler", session_id="", scheduled_at=0, summary="", error=""):

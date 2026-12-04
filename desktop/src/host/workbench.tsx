@@ -413,8 +413,9 @@ export function useWorkbenchController() {
     }
     void refreshFiles(id);
   }
-  async function switchConversation(id: string, target?: TaskTarget) {
+  async function switchConversation(id: string, target?: TaskTarget, fromHistory = false) {
     if (!await leaveManagement.current()) return;
+    host.set('history:origin',fromHistory?id:'');
     pendingReveal.current = target || null;
     setReadyToReveal(null);
     if (target) nearBottom.current = false;

@@ -36,6 +36,7 @@ const businessCapabilities=[
   {id:'sales',kind:'mcp',name:'经营数据服务',description:'读取销售、成本和费用明细。',version:1,selection_key:'mcp-server-enterprise_demo_sales',requires_credential:true,endpoint_host:'data.example.test'},
   {id:'analyst',kind:'expert',name:'经营分析专家',description:'整理核心指标，编写经营分析报告。',version:3,selection_key:'enterprise.demo.analyst'},
 ];
+let historyRows;
 let settingsProbe;
 const preparedTerms=[];
 const errors=[],runs=new Map(),stops=[],snapshots=new Map();
@@ -43,6 +44,7 @@ const {BrowserHost}=require('../electron/browser.cjs'),originalShow=BrowserHost.
 BrowserHost.prototype.show=function(params){browserHost=this;return originalShow.call(this,params);};
 Backend.prototype.call=async function(method,p={}){
   backend=this;
+  if(historyRows && method==='favorites.history')return historyRows.filter(r=>p.result_filter!=='issue'||r.issue);
   if (settingsProbe) await settingsProbe(method,p);
   if(process.env.COWORK_TEST_SETTINGS && method==='themes.appearance' && p.patch?.reading?.font_scale===1.5)
     throw Error('测试：字号写入失败');
@@ -122,13 +124,14 @@ const clickText=(selector,text)=>read('Array.from(document.querySelectorAll('+JS
 const openRow=(label)=>read('document.querySelector('+JSON.stringify('[data-sidebar-more][title="'+label+'"]')+').click()');
 async function dragSidebar(selector, label) {
   const point = (query,text) => read('(()=>{const e=[...document.querySelectorAll('+JSON.stringify(query)+')].find(element=>element.textContent.trim()==='+JSON.stringify(text)+');e.scrollIntoView({block:"nearest"});const r=e.getBoundingClientRect();return {x:Math.floor(r.left+r.width/2),y:Math.floor(r.top+r.height/2)};})()');
-  const source=await point(selector,label), target=await point('[data-sidebar-group] > button','产品研发');
+  const source=await point(selector,label), target=await point('[data-sidebar-group] > button > span','产品研发');
   const debuggerClient=window.webContents.debugger;
   debuggerClient.attach('1.3');
   const input=(type,point,button,buttons)=>debuggerClient.sendCommand('Input.dispatchMouseEvent',{type,...point,button,buttons,clickCount:1});
   try {
     await input('mouseMoved',source,'none',0);
     await input('mousePressed',source,'left',1);
+    await input('mouseMoved',{x:source.x+9,y:source.y},'none',1);
     await until('!!document.querySelector(".sidebar-drag-preview")');
     await input('mouseMoved',target,'none',1);
     await until('!!document.querySelector("[data-drop-target]")');
@@ -1089,8 +1092,56 @@ async function checkSettings() {
     await until('document.querySelector(".settings-diagnostics header [aria-pressed=true]")?.textContent==='+JSON.stringify(old==='jobs'?'后台操作':'运行日志'));
   }
 }
+async function checkSidebarRuns(){
+  const group_id=require('node:crypto').randomUUID().replaceAll('-','');
+  await rpc('sidebar.create_group',{name:'工作杂项',group_id});
+  const member=await rpc('conversation.create');
+  await rpc('conversation.rename',{conversation_id:member.id,title:'会议纪要'});
+  await rpc('sidebar.move',{entry:{kind:'chat',id:member.id},group_id});
+  for(const title of ['整理客户反馈','本周上线安排','产品侧栏讨论','评审清单','工作周报']){
+    const chat=await rpc('conversation.create');await rpc('conversation.rename',{conversation_id:chat.id,title});
+  }
+  window.setSize(1160,760);
+  const task=await rpc('favorites.save',{value:{name:'TeleAgent 云电脑保活',prompt:'检查云桌面连接',schedule:{enabled:false,schedule_type:'interval',interval_minutes:5}}});
+  const brief=await rpc('favorites.save',{value:{name:'每日工作早报',prompt:'汇总今日待办',schedule:{enabled:false,schedule_type:'daily',time_of_day:'09:00'}}});
+  const scheduled=await rpc('conversation.create',{scheduled_run:{history_id:'keepalive',run_id:'fixture-run'}});
+  const stamp=new Date(2026,11,4,14,46).getTime()/1000;
+  historyRows=[0,1,2,3].map(i=>({id:'run'+i,favorite_id:task.id,favorite_name:task.name,
+    started_at:stamp-i*300,status:i?'completed':'error',session_id:scheduled.id,issue:!i,error:i?'':'云桌面连接超时'}));
+  historyRows.push({id:'brief',favorite_id:brief.id,favorite_name:brief.name,started_at:stamp-20760,status:'completed',session_id:scheduled.id});
+  await clickText('.sidebar-destinations button','常用任务');
+  await until('document.querySelectorAll(".automation-row").length===2');
+  await snap('tasks-with-history','.management-layout',0);
+  await clickText('.management-nav button','运行记录');
+  await until('document.querySelectorAll(".run-record").length===4');
+  await snap('schedule-history');
+  await read('document.querySelector(".batch-toggle").click()');
+  await read('Array.from(document.querySelectorAll(".batch-chat input")).forEach(box=>box.click())');
+  await snap('sidebar-batch');
+  await read('document.querySelector(".batch-actions .primary").click()');
+  await clickText('.sidebar-context-menu button','工作杂项');
+  await until('document.querySelector(".sidebar-group-heading small")?.textContent==="6"');
+  await clickText('.batch-feedback button','撤销');
+  await until('document.querySelector(".sidebar-group-heading small")?.textContent==="1"');
+  await clickText('.run-history header button','仅异常');
+  await until('document.querySelectorAll(".run-record").length===1');
+  await read('document.querySelector(".run-record").click()');
+  await until('document.querySelector(".header-title").textContent.includes("加入侧栏")');
+  assert.equal((await rpc('conversation.list')).some(chat=>chat.id===scheduled.id),false);
+  await clickText('.header-title button','加入侧栏');
+  await until('!document.querySelector(".header-title").textContent.includes("加入侧栏")');
+  await clickText('.header-title button','返回运行记录');
+  await until('document.querySelectorAll(".run-record").length===1');
+  await clickText('.run-history header button','全部');
+  await rpc('settings.theme',{theme:'dark'});
+  window.setSize(820,650);window.webContents.setZoomFactor(1.25);
+  await until('document.documentElement.dataset.theme==="dark"');
+  assert.ok(await read('document.querySelector(".management-content").scrollWidth<=document.querySelector(".management-content").clientWidth+1'));
+  await snap('schedule-history-narrow-dark');
+}
 async function run(){
   await until('!!document.querySelector(".new-chat")');
+  if(process.env.COWORK_TEST_SIDEBAR_RUNS){await checkSidebarRuns();assert.deepEqual(errors,[]);console.log('SIDEBAR_RUNS_OK');return;}
   if(process.env.COWORK_TEST_SETTINGS){await checkSettings();assert.deepEqual(errors,[]);console.log('SETTINGS_OK');return;}
   if(process.env.COWORK_TEST_TASK_NOTICES){await checkTaskNotifications();console.log('TASK_NOTICES_OK');return;}
   if(process.env.COWORK_NAVIGATION_PROJECT_FOLDERS_ONLY){await checkWorkspaceFolders();assert.deepEqual(errors,[]);console.log('PROJECT_FOLDERS_OK');return;}

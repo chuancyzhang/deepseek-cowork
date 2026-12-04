@@ -48,7 +48,10 @@ app.whenReady().then(async()=>{
   await click('保存');await until('Boolean(document.querySelector(".automation-row"))');
   assert.equal(await read('document.querySelector(".automation-time").textContent'),'手动运行');
   await read('window.setKind("schedule_history")');await until('document.body.textContent.includes("等待输入或批准")');
-  await click('周报整理');assert.equal(await read('window.opened.at(-1)'),'scheduled-chat');
+  await snap('task-run-history');
+  await read('document.querySelectorAll(".run-record")[1].click()');assert.equal(await read('window.opened.at(-1)'),'scheduled-chat');
+  await click('仅异常');await until('document.querySelectorAll(".run-record").length===1');
+  assert.ok(await read('document.querySelector(".run-record").textContent.includes("发送失败")'));
   await read('window.setKind("favorites")');await until('Boolean(document.querySelector(".automation-row"))');
   await read('document.querySelector(".automation-menu").open=true');await click('删除任务');await until('document.body.textContent.includes("从你的第一项开始")');
   await click('新建');await until(`Boolean(${field('名称')})`);await edit('名称','能力组合');

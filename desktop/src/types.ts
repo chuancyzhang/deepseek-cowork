@@ -21,7 +21,7 @@ export type SidebarLayout = {
   projects: Record<string, { path: string; group_id?: string; pinned_at?: number }>;
 };
 export type SidebarSnapshot = { value: SidebarLayout; revision: number };
-export type SidebarMethod = 'sidebar.create_group' | 'sidebar.move' | 'sidebar.pin_project';
+export type SidebarMethod = 'sidebar.create_group' | 'sidebar.move_many' | 'sidebar.move' | 'sidebar.pin_project';
 export type WorkspaceChange = {
   path: string; absolute_path: string;
   status: 'added' | 'modified' | 'deleted' | 'submodule' | 'untracked_after_delete';
@@ -32,7 +32,7 @@ export type WorkspaceChangeRead = { directory: string; data?: WorkspaceChangeLis
 export type FileSession = { id: string; path: string; name: string; fingerprint: string; payload: any; conflict?: boolean; unavailable?: boolean };
 export type Extension = {id:string; kind:'workbench'|'page'|'panel'|'editor'|'command'|'menu'|'toolbar'; target:string; entry?:string; mode?:'replace'|'append'; command?:string; title?:string; action?:'usage'; showRate?:boolean};
 export type Plugin = { id: string; name: string; version: string; description: string; capabilities: string[]; hash: string; builtin?: boolean; previous?: boolean; html?: string; url?: string; token?: string; hostApi:1|2; stateVersion?:number; entry?:string; contributes:Extension[]; enabled?:boolean };
-export type HostEvent = { event: string; data?: any; conversation_id?: string; run_id?: string; run?:Run; error?: string };
+export type HostEvent = { event: string; schedule_only?: boolean; data?: any; conversation_id?: string; run_id?: string; run?:Run; error?: string };
 declare global {
   interface Window { cowork: { initialBrand?: () => import('./branding').DisplayBrand;  pathForFile: (file: File) => string; call: <T = any>(method: string, params?: any) => Promise<T>; onEvents: (callback: (events: HostEvent[]) => void) => () => void } }
 }

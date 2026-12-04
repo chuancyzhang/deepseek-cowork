@@ -267,7 +267,7 @@ class Management:
             if action == "list":
                 return self.s.automations.list()
             if action == "history":
-                return self.s.automations.history(limit=100)
+                return self.s.automations.history(p.get("task_id", ""), limit=p.get("limit", 100), result_filter=p.get("result_filter", "all"), offset=p.get("offset", 0))
             if action == "save":
                 from core.task_automation import editable_task
                 value = p["value"]

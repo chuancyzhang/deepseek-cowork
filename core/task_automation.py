@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 
-from core.favorites_manager import normalize_favorite, schedule_timezone
+from core.favorites_manager import favorite_run_issue, normalize_favorite, schedule_timezone
 
 log = logging.getLogger("desktop.automation")
 TASK_FIELDS = frozenset({"name", "description", "prompt", "skill_names", "execution_mode", "workspace_dir", "schedule"})
@@ -253,15 +253,33 @@ class TaskAutomationService:
         self.host.publish({"event": "schedule_changed"})
         return {"deleted": True, "task_id": task_id, "history_preserved": True}
 
-    def history(self, task_id="", limit=20, status_filter=""):
-        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
-            raise ValueError("记录数量必须是 1 到 100 的整数。")
+    def delivery_states(self, rows):
+        from core.favorite_delivery import FavoriteDeliveryService
+        return FavoriteDeliveryService(self.host.storage).history_states(rows)
+
+    def history(self, task_id="", limit=20, status_filter="", *, result_filter=None, offset=0):
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
+            raise ValueError("记录数量必须是 1 到 200 的整数。")
         from core.interaction import interaction_service
         with self.lock:
             rows = self.config.get_favorite_run_history()
+        if result_filter not in {None, "all", "issue"}:
+            raise ValueError("请选择全部或仅异常。")
+        rows = [row for row in rows if not task_id or row["favorite_id"] == task_id]
+        states = self.delivery_states(rows)
+        if not isinstance(offset, int) or offset < 0:
+            raise ValueError("运行记录起始位置无效。")
         result = []
         for row in rows:
-            if task_id and row["favorite_id"] != task_id or status_filter and row["status"] != status_filter:
+            row.update(states.get(row["id"], {}))
+            if result_filter is not None:
+                row["issue"] = favorite_run_issue(row)
+                if result_filter == "issue" and not row["issue"]:
+                    continue
+            if status_filter and row["status"] != status_filter:
+                continue
+            if offset:
+                offset -= 1
                 continue
             if row["status"] == "running":
                 pending = interaction_service.get_pending_request(row["session_id"])
@@ -270,12 +288,6 @@ class TaskAutomationService:
             result.append(row)
             if len(result) >= limit:
                 break
-        from core.favorite_delivery import FavoriteDeliveryService
-        jobs = {job["run_history_id"]: job for job in FavoriteDeliveryService(self.host.storage).get_jobs_for_runs([row["id"] for row in result])}
-        for row in result:
-            job = jobs.get(row["id"])
-            if job:
-                row.update(delivery_id=job["id"], delivery_status=job["status"], delivery_error=job.get("error") or "")
         return result
 
     def run(self, task_id, source="task", *, scheduled_at=0, operation_id="", manager=None, run_context=None):

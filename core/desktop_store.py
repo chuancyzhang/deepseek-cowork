@@ -260,6 +260,9 @@ class DesktopStore:
             storage._invalidate_context_for_rewrite(db, cid, operation["retained"])
             storage._replace_messages_in_connection(db, cid, operation["retained"])
             db.execute("UPDATE conversations SET meta=? WHERE id=?", (json.dumps(operation["meta"], ensure_ascii=False), cid))
+        db.execute("""UPDATE conversations SET meta=json_set(meta, '$.sidebar_visibility', 'visible')
+            WHERE id=? AND json_extract(meta, '$.sidebar_visibility')='schedule_only'
+            AND COALESCE(json_extract(meta, '$.automation_initial_run_id'), '') != ?""", (cid, run["id"]))
         storage._insert_message_row(db, "messages", "conversation_id", cid, message, operation["position"], message["created_at"])
         db.execute("UPDATE conversations SET updated_at=?,title=CASE WHEN title='新对话' THEN ? ELSE title END WHERE id=?",
                    (message["created_at"], operation["title"], cid))
@@ -308,7 +311,7 @@ class DesktopStore:
             row = db.execute("SELECT value,revision FROM desktop_view_state WHERE key=?", (key,)).fetchone()
         return {"value": json.loads(row[0]) if row else default, "revision": row[1] if row else -1}
 
-    def put_state(self, key, value, expected_revision=None):
+    def put_state(self, key, value, expected_revision=None, *, include_chats=()):
         journal = getattr(self.storage, "runtime_journal", None)
         if journal and key.startswith("history_undo:"):
             journal.stage({"kind": "history_undo", "key": key, "value": value})
@@ -321,6 +324,8 @@ class DesktopStore:
                 raise ValueError("草稿已在另一处更新，当前输入仍保留。请重新载入后核对，避免覆盖新内容。")
             db.execute("INSERT INTO desktop_view_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, revision=revision+1",
                        (key, json.dumps(value, ensure_ascii=False)))
+            for cid in include_chats:
+                self.storage.include_in_sidebar(db, cid)
         return {"saved": True, "revision": revision + 1}
 
     def message_window(self, conversation_id, *, before=None, limit=80, connection=None):

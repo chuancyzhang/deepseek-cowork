@@ -59,6 +59,7 @@ export default function BuiltinWorkbench() {
     messages, questions, editor, registry,
   } = useWorkbench();
   const sidebarTools = useCallback((target: HTMLDivElement | null) => {host.set('navigation:sidebarTools', target);}, [host]);
+  const [historyOrigin] = useHostField('history:origin', '');
   const [showHistory, setShowHistory] = useState(false);
   const [changeSelection, setChangeSelection] = useSessionField<{directory: string; path: string} | null>('workspaceChangeSelection', null);
   const changes = workspaceChanges?.data;
@@ -259,7 +260,13 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
       onRoute={next => void goRoute(next)} onProject={() => void addProject()}
       onProjectAction={(action, project) => void projectAction(action, project)} onAction={(action, item) => void conversationAction(action, item)} onMore={moreConversations} hasMore={hasMoreConversations}/>}
     <main style={{'--workspace-width': (workspaceView.width || 46) + '%'} as React.CSSProperties} className={`main-shell ${route === 'chat' && workspaceOpen ? 'chat-workspace' : ''} ${workspaceExpanded && route === 'chat' ? 'workspace-expanded' : ''}`}><header className="app-header"><div className="header-title">{route !== 'chat' && <button className="back-link" onClick={() => void goRoute('chat')}><ArrowLeft size={16}/>返回聊天</button>}
+      {route === 'chat' && current && historyOrigin === current.id && <button className="back-link" onClick={() => {
+        host.set('management:tab:favorites','schedule_history');void goRoute('favorites');
+      }}><ArrowLeft size={16}/>返回运行记录</button>}
       {route === 'chat' ? rename ? <input autoFocus value={title} onChange={e => setTitle(e.target.value)} onBlur={() => setRename(false)} onKeyDown={async e => { if (e.key === 'Escape') setRename(false); if (e.key === 'Enter' && current) { await call('conversation.rename', { conversation_id: current.id, title }); setCurrent({ ...current, title }); await refreshList(); setRename(false); } }}/> : <button className="title-button" title="点击修改标题" onClick={() => { if (current) { setTitle(current.title); setRename(true); } }}>{current?.has_messages || current?.messages?.length ? current.title : ''}</button> : <h1 className="sr-only">{managementNames[route] || '插件与工作台'}</h1>}
+      {route === 'chat' && current?.meta.sidebar_visibility === 'schedule_only' && <button className="secondary" onClick={() => {
+        void call('conversation.promote_sidebar', {conversation_id:current.id}).catch(reason => error(reason.message));
+      }}>加入侧栏</button>}
       </div><div className="header-actions">{themeCandidate && !creationOpen && <button className="toolbar-button" title="查看 AI 主题候选" onClick={async () => {try {const value = await call('themes.preview'); setThemeCandidate(value.preview); if (value.preview) setThemePreview(value);} catch (failure) {error((failure as Error).message);}}}><Sparkles size={16}/>主题预览</button>}
       {route === 'chat' && <div className="chat-header-tools" role="group" aria-label="聊天工具">
         {hasMessages && <button ref={historyTrigger} className="icon-button" aria-label="历史提问"
@@ -392,7 +399,7 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
           </div>
         </FileToolbarProvider>}/></PluginSlot>}
 
-      </div> : <Suspense fallback={<div className="loading"><LoaderCircle className="spin"/>正在载入…</div>}><Management returnToChat={()=>void goRoute('chat')} key={route} route={route} settings={settings} updateSettings={setSettings} openConversation={id => void switchConversation(id)} onError={error} confirm={confirm} registerLeave={registerLeave}
+      </div> : <Suspense fallback={<div className="loading"><LoaderCircle className="spin"/>正在载入…</div>}><Management returnToChat={()=>void goRoute('chat')} key={route} route={route} settings={settings} updateSettings={setSettings} openConversation={(id,fromHistory) => void switchConversation(id,undefined,fromHistory)} onError={error} confirm={confirm} registerLeave={registerLeave}
         onReference={addLibraryReference} useEnterpriseCapability={useEnterpriseCapability} openEnterpriseAccount={() => goRoute('enterprise')}/></Suspense>}
       </PluginSlot>
     </main>

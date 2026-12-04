@@ -29,7 +29,6 @@ from .llm.model_catalog import (
     is_deepseek_official_base_url,
 )
 from .favorites_manager import (
-    FAVORITE_RUN_HISTORY_LIMIT,
     migrate_automation_task,
     normalize_favorite,
     normalize_favorite_run_history,
@@ -1367,7 +1366,7 @@ class ConfigManager:
     def append_favorite_run_history(self, record):
         history = self.get_favorite_run_history()
         history.insert(0, record)
-        normalized = normalize_favorite_run_history(history)[:FAVORITE_RUN_HISTORY_LIMIT]
+        normalized = normalize_favorite_run_history(history)
         self.config["favorite_run_history"] = normalized
         self.save_config()
         return normalized[0] if normalized else None

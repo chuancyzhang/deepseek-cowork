@@ -308,3 +308,19 @@ body{font-family:var(--font-family);font-size:calc(14px * var(--font-scale))}
   .settings-content .form-grid{grid-template-columns:minmax(0,1fr)}
   .settings-content .page-head{flex-wrap:wrap}
 }
+
+.run-history header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.run-history h2{font-size:20px;margin:0}.run-history .segmented{margin:0 0 0 auto}
+.run-history h3{font-size:12px;font-weight:500;color:var(--muted);margin:24px 0 8px}
+.run-history .run-task{margin:0 0 24px}
+.run-task>header{justify-content:space-between;padding:8px 0 10px;border-bottom:1px solid var(--line)}
+.run-task h4{font-size:16px;margin:0}.run-task small{color:var(--muted);overflow-wrap:anywhere}
+.run-task .run-record{display:grid;grid-template-columns:46px auto minmax(0,1fr) 16px;gap:12px;align-items:center;
+  text-align:start;width:100%;min-height:44px;padding:6px 4px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;color:var(--text)}
+.run-task button.run-record:hover{background:var(--hover)}.run-record time{font-variant-numeric:tabular-nums}
+.run-task>.text-link{margin-top:8px}.run-record .error-text{margin:0}
+@media(max-width:660px){.run-task .run-record{column-gap:6px}.run-record small:not(:empty){grid-column:2/4;grid-row:2}.run-record svg{grid-column:4;grid-row:1}}
+
+.favorites-layout{flex-direction:column}
+.favorites-layout>.management-nav{display:flex;gap:4px;flex:none;min-width:0;width:auto;padding:6px clamp(16px,4vw,48px);border-right:0;border-bottom:1px solid var(--line)}
+.favorites-layout>.management-nav button{width:auto;padding:6px 12px}

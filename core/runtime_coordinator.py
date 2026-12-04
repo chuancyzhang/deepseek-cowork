@@ -1422,6 +1422,8 @@ class RuntimeCoordinator:
                 if event.get("type") in {"turn_started", "final"}:
                     row = self.desktop_store.get_run(run_id)
                     envelope["run"] = {key: row[key] for key in ("id", "conversation_id", "message_id", "status", "error", "created_at", "updated_at")}
+                if event.get("type") == "final" and envelope["run"]["status"] == "completed":
+                    envelope["schedule_only"] = self.chat_storage.get_conversation_meta(conversation_id).get("sidebar_visibility") == "schedule_only"
                 publish(envelope)
                 if event.get("type") == "workbench_request":
                     threading.Thread(target=workbench, args=(event,), daemon=True).start()

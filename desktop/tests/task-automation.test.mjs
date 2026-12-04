@@ -17,6 +17,7 @@ test('automation editor preserves drafts, distinguishes launch sources and keeps
     await writeFile(path.join(data,'entry.tsx'),`
 import React,{useState} from 'react';
 import {createRoot} from 'react-dom/client';
+import RunHistory from ${modulePath('management/RunHistory.tsx')};
 import Capabilities from ${modulePath('management/Capabilities.tsx')};
 import {StoreContext} from ${modulePath('host/context.tsx')};
 import {HostStore} from ${modulePath('host/store.ts')};
@@ -38,11 +39,14 @@ window.cowork={onEvents:listener=>{listeners.add(listener);return()=>listeners.d
   }
   if(method==='favorites.run')return {status:'queued',conversation_id:p.source==='schedule'?'scheduled-chat':'task-chat',run_id:'fixture'};
   if(method==='favorites.delete'){task=null;return {deleted:true};}
-  if(method==='favorites.history')return [{id:'history',favorite_name:'周报整理',status:'running',waiting_for_input:true,session_id:'scheduled-chat',started_at:1794906000}];
+  if(method==='favorites.history')return [
+    {id:'failure',favorite_id:'weekly-report',favorite_name:'周报整理',status:'completed',delivery_status:'failed',delivery_error:'消息渠道暂不可用',issue:true,session_id:'failed-chat',started_at:1794906100},
+    {id:'history',favorite_id:'weekly-report',favorite_name:'周报整理',status:'running',waiting_for_input:true,session_id:'scheduled-chat',started_at:1794906000}
+  ].filter(row=>p.result_filter!=='issue'||row.issue);
   throw Error(method);
 }};
 function Fixture(){const [kind,setKind]=useState('favorites'),[failure,setFailure]=useState('');window.setKind=setKind;
-  return <StoreContext.Provider value={store}><div className="management-layout" style={{height:'100vh',background:'var(--bg)',color:'var(--text)'}}><nav className="management-nav"><button className={kind==='favorites'?'selected':''} onClick={()=>setKind('favorites')}>常用任务</button><button className={kind==='schedule_history'?'selected':''} onClick={()=>setKind('schedule_history')}>运行记录</button></nav><main className="management-content">{failure&&<p role="alert">{failure}</p>}<Capabilities key={kind} kind={kind} onError={setFailure} onDirty={()=>{}} confirm={async()=>1} openConversation={id=>window.opened.push(id)}/></main></div></StoreContext.Provider>;
+  return <StoreContext.Provider value={store}><div className="management-layout" style={{height:'100vh',background:'var(--bg)',color:'var(--text)'}}><nav className="management-nav"><button className={kind==='favorites'?'selected':''} onClick={()=>setKind('favorites')}>常用任务</button><button className={kind==='schedule_history'?'selected':''} onClick={()=>setKind('schedule_history')}>运行记录</button></nav><main className="management-content">{failure&&<p role="alert">{failure}</p>}{kind==='schedule_history'?<RunHistory openConversation={id=>window.opened.push(id)}/>:<Capabilities key={kind} kind={kind} onError={setFailure} onDirty={()=>{}} confirm={async()=>1} openConversation={id=>window.opened.push(id)}/>}</main></div></StoreContext.Provider>;
 }
 createRoot(document.getElementById('root')).render(<Fixture/>);`);
     await writeFile(path.join(data,'index.html'),'<meta charset="utf-8"><div id="root"></div><script type="module" src="./entry.tsx"></script>');

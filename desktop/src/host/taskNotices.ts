@@ -25,5 +25,6 @@ export function noticeForEvent(event: HostEvent): TaskTarget | (Omit<TaskTarget,
     return {...target, kind:payload.data.kind === 'approval' ? 'approval' : 'question', requestId:payload.data.request_id};
   }
   const status = event.run?.status;
+  if (status === 'completed' && event.schedule_only) return;
   if (payload?.type === 'final' && (status === 'completed' || status === 'failed')) return {...target, kind:status};
 }

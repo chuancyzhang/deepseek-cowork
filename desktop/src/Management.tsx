@@ -6,6 +6,7 @@ import {useHostField} from './host/context';
 import {prepareFormDraft, publicFormDraft, restoreFormRecovery, sameFormValue, type FormDraft, type SecretFields} from './host/forms';
 import type { LibrarySelection } from './management/libraryCatalog';
 import type {EnterpriseCapability} from './enterpriseCapabilities';
+const RunHistory = lazy(() => import('./management/RunHistory'));
 const Capabilities = lazy(() => import('./management/Capabilities'));
 const SettingsPage = lazy(() => import('./management/SettingsPage'));
 const Library = lazy(() => import('./management/Library'));
@@ -21,7 +22,7 @@ const groups: Record<string, [string, string, any][]> = {
 };
 
 export default function Management({ returnToChat, route, settings, updateSettings, openConversation, onReference, onError, confirm, registerLeave, openEnterpriseAccount, useEnterpriseCapability }: {
-  returnToChat:()=>void; route: string; settings: Settings | null; updateSettings: (value: Settings) => void; openConversation: (id: string) => void;
+  returnToChat:()=>void; route: string; settings: Settings | null; updateSettings: (value: Settings) => void; openConversation: (id: string, fromHistory?:boolean) => void;
   onReference: (source: string, items: LibrarySelection[]) => Promise<void>; onError: (message: string) => void;
   confirm: (title: string, detail: string, choices: string[]) => Promise<number>; registerLeave: (callback: () => Promise<boolean>) => void;
   openEnterpriseAccount: () => Promise<boolean>; useEnterpriseCapability: (item: EnterpriseCapability) => Promise<void>;
@@ -47,10 +48,10 @@ export default function Management({ returnToChat, route, settings, updateSettin
     <SettingsPage openEnterpriseAccount={openEnterpriseAccount} pageId={selectedTab} selectPage={setTab} leave={leave} exitSlot={settingsExit} settings={settings}
       updateSettings={updateSettings} openConversation={openConversation} {...common}/>
   </Suspense>;
-  return <div className={'management-layout ' + (route === 'capabilities' ? 'capabilities-layout' : route === 'library' ? 'library-layout' : '')}>
-    {tabs.length > 1 && <nav className="management-nav" aria-label={managementNames[route]}>{tabs.map(([id, label, Icon]) => <button key={id} aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'selected' : ''} onClick={async () => { if (tab !== id && await leave()) { setDirty(false); setTab(id); } }}><Icon size={17}/><span>{label}</span></button>)}</nav>}
+  return <div className={'management-layout ' + (route === 'favorites' ? 'favorites-layout' : route === 'capabilities' ? 'capabilities-layout' : route === 'library' ? 'library-layout' : '')}>
+    {tabs.length > 1 && tab !== 'schedule_history' && <nav className="management-nav" aria-label={managementNames[route]}>{tabs.map(([id, label, Icon]) => <button key={id} aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'selected' : ''} onClick={async () => { if (tab !== id && await leave()) { setDirty(false); setTab(id); } }}><Icon size={17}/><span>{label}</span></button>)}</nav>}
     <div className="management-content"><Suspense fallback={<div className="loading"><LoaderCircle className="spin"/>正在打开…</div>}>
-      {['skills', 'mcp', 'experts', 'favorites', 'schedule_history'].includes(tab) ? <Capabilities key={tab} kind={tab} {...common} openConversation={openConversation} returnToChat={returnToChat}
+      {tab === 'schedule_history' ? <RunHistory openConversation={openConversation}/> : ['skills', 'mcp', 'experts', 'favorites'].includes(tab) ? <Capabilities key={tab} kind={tab} {...common} openConversation={openConversation} returnToChat={returnToChat}
         openEnterpriseAccount={openEnterpriseAccount} useEnterpriseCapability={useEnterpriseCapability}/>
         : tab === 'plugins' ? <PluginManager/>
         : tab === 'library' ? <Library onError={onError} confirm={confirm} registerLeave={registerLibraryLeave} onReference={onReference} projectsKey={JSON.stringify(settings?.projects || [])}/>

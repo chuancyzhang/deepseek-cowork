@@ -26,7 +26,7 @@ def conversation_has_content(meta, *, has_messages=False, title="", status=""):
     if has_messages:
         return True
     meta = meta or {}
-    if saved_composer(meta):
+    if meta.get("sidebar_visibility") == "visible" or saved_composer(meta):
         return True
     if any(meta.get(key) for key in (
         "selected_skill_names", "conversation_agent", "knowledge_refs",

@@ -561,6 +561,19 @@ class FavoriteDeliveryService:
             ).fetchall()
         return [self._job_row(row) for row in rows]
 
+    def history_states(self, rows):
+        """Read delivery outcomes without loading message bodies or attachment payloads."""
+        ids = [row["id"] for row in rows]
+        states = {}
+        with self.chat_storage._connect() as conn:
+            for start in range(0, len(ids), 400):
+                batch = ids[start:start + 400]
+                marks = ",".join("?" for _ in batch)
+                for row in conn.execute(f"""SELECT run_history_id, id, status, error FROM favorite_delivery_jobs
+                        WHERE run_history_id IN ({marks}) ORDER BY created_at, id""", batch):
+                    states[row[0]] = dict(delivery_id=row[1], delivery_status=row[2], delivery_error=row[3] or "")
+        return states
+
     def claim_next_job(self, provider, now_ts=None):
         provider = str(provider or "").strip().lower()
         now_ts = int(now_ts or time.time())

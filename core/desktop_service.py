@@ -83,6 +83,7 @@ class DesktopService:
         from core.task_automation import TaskAutomationService
         self.automations = TaskAutomationService(self)
         self.scheduler.lock = self.automations.lock
+        self.scheduler.initialize_history()
         self.config.task_automation_service = self.automations
         from core.desktop_connections import Connections
         self.connections = Connections(self)

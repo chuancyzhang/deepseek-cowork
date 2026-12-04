@@ -33,12 +33,12 @@ const dataDir = resolveDataDirectory({ explicit: process.env.COWORK_APP_DATA_DIR
   packaged: app.isPackaged, executable: app.getPath('exe'), repository: root, appData: app.getPath('appData') });
 app.setPath('userData', path.join(dataDir, 'desktop-browser'));
 const entry = pathToFileURL(path.join(__dirname, '../dist/index.html')).href;
-const allowed = new Set(['app.bootstrap', 'conversation.create', 'conversation.list', 'conversation.get', 'conversation.rename',
+const allowed = new Set(['app.bootstrap', 'conversation.create', 'conversation.list', 'conversation.get', 'conversation.rename', 'conversation.promote_sidebar',
   'conversation.archive', 'conversation.send', 'conversation.stop', 'conversation.steer', 'draft.save', 'view.save', 'view.get', 'interaction.respond',
   'settings.get', 'settings.save_model', 'settings.select_model', 'settings.permission', 'settings.theme', 'settings.context', 'workspace.list', 'workspace.changes', 'workspace.diff', 'workspace.file_history',
   'workspace.create', 'workspace.attach', 'workspace.attach_data', 'file.open', 'file.save', 'skills.list', 'workbench.result']);
 for (const method of ['project.list', 'project.save', 'project.edit', 'project.archive', 'project.restore', 'conversation.search',
-  'sidebar.create_group', 'sidebar.move', 'sidebar.pin_project',
+  'sidebar.create_group', 'sidebar.move', 'sidebar.move_many', 'sidebar.pin_project',
   'conversation.pin', 'conversation.restore', 'conversation.delete', 'conversation.preferences', 'conversation.export',
   'conversation.reference', 'conversation.branch', 'history.prepare', 'history.edit', 'history.delete', 'history.undo',
   'agent.list', 'agent.get', 'agent.send', 'agent.stop', 'agent.resume', 'conversation.receipt', 'conversation.workspace']) allowed.add(method);

@@ -5,7 +5,7 @@ import type {SidebarEntry} from './types';
 type DragItem = {entry: SidebarEntry; label: string};
 type Gesture = {
   item: DragItem; pointer: number; x: number; y: number; startX: number; startY: number;
-  timer: number; frame: number; active: boolean; target: HTMLElement | null;
+  frame: number; active: boolean; target: HTMLElement | null;
 };
 
 export function useSidebarDrag(onDrop: (entry: SidebarEntry, group: string) => void, onStart: () => void) {
@@ -20,7 +20,6 @@ export function useSidebarDrag(onDrop: (entry: SidebarEntry, group: string) => v
   useEffect(() => {
     function finish(current: Gesture) {
       gesture.current = null;
-      window.clearTimeout(current.timer);
       cancelAnimationFrame(current.frame);
       current.target?.removeAttribute('data-drop-target');
       if (list.current?.hasPointerCapture(current.pointer)) list.current.releasePointerCapture(current.pointer);
@@ -35,7 +34,14 @@ export function useSidebarDrag(onDrop: (entry: SidebarEntry, group: string) => v
       if (!current || current.pointer !== event.pointerId) return;
       current.x = event.clientX;
       current.y = event.clientY;
-      if (!current.active && Math.hypot(current.x - current.startX, current.y - current.startY) > 9) cancel();
+      if (current.active || Math.hypot(current.x-current.startX, current.y-current.startY) <= 6) return;
+      if (!(event.buttons & 1)) {cancel(); return;}
+      try { list.current?.setPointerCapture(current.pointer); } catch {cancel(); return;}
+      current.active = true;
+      suppressClick.current = true;
+      handlers.current.onStart();
+      setDragging(current.item);
+      current.frame = requestAnimationFrame(() => paint(current));
     }
     function release(event: PointerEvent) {
       const current = gesture.current;
@@ -97,17 +103,8 @@ export function useSidebarDrag(onDrop: (entry: SidebarEntry, group: string) => v
   function press(event: ReactPointerEvent, item: DragItem) {
     if (event.pointerType !== 'mouse' || event.button !== 0 || gesture.current) return;
     const {pointerId: pointer, clientX: x, clientY: y} = event;
-    const current: Gesture = {item, pointer, x, y, startX: x, startY: y, timer: 0, frame: 0, active: false, target: null};
+    const current: Gesture = {item, pointer, x, y, startX: x, startY: y, frame: 0, active: false, target: null};
     gesture.current = current;
-    current.timer = window.setTimeout(() => {
-      try { list.current?.setPointerCapture(pointer); }
-      catch { gesture.current = null; return; }
-      current.active = true;
-      suppressClick.current = true;
-      handlers.current.onStart();
-      setDragging(item);
-      current.frame = requestAnimationFrame(() => paint(current));
-    }, 320);
   }
 
   function interceptClick(event: MouseEvent) {

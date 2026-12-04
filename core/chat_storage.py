@@ -755,6 +755,11 @@ class ChatStorage(AgentInboxStorage, ContextStorage, TeamSpaceConversationStorag
             ).fetchall()
         return {str(row["id"]): str(row["conversation_id"]) for row in rows}
 
+    @staticmethod
+    def include_in_sidebar(db, cid):
+        return db.execute("""UPDATE conversations SET meta=json_set(meta, '$.sidebar_visibility', 'visible')
+            WHERE id=? AND json_extract(meta, '$.sidebar_visibility')='schedule_only'""", (cid,)).rowcount
+
     def update_conversation_meta(self, conversation_id, meta_patch):
         if not isinstance(meta_patch, dict):
             raise TypeError("meta_patch must be a dict")
@@ -1449,7 +1454,7 @@ class ChatStorage(AgentInboxStorage, ContextStorage, TeamSpaceConversationStorag
                 WHERE CASE WHEN json_valid(meta) THEN json_extract(meta, '$.pinned') END = 1
             """)]
 
-    def list_conversation_summaries(self, limit=None, offset=0, *, conversation_ids=None):
+    def list_conversation_summaries(self, limit=None, offset=0, *, conversation_ids=None, sidebar_only=False):
         if conversation_ids is not None:
             conversation_ids = list(dict.fromkeys(conversation_ids))
             if not conversation_ids:
@@ -1458,13 +1463,15 @@ class ChatStorage(AgentInboxStorage, ContextStorage, TeamSpaceConversationStorag
             if len(conversation_ids) > 400:
                 rows = []
                 for start in range(0, len(conversation_ids), 400):
-                    rows.extend(self.list_conversation_summaries(conversation_ids=conversation_ids[start:start + 400]))
+                    rows.extend(self.list_conversation_summaries(conversation_ids=conversation_ids[start:start + 400], sidebar_only=sidebar_only))
                 rows.sort(key=lambda row: int(row.get("updated_at") or 0), reverse=True)
                 start = max(0, int(offset or 0))
                 return rows[start:] if limit is None else rows[start:start + max(0, int(limit))]
         with self._connect() as conn:
             params = list(conversation_ids or [])
             where_clause = "WHERE c.id IN (" + ",".join("?" for _ in params) + ")" if conversation_ids is not None else ""
+            if sidebar_only:
+                where_clause += (" AND " if where_clause else "WHERE ") + "COALESCE(json_extract(c.meta, '$.sidebar_visibility'), '') != 'schedule_only'"
             limit_clause = ""
             if limit is not None:
                 limit_clause = "LIMIT ? OFFSET ?"

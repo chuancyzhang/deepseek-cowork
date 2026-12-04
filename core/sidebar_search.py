@@ -157,21 +157,20 @@ class SidebarSearchStorage:
             if cancel_check:
                 conn.set_progress_handler(lambda: int(cancel_check()), 1000)
             check_cancelled(cancel_check)
-            titles = conn.execute("""
-                SELECT id FROM conversations WHERE title LIKE ? ESCAPE '\\'
-                ORDER BY updated_at DESC, id LIMIT ?
-            """, (pattern, limit)).fetchall()
-            matches = [row[0] for row in titles]
-            if len(matches) < limit:
-                rows = conn.execute("""
-                    SELECT m.conversation_id, MIN(m.position) AS first_position
-                    FROM sidebar_message_fts f JOIN messages m ON m.rowid = f.rowid
-                    WHERE sidebar_message_fts MATCH ?
+            rows = conn.execute("""
+                WITH hits AS (
+                    SELECT id, 0 AS category FROM conversations WHERE title LIKE ? ESCAPE '\\'
+                    UNION ALL
+                    SELECT m.conversation_id, 1 FROM sidebar_message_fts f
+                    JOIN messages m ON m.rowid=f.rowid WHERE sidebar_message_fts MATCH ?
                     GROUP BY m.conversation_id
-                    ORDER BY first_position, m.conversation_id LIMIT ?
-                """, ('"' + search_tokens(text) + '"', limit)).fetchall()
-                seen = set(matches)
-                matches.extend(row[0] for row in rows if row[0] not in seen)
+                )
+                SELECT c.id FROM hits JOIN conversations c ON c.id=hits.id
+                GROUP BY c.id
+                ORDER BY COALESCE(json_extract(c.meta, '$.sidebar_visibility'), '')='schedule_only',
+                         MIN(hits.category), c.updated_at DESC, c.id LIMIT ?
+            """, (pattern, '"' + search_tokens(text) + '"', limit)).fetchall()
+            matches = [row[0] for row in rows]
             check_cancelled(cancel_check)
         result = matches[:limit]
         logger.debug("sidebar_search_done query_length=%s matches=%s elapsed_ms=%s",

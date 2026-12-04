@@ -12,8 +12,8 @@ const Multimedia = lazy(()=>import('../plugins/multimedia/Multimedia'));
 type Props = { kind: string; onError: (message: string) => void; onDirty: (value: boolean) => void;
   confirm: (title: string, detail: string, choices: string[]) => Promise<number>; openConversation: (id: string) => void; returnToChat:()=>void;
   openEnterpriseAccount: () => void; useEnterpriseCapability: (item: EnterpriseCapability) => Promise<void> };
-const titles: Record<string, string> = { skills: '技能', mcp: 'MCP 服务', experts: '专家', favorites: '常用任务', schedule_history: '运行记录' };
-const descriptions: Record<string, string> = { skills: '按任务选择能力，也可以安装自己的技能。', mcp: '连接已有工具与服务，在你的工作环境中完成任务。', experts: '保存角色、工作方法与可用技能，在对话中随时选择。', favorites: '把经常做的事保存下来，一键运行或安排时间。', schedule_history: '查看任务结果、错过的计划和需要恢复的操作。' };
+const titles: Record<string, string> = { skills: '技能', mcp: 'MCP 服务', experts: '专家', favorites: '常用任务' };
+const descriptions: Record<string, string> = { skills: '按任务选择能力，也可以安装自己的技能。', mcp: '连接已有工具与服务，在你的工作环境中完成任务。', experts: '保存角色、工作方法与可用技能，在对话中随时选择。', favorites: '把经常做的事保存下来，一键运行或安排时间。' };
 const enterpriseKinds: Partial<Record<string, EnterpriseCapabilityKind>> = {skills: 'skill', mcp: 'mcp', experts: 'expert'};
 const capabilityScopes = ['personal', 'enterprise'] as const;
 
@@ -28,12 +28,12 @@ export default function Capabilities(props: Props) {
   useEffect(()=>{if(kind==='skills'&&requestedSkill){setScope('personal');setSelected({name:requestedSkill});setRequestedSkill('');}},[kind,requestedSkill]);
   const reload = useCallback(async () => {
     setBusy(true); setFailure('');
-    try { setItems(await rpc(kind === 'skills' ? 'skills.inventory' : kind === 'schedule_history' ? 'favorites.history' : kind + '.list')); }
+    try { setItems(await rpc(kind === 'skills' ? 'skills.inventory' : kind + '.list')); }
     catch (error) { setFailure((error as Error).message); } finally { setBusy(false); }
   }, [kind]);
   useEffect(() => { void reload(); }, [reload]);
   useEffect(() => {
-    if (!['favorites', 'schedule_history'].includes(kind)) return;
+    if (kind !== 'favorites') return;
     return window.cowork.onEvents(events => { if (events.some(event => event.event === 'schedule_changed')) void reload(); });
   }, [kind, reload]);
   async function act(method: string, params: any) {
@@ -72,28 +72,27 @@ export default function Capabilities(props: Props) {
   const rows = candidates.filter(item => kind !== 'skills' || mode !== 'library' || !scene || item.presentation?.category === scene);
   return renderPanel(<>
     {kind === 'skills' && <div className="skill-modes"><div className="segmented">{[['library','发现技能'],['mine','我的能力']].map(([key,label]) => <button key={key} className={mode === key ? 'selected' : ''} onClick={() => setMode(key)}>{label}<small>{items.filter(item => skillInMode(item,key)).length}</small></button>)}</div><button className={mode === 'builtin' ? 'selected' : ''} onClick={() => setMode('builtin')}>内置技能</button></div>}
-    <PageToolbar title={titles[kind]}><div className="page-search"><Search size={17}/><input aria-label={'搜索' + titles[kind]} placeholder={kind === 'skills' ? '搜索想完成的任务，例如：读 PDF、查资料、分析股票' : '搜索名称或用途'} value={query} onChange={e => setQuery(e.target.value)}/></div>{kind !== 'schedule_history' && <button className="primary" disabled={busy} onClick={async () => {
+    <PageToolbar title={titles[kind]}><div className="page-search"><Search size={17}/><input aria-label={'搜索' + titles[kind]} placeholder={kind === 'skills' ? '搜索想完成的任务，例如：读 PDF、查资料、分析股票' : '搜索名称或用途'} value={query} onChange={e => setQuery(e.target.value)}/></div><button className="primary" disabled={busy} onClick={async () => {
       if (kind !== 'skills') { setSelected({}); return; }
       const path = await rpc('dialog.choose', { kind: 'skill' }); if (path) await act('skills.import', { path });
-    }}><Plus size={16}/>{kind === 'skills' ? '导入技能' : '新建'}</button>}</PageToolbar>
+    }}><Plus size={16}/>{kind === 'skills' ? '导入技能' : '新建'}</button></PageToolbar>
     {kind === 'skills' && mode === 'library' && <label className="skill-category-select"><span>分类</span><select aria-label="技能分类" value={scene} onChange={event => setScene(event.target.value)}>{[['','全部任务'],...skillScenes].map(([key,label]) => <option key={key} value={key}>{label} · {candidates.filter(item => !key || item.presentation?.category === key).length}</option>)}</select></label>}
     <JobProgress job={job}/>{failure && <ErrorState message={failure} retry={() => void reload()}/>}
     {busy && !items.length ? <div className="loading"><LoaderCircle className="spin"/>正在载入…</div> : !rows.length ? <Empty title={query ? '没有匹配的内容' : '从你的第一项开始'} detail={query ? '换一个名称或用途试试。' : descriptions[kind]}/> :
     kind === 'favorites' ? <div className="automation-list">{rows.map(item => <AutomationRow key={item.id} item={item} busy={busy} edit={() => setSelected(item)} act={act} {...props}/>)}</div> :
     <div className={kind === 'skills' ? 'capability-grid' : 'resource-list'}>{rows.map(item => <article className="resource-card" key={item.id || item.name}>
       <div className="resource-symbol">{kind === 'skills' ? <Sparkles size={20}/> : <FileCode2 size={20}/>}</div>
-      <div className="resource-body"><button className="resource-title" onClick={() => { if (kind === 'schedule_history') { if (item.session_id) openConversation(item.session_id); } else setSelected(item); }}>{item.presentation?.short_name || item.display_name || item.name || item.favorite_name}</button>
+      <div className="resource-body"><button className="resource-title" onClick={() => setSelected(item)}>{item.presentation?.short_name || item.display_name || item.name || item.favorite_name}</button>
         <p>{item.presentation?.summary || item.user_description || item.description || (kind === 'mcp' ? item.url || item.command : '') || item.summary || item.error}</p>
         {kind === 'experts' && item.builtin && <small>内置专家</small>}
         {kind === 'skills' && item.config_status?.has_config && !item.config_status?.complete && <button className="text-link" onClick={() => setSelected(item)}>完成连接配置</button>}
         {item.schedule && <small>{item.schedule.enabled ? item.schedule.schedule_summary : '计划已暂停'} · {item.schedule.timezone_label || item.schedule.timezone || '本机时区'}{item.schedule.enabled && item.schedule.next_run_at ? ' · 下次 ' + new Date(item.schedule.next_run_at * 1000).toLocaleString('zh-CN', {timeZone: item.schedule.timezone === 'local' ? undefined : item.schedule.timezone}) : ''}</small>}
         {item.configuration_issues?.map((issue: any, index: number) => <p className="error-text" key={index}>{issue.skill_name ? issue.skill_name + '：' : ''}{issue.reason}</p>)}
-        {kind === 'schedule_history' && <small>{item.waiting_for_input ? '等待输入或批准' : ({ running: '正在运行', completed: '已完成', error: '失败', missed: '已错过', skipped: '已跳过', interrupted: '已中断' } as any)[item.status]} · {new Date((item.started_at || item.created_at) * 1000).toLocaleString()}{item.delivery_status && <span> · {({pending:'等待发送',sending:'正在发送',completed:'已发送',partial:'部分发送',failed:'发送失败',unknown:'发送结果未确认',blocked:'暂不能发送',retry_wait:'等待重试'} as any)[item.delivery_status] || '发送状态待核对'}</span>}{item.delivery_error && <span className="error-text">{item.delivery_error}</span>}</small>}
       </div><div className="resource-actions">
         {kind === 'skills' ? item.source_kind === 'core_builtin' ? <small>默认启用</small> : <button className={`toggle ${item.enabled ? 'on' : ''}`} role="switch" aria-checked={Boolean(item.enabled)} aria-label={(item.enabled ? '停用' : '启用') + (item.display_name || item.name)} disabled={busy} onClick={() => void act('skills.enable', { name: item.name, enabled: !item.enabled })}><span/></button> :
           kind === 'mcp' ? <button className="secondary" disabled={busy} onClick={() => void act('mcp.test', { id: item.id })}>测试连接</button> : null}
-        {kind !== 'schedule_history' && (kind === 'skills' && item.name === 'multimedia' ? <button className="secondary" onClick={()=>setSelected(item)}>配置模型</button> : kind === 'experts' && item.builtin ? <button className="secondary" onClick={() => setSelected(item)}>查看</button> : <button className="icon-button" title="编辑" onClick={() => setSelected(item)}><Pencil size={16}/></button>)}
-        {kind !== 'schedule_history' && !(kind === 'experts' && item.builtin) && (kind !== 'skills' || item.editable) && <button className="icon-button" title="删除" disabled={busy} onClick={async () => {
+        {(kind === 'skills' && item.name === 'multimedia' ? <button className="secondary" onClick={()=>setSelected(item)}>配置模型</button> : kind === 'experts' && item.builtin ? <button className="secondary" onClick={() => setSelected(item)}>查看</button> : <button className="icon-button" title="编辑" onClick={() => setSelected(item)}><Pencil size={16}/></button>)}
+        {!(kind === 'experts' && item.builtin) && (kind !== 'skills' || item.editable) && <button className="icon-button" title="删除" disabled={busy} onClick={async () => {
           if (await confirm('删除' + (item.display_name || item.name) + '？', kind === 'skills' ? '将删除此技能的本地文件。可以先打开详情导出备份。' : kind === 'favorites' ? '任务及定时计划会删除；已有对话、运行记录和当前正在执行的任务会保留。' : '已存在的对话和运行结果会保留。', ['取消', '删除']) === 1) await act(kind + '.delete', { id: item.id, name: item.name, revision: item.revision });
         }}><Trash2 size={16}/></button>}
       </div></article>)}</div>}
@@ -160,6 +159,14 @@ function EnterpriseMcpCredential({item, saved}: {item: EnterpriseCapability; sav
 
 function AutomationRow({item, busy, edit, act, onError, openConversation, confirm}: Props & {item: any; busy: boolean; edit: () => void; act: (method: string, params: any) => Promise<any>}) {
   const menu = useRef<HTMLDetailsElement>(null), schedule = item.schedule;
+  const [, setTab] = useHostField('management:tab:favorites', 'favorites');
+  const [, setTask] = useHostField('history:task', '');
+  const [, setIssue] = useHostField('history:issue', false);
+  function history() {
+    setTask(item.id);
+    setIssue(false);
+    setTab('schedule_history');
+  }
   async function run(source: string) {
     const result = await act('favorites.run', {id: item.id, source, request_id: crypto.randomUUID()});
     if (result?.error) onError(result.error);
@@ -170,7 +177,7 @@ function AutomationRow({item, busy, edit, act, onError, openConversation, confir
       {item.configuration_issues?.map((issue: any, index: number) => <p className="error-text" key={index}>{issue.skill_name ? issue.skill_name + '：' : ''}{issue.reason}</p>)}
     </div>
     <div className="automation-time">{schedule ? <><span>{schedule.schedule_summary}</span><small>{schedule.enabled ? (schedule.next_run_at ? '下次 ' + new Date(schedule.next_run_at * 1000).toLocaleString('zh-CN', {timeZone: schedule.timezone === 'local' ? undefined : schedule.timezone}) : '已启用') : '计划已暂停'}</small><small>{schedule.timezone_label || schedule.timezone || '本机时区'}</small></> : <span className="muted">手动运行</span>}</div>
-    <div className="automation-actions"><button className="secondary" disabled={busy} title={item.prompt ? '立即运行任务' : '打开能力组合'} onClick={() => void run('task')}><Play size={15}/>{item.prompt ? '运行' : '打开'}</button>
+    <div className="automation-actions"><button className="text-link" onClick={history}>运行记录</button><button className="secondary" disabled={busy} title={item.prompt ? '立即运行任务' : '打开能力组合'} onClick={() => void run('task')}><Play size={15}/>{item.prompt ? '运行' : '打开'}</button>
       <details ref={menu} className="automation-menu" onKeyDown={event => {if(event.key === 'Escape' && menu.current) {menu.current.open = false; menu.current.querySelector('summary')?.focus();}}} onBlur={event => {if(!event.currentTarget.contains(event.relatedTarget as Node) && menu.current) menu.current.open = false;}}>
         <summary className="icon-button" aria-label={'更多操作：' + item.name}><MoreHorizontal size={18}/></summary>
         <div onClick={() => {if(menu.current) menu.current.open = false;}}><button disabled={busy} onClick={edit}>编辑任务</button>

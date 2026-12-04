@@ -133,3 +133,11 @@
 .account-label .account-warning {color:var(--warning)}
 .account-summary {display:flex;align-items:center;gap:9px;padding:7px 8px 10px;border-bottom:1px solid var(--line);margin-bottom:4px}
 .account-menu .account-logout {color:var(--error)}
+
+.sidebar .batch-toggle{width:auto;padding:0 7px;font-size:12px}
+.sidebar .batch-chat,.sidebar .batch-actions,.sidebar .batch-feedback{display:flex;align-items:center;gap:8px}
+.sidebar .batch-chat{min-height:36px;padding:4px 8px;border-radius:6px;cursor:pointer}
+.batch-chat:hover,.batch-chat:has(:checked){background:var(--hover)}
+.batch-chat input{width:15px;height:15px;flex:none;accent-color:var(--primary)}.batch-chat span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sidebar .batch-actions button{min-height:32px}.sidebar .batch-actions .primary{flex:1;justify-content:center;color:var(--on-primary)}.batch-feedback{padding:6px;font-size:12px}
+.batch-feedback span{flex:1;overflow-wrap:anywhere}.sidebar-group-heading small{color:var(--muted);font-weight:400}

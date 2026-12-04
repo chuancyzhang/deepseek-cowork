@@ -314,6 +314,20 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertEqual(self.client.call('workspace.file_history', conversation_id=cid, id=records[0]['id']), detail)
         self.assertNotIn('turn_files', json.dumps(reopened['messages']))
 
+    def test_scheduled_initial_message_stays_hidden_until_user_followup(self):
+        call = self.client.call
+        initial = uuid.uuid4().hex
+        cid = call("conversation.create", scheduled_run={"run_id":initial,"history_id":"scheduled"})["id"]
+        call("conversation.send", conversation_id=cid, request_id=initial, message_id=uuid.uuid4().hex,
+             text="执行定时检查", model_id=self.model_id)
+        self.client.wait_run(cid)
+        self.assertNotIn(cid, [row["id"] for row in call("conversation.list")])
+        self.assertEqual(call("conversation.get", conversation_id=cid)["meta"]["sidebar_visibility"], "schedule_only")
+        self.submit(cid, "请说明本轮结果")
+        self.client.wait_run(cid)
+        self.assertIn(cid, [row["id"] for row in call("conversation.list")])
+        self.assertEqual(len([m for m in call("conversation.get", conversation_id=cid)["messages"] if m["role"]=="user"]), 2)
+
     def test_sidebar_groups_and_pins_persist_without_changing_workspaces(self):
         client = self.client
         workspace = Path(self.temp.name) / "project"
@@ -333,6 +347,10 @@ class DesktopIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "聊天已不可用"):
             client.call("sidebar.create_group", group_id=uuid.uuid4().hex, name="无有效成员",
                         entry={"kind": "chat", "id": "missing"})
+        entries = [{"kind": "chat", "id": independent["id"]}, {"kind": "chat", "id": "missing"}]
+        with self.assertRaisesRegex(RuntimeError, "聊天已不可用"):
+            client.call("sidebar.move_many", entries=entries, group_id=group_id)
+        self.assertNotIn(independent["id"], client.call("conversation.list", sidebar=True)["sidebar"]["value"]["chats"])
         client.call("sidebar.move", entry={"kind": "chat", "id": project_chat["id"]}, group_id=group_id)
         client.call("conversation.pin", conversation_id=independent["id"], pinned=True)
         unpinned = client.call("sidebar.pin_project", path=str(workspace), pinned=False)
@@ -523,10 +541,16 @@ class DesktopIntegrationTests(unittest.TestCase):
             time.sleep(.15)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["status"], "completed")
+        cid = rows[0]["session_id"]
+        self.assertNotIn(cid, [c["id"] for c in self.client.call("conversation.list")])
+        self.assertEqual(self.client.call("conversation.get", conversation_id=cid)["meta"]["sidebar_visibility"], "schedule_only")
         self.assertFalse(self.client.call("favorites.list")[0]["schedule"]["enabled"])
         self.client.close()
         self.client = ServiceClient(self.temp.name)
         self.assertEqual(self.client.call("favorites.history"), rows)
+        trial = self.client.call("favorites.run", id=task["id"], source="schedule", request_id="manual-trial")
+        self.client.wait_run(trial["conversation_id"])
+        self.assertIn(trial["conversation_id"], [c["id"] for c in self.client.call("conversation.list")])
         self.assertFalse(self.client.call("favorites.list")[0]["schedule"]["enabled"])
 
     def test_creation_sessions_preserve_source_and_enforce_mode_lifecycle(self):

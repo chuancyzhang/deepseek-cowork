@@ -22,7 +22,7 @@ def project_layout_path(project):
 
 
 class DesktopSidebar:
-    methods = frozenset({"sidebar.create_group", "sidebar.move", "sidebar.pin_project"})
+    methods = frozenset({"sidebar.create_group", "sidebar.move", "sidebar.move_many", "sidebar.pin_project"})
 
     def __init__(self, service):
         self.service = service
@@ -32,14 +32,14 @@ class DesktopSidebar:
         return self.store.versioned_state(SIDEBAR_STATE, {"groups": [], "chats": {}, "projects": {}})
 
     def conversation_page(self, *, limit=500, offset=0, include_sidebar=False):
-        page = self.storage.list_conversation_summaries(limit=limit, offset=offset)
+        page = self.storage.list_conversation_summaries(limit=limit, offset=offset, sidebar_only=True)
         conversations = self.store.summarize_conversations(page)
         if not include_sidebar:
             return conversations
         sidebar = self.read()
         visible = {row["id"] for row in page}
         ids = set(sidebar["value"]["chats"]) | set(self.storage.pinned_conversation_ids())
-        extras = self.storage.list_conversation_summaries(conversation_ids=sorted(ids - visible))
+        extras = self.storage.list_conversation_summaries(conversation_ids=sorted(ids - visible), sidebar_only=True)
         return {"conversations": conversations, "sidebar": sidebar,
                 "sidebar_conversations": self.store.summarize_conversations(extras)}
 
@@ -103,6 +103,7 @@ class DesktopSidebar:
             snapshot = self.read()
             layout = snapshot["value"]
             group_id = params.get("group_id")
+            entries = params.get("entries", [params["entry"]] if params.get("entry") is not None else [])
             if method == "sidebar.create_group":
                 try:
                     group_id = UUID(group_id).hex
@@ -113,13 +114,12 @@ class DesktopSidebar:
                 name = params.get("name")
                 if not isinstance(name, str) or not name.strip() or len(name.strip()) > 60:
                     raise ValueError("请输入 1 至 60 个字符的分组名称。")
-                if params.get("entry") is not None:
-                    self._move(layout, params["entry"], group_id)
                 layout["groups"].append({"id": group_id, "name": name.strip()})
-            elif method == "sidebar.move":
+            elif method in {"sidebar.move", "sidebar.move_many"}:
                 if group_id is not None and not any(group["id"] == group_id for group in layout["groups"]):
                     raise ValueError("分组已不可用，请重新选择。")
-                self._move(layout, params.get("entry"), group_id)
+                if not entries:
+                    raise ValueError("请选择要移动的条目。")
             elif method == "sidebar.pin_project":
                 if not isinstance(params.get("path"), str) or not isinstance(params.get("pinned"), bool):
                     raise ValueError("请选择有效的项目和置顶状态。")
@@ -131,7 +131,12 @@ class DesktopSidebar:
                     project["pinned_at"] = 0
             else:
                 raise ValueError("不支持的侧栏操作。")
-            saved = self.store.put_state(SIDEBAR_STATE, layout, expected_revision=snapshot["revision"])
+            for entry in entries:
+                if "from_group_id" in params and layout["chats"].get(entry["id"]) != params["from_group_id"]:
+                    raise ValueError("对话分组已变化，请重新选择。")
+                self._move(layout, entry, group_id)
+            include_chats = [entry["id"] for entry in entries if group_id and entry["kind"] == "chat"]
+            saved = self.store.put_state(SIDEBAR_STATE, layout, expected_revision=snapshot["revision"], include_chats=include_chats)
             result = {"value": layout, "revision": saved["revision"]}
             log.info("sidebar_layout_saved action=%s group=%s revision=%s", method, group_id or "", saved["revision"])
             self.service.publish({"event": "sidebar_changed", "data": result})

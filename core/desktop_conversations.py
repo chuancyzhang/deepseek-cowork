@@ -364,12 +364,17 @@ class ConversationActions:
                     if (path and not meta.get("team_space_required") and meta.get("workspace_source") not in {"chat", "team_space"}
                             and self.config._project_key(path) in matched_paths):
                         identities.append(record["id"])
-            return self.store.summarize_conversations(self.storage.list_conversation_summaries(conversation_ids=identities))
+            records = self.storage.list_conversation_summaries(conversation_ids=identities)
+            order = {cid: idx for idx, cid in enumerate(dict.fromkeys(identities))}
+            records.sort(key=lambda row: (row["meta"].get("sidebar_visibility") == "schedule_only", order[row["id"]]))
+            return self.store.summarize_conversations(records[:min(200, max(1, int(p.get("limit", 50))))])
         if method in {"conversation.pin", "conversation.restore", "conversation.delete", "conversation.preferences"}:
             with self.service.lock:
                 record = self.record(cid)
                 if method == "conversation.pin":
                     patch = {"pinned": bool(p.get("pinned"))}
+                    if patch["pinned"] and record["meta"].get("sidebar_visibility") == "schedule_only":
+                        patch["sidebar_visibility"] = "visible"
                 elif method == "conversation.restore":
                     patch = {"archived": False, "deleted_at": None}
                 elif method == "conversation.delete":
@@ -520,7 +525,7 @@ class ConversationActions:
 
 
 class ConversationRuntime:
-    methods = frozenset(['conversation.create', 'conversation.list', 'conversation.get', 'conversation.rename', 'conversation.archive', 'conversation.receipt', 'conversation.send', 'conversation.stop', 'conversation.steer', 'draft.save', 'view.save', 'view.get', 'interaction.respond'])
+    methods = frozenset(['conversation.create', 'conversation.list', 'conversation.get', 'conversation.rename', 'conversation.promote_sidebar', 'conversation.archive', 'conversation.receipt', 'conversation.send', 'conversation.stop', 'conversation.steer', 'draft.save', 'view.save', 'view.get', 'interaction.respond'])
 
     def __init__(self, *, config, storage, store, state, files, actions, sidebar, publish, start, view, request, model_usage):
         self.config, self.storage, self.store, self.state = config, storage, store, state
@@ -559,10 +564,15 @@ class ConversationRuntime:
                     root.mkdir(parents=True, exist_ok=True)
                 meta = {"workspace_dir": str(root), "workspace_path": str(root),
                         "workspace_source": "project" if selected else "chat", "desktop": True}
+                scheduled = p.get("scheduled_run")
+                if scheduled:
+                    meta.update(sidebar_visibility="schedule_only", automation_initial_run_id=scheduled["run_id"],
+                                automation_run_history_id=scheduled["history_id"])
                 if project and len(project.get("workspace_roots", [])) > 1:
                     meta["workspace_roots"] = project["workspace_roots"]
                 self.storage.upsert_conversation(cid, title="新对话", meta=meta)
-            self.store.put_state("last_conversation", cid)
+            if not scheduled:
+                self.store.put_state("last_conversation", cid)
             return self.conversation(cid)
         if method == "conversation.list":
             return self.sidebar.conversation_page(
@@ -571,14 +581,25 @@ class ConversationRuntime:
         if method == "conversation.get":
             self.store.put_state("last_conversation", cid)
             return self.conversation(cid, before=p.get("before"), limit=p.get("limit", 80))
-        if method == "conversation.rename":
+        if method == "conversation.promote_sidebar":
             if not self.storage.has_conversation(cid):
                 raise ValueError("对话不存在。")
+            with self.storage._connect() as db:
+                self.storage.include_in_sidebar(db, cid)
+            self.publish({"event": "conversation_changed", "conversation_id": cid})
+            return {"saved": True}
+        if method == "conversation.rename":
             title = str(p.get("title") or "").strip()[:200]
             if not title:
                 raise ValueError("请输入对话标题。")
-            self.storage.upsert_conversation(cid, title=title)
-            self.storage.update_conversation_meta(cid, {"manual_title": True})
+            with self.storage._connect() as db:
+                changed = db.execute("""UPDATE conversations SET title=?, updated_at=?,
+                    meta=json_set(COALESCE(meta,'{}'),'$.manual_title',json('true')) WHERE id=?""",
+                    (title, int(time.time()), cid)).rowcount
+                if not changed:
+                    raise ValueError("对话不存在。")
+                self.storage.include_in_sidebar(db, cid)
+            self.publish({"event": "conversation_changed", "conversation_id": cid})
             return {"saved": True}
         if method == "conversation.archive":
             if any(r["conversation_id"] == cid for r in self.store.active_runs()):
@@ -749,7 +770,13 @@ class ConversationRuntime:
             message["meta"].pop("enterprise_context_identity", None)
             if origin:
                 message["meta"]["enterprise_context_identity"] = origin
-            return self.request_agent({"action": "steer_message", "session_id": cid, "expected_turn_id": p["run_id"], "message": message})
+            result = self.request_agent({"action": "steer_message", "session_id": cid, "expected_turn_id": p["run_id"], "message": message})
+            if result.get("accepted") or result.get("message_committed"):
+                with self.storage._connect() as db:
+                    changed = self.storage.include_in_sidebar(db, cid)
+                if changed:
+                    self.publish({"event": "conversation_changed", "conversation_id": cid})
+            return result
         if method == "interaction.respond":
             # The shared interaction service also checks the request identity.
             from core.interaction import interaction_service, parse_interaction_reply

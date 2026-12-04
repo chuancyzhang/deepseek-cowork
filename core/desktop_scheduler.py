@@ -6,7 +6,8 @@ import threading
 import time
 import uuid
 
-from core.favorites_manager import advance_favorite_schedule, favorite_effective_prompt, make_favorite_run_record, normalize_favorite_run_record, FAVORITE_RUN_GRACE_SECONDS
+from core.conversation_drafts import saved_composer
+from core.favorites_manager import advance_favorite_schedule, favorite_effective_prompt, make_favorite_run_record, retain_favorite_runs, FAVORITE_RUN_GRACE_SECONDS
 
 log = logging.getLogger("desktop.scheduler")
 
@@ -19,6 +20,43 @@ class DesktopScheduler:
         self.starting = set()
         self.thread = threading.Thread(target=self.loop, name="desktop-scheduler", daemon=True)
 
+    def initialize_history(self):
+        rows = self.s.config.get_favorite_run_history()
+        self.save_history(rows)
+        marker = "migration:schedule_sidebar_v1"
+        with self.s.storage._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM desktop_view_state WHERE key=?", (marker,)).fetchone():
+                return
+            layout = db.execute("SELECT value FROM desktop_view_state WHERE key='sidebar_layout'").fetchone()
+            grouped = json.loads(layout[0]).get("chats", {}) if layout else {}
+            hidden = 0
+            for record in self.s.config.get_favorite_run_history():
+                cid = record["session_id"]
+                if not cid or not record["scheduled_at"] or record["trigger_source"] != "scheduler" or cid in grouped:
+                    continue
+                row = db.execute("SELECT meta FROM conversations WHERE id=?", (cid,)).fetchone()
+                if not row:
+                    continue
+                meta = json.loads(row[0] or "{}")
+                if any(meta.get(key) for key in ("pinned", "manual_title", "archived", "sidebar_visibility")):
+                    continue
+                draft = db.execute("SELECT value FROM desktop_view_state WHERE key=?", ("draft:" + cid,)).fetchone()
+                value = json.loads(draft[0]) if draft else {}
+                if value.get("text", "").strip() or value.get("attachments") or saved_composer(meta):
+                    continue
+                # Only the original scheduler submission may be present.
+                if db.execute("""SELECT 1 FROM messages WHERE conversation_id=? AND role='user' AND
+                        id != COALESCE((SELECT message_id FROM desktop_runs WHERE id=? AND conversation_id=?), '') LIMIT 1""",
+                        (cid, record["run_id"], cid)).fetchone():
+                    continue
+                db.execute("""UPDATE conversations SET meta=json_set(meta,'$.sidebar_visibility','schedule_only',
+                    '$.automation_initial_run_id',?,'$.automation_run_history_id',?) WHERE id=?""",
+                    (record["run_id"], record["id"], cid))
+                hidden += 1
+            db.execute("INSERT INTO desktop_view_state(key,value) VALUES(?, 'true')", (marker,))
+            log.info("scheduled_sidebar_migrated count=%s", hidden)
+
     def start(self):
         self.thread.start()
 
@@ -29,7 +67,16 @@ class DesktopScheduler:
 
     def record(self, claim):
         history = self.s.config.get_favorite_run_history()
-        self.s.config.set_favorite_run_history([claim["record"], *[item for item in history if item["id"] != claim["record"]["id"]]])
+        rows = [claim["record"].copy(), *[item for item in history if item["id"] != claim["record"]["id"]]]
+        self.save_history(rows)
+
+    def save_history(self, rows):
+        states = self.s.automations.delivery_states(rows)
+        merged = [{**row, **states.get(row["id"], {})} for row in rows]
+        retained = retain_favorite_runs(merged)
+        if retained != self.s.config.get_favorite_run_history():
+            self.s.config.set_favorite_run_history(retained)
+            self.s.publish({"event": "schedule_changed"})
 
     def receipt(self, claim):
         record = claim["record"]
@@ -87,7 +134,8 @@ class DesktopScheduler:
             self.record(claim)
             self.starting.add(key)
         try:
-            conversation = self.s.dispatch("conversation.create", {"workspace_dir": favorite.get("workspace_dir") if favorite.get("execution_mode") == "workspace" else None})
+            conversation = self.s.dispatch("conversation.create", {"scheduled_run": {"history_id": record["id"], "run_id": run_id} if scheduled_at else None,
+                "workspace_dir": favorite.get("workspace_dir") if favorite.get("execution_mode") == "workspace" else None})
             cid = conversation["id"]
             self.s.storage.upsert_conversation(cid, title=favorite["name"])
             self.s.storage.update_conversation_meta(cid, {"selected_skill_names": favorite.get("skill_names") or [],
@@ -125,21 +173,23 @@ class DesktopScheduler:
         return self.receipt(claim)
 
     def reconcile(self):
-        with self.s.storage._connect() as db:
-            claims = [(row[0], json.loads(row[1])) for row in db.execute("SELECT key,value FROM desktop_view_state WHERE key LIKE 'schedule:%'")]
         history = {item["id"]: item for item in self.s.config.get_favorite_run_history()}
+        with self.s.storage._connect() as db:
+            claims = [(row[0], json.loads(row[1])) for row in db.execute("""
+                SELECT key,value FROM desktop_view_state WHERE key LIKE 'schedule:%'
+                AND (json_extract(value, '$.done')=0 OR json_extract(value, '$.record.id') IN
+                     (SELECT value FROM json_each(?)))""", (json.dumps(list(history)),))]
+        pending = []
+        # Recover completed receipts only while their history entries are retained.
         for key, claim in claims:
             if key in self.starting:
                 continue
-            if claim["done"]:
-                # Recover the history projection after a crash between claim and config writes.
-                # Do not resurrect records already removed by the history retention limit.
-                previous = history.get(claim["record"]["id"])
-                if previous is not None and previous != normalize_favorite_run_record(claim["record"]):
-                    self.record(claim)
-                    log.info("automation_history_recovered task=%s run=%s", claim["record"]["favorite_id"], claim.get("run_id"))
-                    self.s.publish({"event": "schedule_changed"})
-                continue
+            if not claim["done"]:
+                pending.append((key, claim))
+            elif claim["record"]["id"] in history:
+                history[claim["record"]["id"]] = claim["record"]
+        self.save_history(history.values())
+        for key, claim in pending:
             run = self.s.store.get_run(claim["run_id"])
             if run and run["status"] in {"queued", "running", "stopping"}:
                 continue

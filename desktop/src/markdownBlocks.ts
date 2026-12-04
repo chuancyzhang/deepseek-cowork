@@ -19,6 +19,11 @@ export function plainFence(text:string) {
   return {source,markdown:opening[0]+'snippet\n'+(closing?marker:'')};
 }
 
+type SyntaxNode = {type:string; children?:readonly SyntaxNode[]};
+function hasDefinition(node:SyntaxNode):boolean {
+  return node.type==='definition' || node.type==='footnoteDefinition' || Boolean(node.children?.some(hasDefinition));
+}
+
 /** Split only between top-level syntax nodes. A growing list/fence/table keeps its opening block. */
 export class MarkdownBlocks {
   private prefix:TextBlock[]=[];
@@ -26,26 +31,45 @@ export class MarkdownBlocks {
   private checked=0;
   private sharedDefinitions=false;
 
-  read(text:string):TextBlock[] {
-    const appended=text.startsWith(this.previous);
-    if(!appended) {this.prefix=[];this.checked=0;this.sharedDefinitions=false;}
-    // Definitions anywhere in a document can resolve earlier inline references or footnotes.
-    if(!this.sharedDefinitions) this.sharedDefinitions=/\]:/.test(text.slice(appended?Math.max(0,this.previous.length-2):0));
+  read(text:string, streaming=false):TextBlock[] {
+    if(!text.startsWith(this.previous) || (this.sharedDefinitions && !streaming)) {
+      this.prefix=[];this.checked=0;this.sharedDefinitions=false;
+    }
     this.previous=text;
     if(this.sharedDefinitions)return [{offset:0,text}];
     const last=this.prefix.at(-1);
     let start=last ? last.offset+last.text.length : 0;
-    if(text.length-start>target*2 && text.length-this.checked>=target) {
+    const tail=text.slice(start);
+    const split=tail.length>target*2 && text.length-this.checked>=target;
+    // While streaming, inspect syntax at the same cadence as splitting. The final
+    // pass also resolves a definition completed by the last few characters.
+    if(split || (!streaming && last)) {
       this.checked=text.length;
-      const tail=text.slice(start),base=start;
-      // Plain paragraphs are common in long transcripts and have no nested syntax.
-      if(plainFence(tail)!==undefined)return [...this.prefix,{offset:start,text:tail}];
-      const offsets: Iterable<number> = /^[\p{L}\p{N}\p{Z}\r\n，。！？、；：]+$/u.test(tail) && !/\n[ \t]/.test(tail)
-        ? Array.from(tail.matchAll(/\n\n+(?=\S)/g),m=>m.index+m[0].length)
-        : parser.parse(tail).children.map(node=>node.position!.start.offset!);
-      for(const offset of offsets) if(base+offset-start>=target) {
-        this.prefix.push({offset:start,text:text.slice(start,base+offset)});
-        start=base+offset;
+      const base=start;
+      if(plainFence(tail))return [...this.prefix,{offset:start,text:tail}];
+      const plain=/^[\p{L}\p{N}\p{Z}\r\n，。！？、；：]+$/u.test(tail) && !/\n[ \t]/.test(tail);
+      const tree=plain ? undefined : parser.parse(tail);
+      if(tree && tail.includes(']:') && hasDefinition(tree)) {
+        this.sharedDefinitions=true;
+        return [{offset:0,text}];
+      }
+      const cut=(offset:number,force=false)=>{
+        const end=base+offset;
+        if(end>start && (force || end-start>=target)) {
+          this.prefix.push({offset:start,text:text.slice(start,end)});
+          start=end;
+        }
+      };
+      if(tree) {
+        let afterLongCode=false;
+        for(const node of tree.children) {
+          const position=node.position!;
+          const longCode=node.type==='code' && position.end.offset!-position.start.offset!>=8192;
+          cut(position.start.offset!,longCode || afterLongCode);
+          afterLongCode=longCode;
+        }
+      } else {
+        for(const match of tail.matchAll(/\n\n+(?=\S)/g))cut(match.index+match[0].length);
       }
     }
     return [...this.prefix,{offset:start,text:text.slice(start)}];

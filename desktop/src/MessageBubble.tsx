@@ -8,7 +8,7 @@ import {agentRecords, agentTools} from './subagents';
 import type { FileReference, Message, TurnFile } from './types';
 import {FileSummary} from './WorkspaceChanges';
 import { messageText, toolErrorText, messageTime, replyParts, elapsedTime, thinkingTime, formatDuration, type TurnTiming, type QuestionRecord } from './runtime';
-import {useHostField} from './host/context';
+import {useDisclosure} from './host/context';
 import {videoPathKey} from './host/videoTasks';
 import InlineVisualization from './InlineVisualization';
 import { markdownFilePath, markdownUrl, messageAttachments, remarkFileReferences } from './attachments';
@@ -152,7 +152,7 @@ const MarkdownPart=memo(function MarkdownPart({text,onFile,files=emptyFiles,stre
 
 export function Markdown(props:MarkdownProps) {
   const projection=useMemo(()=>new MarkdownBlocks(),[props.previewScope]);
-  const blocks=useMemo(()=>projection.read(props.text),[projection,props.text]);
+  const blocks=useMemo(()=>projection.read(props.text,props.streaming),[projection,props.text,props.streaming]);
   return <>{blocks.map((block,index)=>
     <WindowRow key={block.offset} block={block.offset} virtual={blocks.length>1}
       eager={index===0} estimate={Math.max(50,block.text.length/50*22)}>
@@ -161,7 +161,7 @@ export function Markdown(props:MarkdownProps) {
 }
 
 function Disclosure({ title, children, stateKey, kind = 'tool-entry' }: { title: React.ReactNode; children: React.ReactNode; stateKey: string; kind?: string }) {
-  const [open, setOpen] = useHostField('disclosure:' + stateKey, false);
+  const [open, setOpen] = useDisclosure<boolean>('disclosure:' + stateKey, false);
   const Chevron = open ? ChevronDown : ChevronRight;
   return <details className={kind} open={open} onToggle={event => {if (open !== event.currentTarget.open) setOpen(event.currentTarget.open);}}><summary>{title}<Chevron size={13} aria-hidden="true"/></summary>{open && children}</details>;
 }
@@ -172,7 +172,7 @@ function MessageTimestamp({createdAt}: {createdAt?: number}) {
 }
 
 function ViewedImages({cid, callId, images, onFile, onDetails}: {cid: string; callId: string; images: {path: string; name: string}[]; onFile: (path: string) => void; onDetails: () => void}) {
-  const [open, setOpen] = useHostField('viewed-images:' + cid + ':' + callId, false);
+  const [open, setOpen] = useDisclosure<boolean>('viewed-images:' + cid + ':' + callId, false);
   return <div className="process-step tool-step viewed-images"><ImageIcon className="timeline-node" size={14}/>
     <div className="viewed-images-heading"><button className="process-tool" aria-expanded={open} onClick={() => setOpen(!open)}><span>已查看 {images.length} 张图片</span>{open ? <ChevronDown size={13}/> : <ChevronRight size={13}/>}</button><button className="text-link" onClick={onDetails}>详情</button></div>
     {open && <ImageAttachments cid={cid} files={images} onOpen={onFile}/>}
@@ -313,16 +313,19 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
     return seconds == null ? null : <small className="process-duration">{formatDuration(seconds)}</small>;
   }
   // A recorded run end starts a fresh disclosure choice, including after a background run.
-  const [expanded, setExpanded] = useHostField<boolean | null>('reply:' + cid + ':' + messages[0].id + (timing?.end != null ? ':finished' : ''), null);
+  const [expanded, setExpanded] = useDisclosure<boolean | null>('reply:' + cid + ':' + messages[0].id + (timing?.end != null ? ':finished' : ''), null);
   const task = activeRun && reviewTask?.run_id === activeRun ? reviewTask : undefined;
-  useEffect(() => {if (running && !task && expanded === null) setExpanded(true);}, [running, task, expanded, setExpanded]);
+  const sawRunning=useRef(false);
+  useEffect(()=>{if(running && !task)sawRunning.current=true;},[running,task]);
+  const currentTurn=messages[0].meta?.turn_id || messages[0].meta?.ui_turn_id;
+  const autoOpen=timing?.end==null && !task && (running || sawRunning.current || Boolean(interactionRun && currentTurn===interactionRun));
   const previousTask = useRef(task);
   useEffect(() => {
     if (previousTask.current && !task) setExpanded(null);
     previousTask.current = task;
   }, [task, setExpanded]);
   const pending = Boolean(interactionRun) && questions.some(question => !question.outcome && question.runId === interactionRun);
-  const open = pending || (expanded ?? (running && !task));
+  const open = pending || (expanded ?? autoOpen);
   const status = running ? statusLabel : stopped ? '已停止' : durationLabel ? '' : '执行过程';
   const summary = <>
     {running ? status === '等待你的回答' ? <CircleHelp size={14} aria-hidden="true"/>

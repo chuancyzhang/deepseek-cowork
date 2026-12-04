@@ -188,6 +188,7 @@ class DesktopStore:
                 );
                 CREATE INDEX IF NOT EXISTS desktop_runs_conversation
                     ON desktop_runs(conversation_id, created_at);
+                CREATE INDEX IF NOT EXISTS desktop_run_message ON desktop_runs(conversation_id,message_id);
                 CREATE INDEX IF NOT EXISTS desktop_question_pos ON messages(conversation_id,position) WHERE role='user';
                 CREATE INDEX IF NOT EXISTS desktop_completed_task ON messages(conversation_id,json_extract(meta,'$.task_id'))
                     WHERE json_extract(meta,'$.kind')='tool_completion';

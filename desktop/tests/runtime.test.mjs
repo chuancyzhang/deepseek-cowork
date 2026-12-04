@@ -452,6 +452,24 @@ test('long Markdown retains completed block identity, global offsets and shared 
   assert.equal(plainFence('~~~python\n'+source+'~~~\n还有正文'),undefined);
 });
 
+test('technical Markdown stays split while actual nested and multiline definitions resolve across blocks',()=>{
+  const prefix='## Notes\n\n- Read `x` and [guide][ref].\n\n'.repeat(320);
+  const code='~~~ts\n'+('type Map = { [key: string]: number };\n').repeat(320)+'~~~\n';
+  const blocks=new MarkdownBlocks();
+  const before=blocks.read(prefix,true);
+  const mixed=prefix+code+'\nAn inline [ERROR]: sample.\n';
+  assert.ok(before.length>1);
+  assert.equal(blocks.read(mixed,true)[0],before[0]);
+  assert.ok(blocks.read(mixed,false).some(block=>plainFence(block.text)?.source.startsWith('type Map')));
+  for(const definition of ['[ref]:/target','> [ref]:\n>   /target','[^note]: footnote']) {
+    const next=new MarkdownBlocks();
+    next.read(mixed,true);
+    const complete=mixed+'\n'+definition;
+    next.read(complete,true);
+    assert.deepEqual(next.read(complete,false),[{offset:0,text:complete}]);
+  }
+});
+
 test('history spans replace covered stream deltas while retaining newer output and speed',()=>{
   const base={type:'history_usage',data:{input:12,output:3,cached:0,cacheInput:0,count:1,speed:{at:1,rate:3}}};
   const start={type:'observability',sequence:1,run_id:'r',created_at:3,data:{type:'provider_request_start',request_id:'req'}};

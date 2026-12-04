@@ -53,7 +53,7 @@ export default function BuiltinWorkbench() {
     historyUndo, setHistoryUndo, olderLoading, pluginPreview, themeCandidate, setThemeCandidate, themePreview,
     setThemePreview, usageOpen, setUsageOpen, usageView, setUsageView, selectedSkills, showSkills, rename, setRename, title, setTitle,
     scroll, nearBottom, composer, selectedId, registerEditorFlush, theme, registerLeave, active, error, confirm,
-    setDraft, setAttachments, refreshList, moreConversations, loadOlder, pageHistory, jumpHistory, alignReading, trackReading, onMessageAction, onMessageFile, addProject,
+    setDraft, setAttachments, refreshList, moreConversations, loadOlder, pageHistory, jumpHistory, returnToLatest, following, alignTail, alignReading, trackReading, onMessageAction, onMessageFile, addProject,
     conversationAction, projectAction, saveView, refreshFiles, switchConversation, newConversation, send, stop,
     recoverSend, ensureConversation, preferences, attach, browseLibrary, addLibraryReference, openReview,
     activateFile, openFile, saveEditor, reloadFile, saveCopy, changeEditor, closeEditor, createDocument, goRoute,
@@ -62,8 +62,6 @@ export default function BuiltinWorkbench() {
   const sidebarTools = useCallback((target: HTMLDivElement | null) => {host.set('navigation:sidebarTools', target);}, [host]);
   const [historyOrigin] = useHostField('history:origin', '');
   const [showHistory, setShowHistory] = useState(false);
-  const [awayFromTail,setAwayFromTail]=useState(false);
-  useEffect(()=>setAwayFromTail(false),[current?.id]);
   type DirectoryPage = {items:{id:string;text:string}[];before:number|null};
   const [directory,setDirectory]=useState<DirectoryPage>({items:[],before:null});
   const directoryGeneration=useRef(0);
@@ -136,7 +134,7 @@ export default function BuiltinWorkbench() {
     const viewport = scroll.current;
     if (!viewport || !hasMessages || !chatVisible) return;
     const follow = () => {
-      if (nearBottom.current && viewport.clientHeight) viewport.scrollTop = viewport.scrollHeight;
+      if (nearBottom.current) alignTail();
       else alignReading();
     };
     follow();
@@ -367,13 +365,10 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
           onOpenFile={onMessageFile}
           onSave={async target => setSettings(await call('settings.context', {target_tokens: target}))}
         /></div>}
-        {(current?.has_newer || awayFromTail) && <button className="history-latest" onClick={()=>{
-          void jumpHistory();setAwayFromTail(false);
-        }}>回到最新</button>}
+        {(current?.has_newer || !following) && <button className="history-latest" onClick={returnToLatest}>回到最新</button>}
         <div className="message-scroll chat-reading-content" ref={scroll} onScroll={event=>{
           const el=event.currentTarget, remaining=el.scrollHeight-el.scrollTop-el.clientHeight;
-          nearBottom.current=!current?.has_newer && remaining<120;
-          setAwayFromTail(!nearBottom.current);trackReading();
+          trackReading(!current?.has_newer && remaining<120);
           if(!olderLoading && el.scrollHeight>el.clientHeight) {
             if(el.scrollTop<el.clientHeight*.6 && current?.has_more)void pageHistory('older');
             else if(remaining<el.clientHeight*.6 && current?.has_newer)void pageHistory('newer');

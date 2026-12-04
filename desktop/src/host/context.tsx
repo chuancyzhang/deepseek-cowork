@@ -12,6 +12,13 @@ export function useHostField<T>(key:string,initial:T|(()=>T)):[T,(value:Update<T
   const value=useSyncExternalStore(subscribe,read,read);
   return [value,useCallback((next:Update<T>)=>{host.set(key,next);},[host,key])];
 }
+/** Disclosure defaults are read without allocating a store entry for every mounted row. */
+export function useDisclosure<T extends boolean|null>(key:string, initial:T):[T,(value:T)=>void] {
+  const host=useHost();
+  const read=useCallback(()=>host.values.has(key) ? host.values.get(key) as T : initial,[host,key,initial]);
+  const subscribe=useCallback((listener:()=>void)=>host.subscribe(key,listener),[host,key]);
+  return [useSyncExternalStore(subscribe,read,read),useCallback((value:T)=>{host.set(key,value);},[host,key])];
+}
 export function useSessionField<T>(field:string,initial:T|(()=>T)):[T,(value:Update<T>)=>void] {
   const host=useHost(),[id]=useHostField('navigation:selected','');
   const [value]=useHostField(host.sessionKey(field,id),initial);

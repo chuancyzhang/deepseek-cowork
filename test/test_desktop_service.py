@@ -1013,14 +1013,43 @@ class DesktopHistoryProjectionTests(unittest.TestCase):
         journal = SimpleNamespace(display_events=lambda db,cid,rid,compact:
             [{"sequence":i+1,"payload":e} for i,e in enumerate(first if rid=="first" else [{"type":"final"}])])
         history = TurnFileStore(root)
-        service = SimpleNamespace(storage=self.storage,state=SimpleNamespace(runtime_journal=journal),
+        service = SimpleNamespace(usage_checkpoint=None,storage=self.storage,state=SimpleNamespace(runtime_journal=journal),
             files=SimpleNamespace(history_store=lambda:history,workspace_paths=lambda cid:(root,[root]),
                                   display_file_references=DesktopFiles.display_file_references))
-        summary = ConversationRuntime.usage_summary(service,"chat")
+        from unittest.mock import Mock
+        journal.display_events = Mock(wraps=journal.display_events)
+        service.files.display_file_references = Mock(wraps=service.files.display_file_references)
+        def summary_for_chat():
+            journal.display_events.reset_mock()
+            return ConversationRuntime.usage_summary(service,"chat")
+        summary = summary_for_chat()
         base = summary["events"][0]["data"]
         self.assertEqual((base["input"],base["output"],base["speed"]["rate"]),(17,2,1))
         self.assertEqual(summary["events"][1]["data"]["context_usage"]["total"],23)
         self.assertEqual(summary["files"],[{"path":str(root/"report.pdf"),"name":"report.pdf"}])
+        self.assertEqual(summary_for_chat(),summary)
+        self.assertEqual([call.args[2] for call in journal.display_events.call_args_list],["last"])
+        self.assertEqual(service.files.display_file_references.call_count,1)
+
+        extra = {"path":str(root/"confirmed.pdf"),"name":"confirmed.pdf"}
+        history.references("chat","m3",[extra])
+        self.store.accept({"conversation_id":"chat","request_id":"next","message_id":"u-next","content":"继续","display_text":"继续"})
+        updated = summary_for_chat()
+        self.assertEqual(updated["latest"],"next")
+        self.assertEqual([call.args[2] for call in journal.display_events.call_args_list],["last","next"])
+        self.assertEqual(updated["files"],[extra,*summary["files"]])
+        self.assertEqual(updated["events"][0],summary["events"][0])
+        self.assertEqual(service.files.display_file_references.call_count,1)
+
+        from core.conversation_integrity import canonical_ledger_messages_hash
+        current = self.storage.get_messages("chat")
+        self.storage.rewrite_conversation_safely("chat",[m for m in current if m["id"] not in {"u-first","m1","m3"}],
+            expected_messages_hash=canonical_ledger_messages_hash(current),
+            expected_revision=self.storage.get_conversation_record("chat")["meta"].get("history_save_revision",0))
+        rewritten = summary_for_chat()
+        self.assertEqual(rewritten["files"],[])
+        self.assertEqual(rewritten["events"][0]["data"]["count"],0)
+
 
     def test_direct_windows_and_question_directory_share_ledger_positions(self):
         around = self.service.conversation("chat", around="m50", limit=10)

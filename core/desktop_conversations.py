@@ -6,6 +6,7 @@ import copy
 from contextlib import suppress
 import hashlib
 import json
+from dataclasses import dataclass, field
 from datetime import datetime
 from math import ceil
 import logging
@@ -528,6 +529,19 @@ class ConversationActions:
         raise ValueError("不支持的会话操作。")
 
 
+@dataclass
+class UsageCheckpoint:
+    """One open panel's historical prefix. Never store the mutable latest run in the totals."""
+    key: tuple
+    run_position: int = -1
+    message_position: int = -1
+    ref_rowid: int = 0
+    totals: dict = field(default_factory=lambda: dict(input=0, output=0, cacheInput=0, cached=0, count=0))
+    recent: dict = field(default_factory=dict)
+    last_speed: dict | None = None
+    files: dict = field(default_factory=dict)
+
+
 class ConversationRuntime:
     methods = frozenset(['conversation.create', 'conversation.list', 'conversation.get', 'conversation.questions', 'conversation.usage', 'conversation.rename', 'conversation.promote_sidebar', 'conversation.archive', 'conversation.receipt', 'conversation.send', 'conversation.stop', 'conversation.steer', 'draft.save', 'view.save', 'view.get', 'interaction.respond'])
 
@@ -541,23 +555,33 @@ class ConversationRuntime:
         self.model_usage = model_usage
         self.public_run = lambda run: {key: run[key] for key in ("id", "conversation_id", "message_id", "status", "error")} if run else None
         self.ledger = state.runtime_journal.ledger
+        self.usage_checkpoint = None
 
     def usage_summary(self, cid):
         # This read is requested only by the open usage panel. Keep provider usage,
         # request boundaries and speed weights; no historical output text crosses IPC.
         from core.runtime_ledger import stream_weight
         events = []
-        totals = {"input":0,"output":0,"cacheInput":0,"cached":0,"count":0}
-        recent = {}
-        last_speed = None
-        files = {}
+        root, roots = self.files.workspace_paths(cid)
         with self.storage._connect() as db:
+            db.execute("ATTACH DATABASE ? AS turn_files",(str(self.files.history_store().path),))
             db.execute("BEGIN")
-            runs = db.execute("SELECT r.id FROM desktop_runs r JOIN messages m ON m.id=r.message_id "
-                              "AND m.conversation_id=r.conversation_id WHERE r.conversation_id=? ORDER BY r.created_at",(cid,))
-            run_ids = [row[0] for row in runs]
-            latest = run_ids[-1] if run_ids else None
-            for rid in run_ids:
+            revision = db.execute("SELECT json_extract(meta,'$.history_save_revision') FROM conversations WHERE id=?",
+                                  (cid,)).fetchone()[0]
+            key = (cid, revision, root, tuple(roots))
+            previous = self.usage_checkpoint
+            checkpoint = UsageCheckpoint(key) if previous is None or previous.key != key else previous
+            # Work on private copies so simultaneous reads cannot double-count or publish partial results.
+            totals, recent = checkpoint.totals.copy(), checkpoint.recent.copy()
+            last_speed, run_position = checkpoint.last_speed, checkpoint.run_position
+            runs = db.execute("SELECT m.position,r.id FROM messages m CROSS JOIN desktop_runs r "
+                              "ON r.conversation_id=m.conversation_id AND r.message_id=m.id "
+                              "WHERE m.conversation_id=? AND m.role='user' AND m.position>? ORDER BY m.position",
+                              (cid,run_position)).fetchall()
+            latest = runs[-1][1] if runs else None
+            for position, rid in runs:
+                if rid != latest:
+                    run_position = position
                 counted = set()
                 request = None
                 for record in self.state.runtime_journal.display_events(db,cid,rid,True):
@@ -582,8 +606,8 @@ class ConversationRuntime:
                         events.append(sample)
                         continue
                     if kind == "history_text" and request:
-                        key = "thinking" if data["kind"] == "thinking" else "content"
-                        request[key] = data["weight"] if data["kind"] == "content_snapshot" else request[key]+data["weight"]
+                        weight_field = "thinking" if data["kind"] == "thinking" else "content"
+                        request[weight_field] = data["weight"] if data["kind"] == "content_snapshot" else request[weight_field]+data["weight"]
                         if request["first"] is None:
                             request["first"] = data.get("first_output")
                     elif kind == "observability":
@@ -611,27 +635,48 @@ class ConversationRuntime:
                                 if tokens and (last_speed is None or last_speed["at"]<=at):
                                     last_speed={"at":at,"rate":tokens/(at-request["first"])}
                             request=None
-            with self.files.history_store().connect() as refs_db:
-                refs = {row[0]:json.loads(row[1]) for row in refs_db.execute("SELECT message,value FROM refs WHERE cid=?", (cid,))}
-            root, roots = self.files.workspace_paths(cid)
-            for row in db.execute("SELECT id,role,CASE WHEN role='user' THEN meta END, "
-                                  "CASE WHEN role='assistant' AND instr(content,'.')>0 THEN content END FROM messages "
-                                  "WHERE conversation_id=? AND role IN ('user','assistant') AND NOT coalesce(json_extract(meta,'$.hidden'),0) "
-                                  "AND NOT coalesce(json_extract(meta,'$.ui_hidden'),0) AND NOT coalesce(json_extract(meta,'$.context_hidden'),0) "
-                                  "ORDER BY position", (cid,)):
-                meta = json.loads(row[2] or "{}")
-                entries = refs.get(row[0],[]) if row[1]=="assistant" else meta.get("desktop_attachments",
-                          [{"path":path} for path in meta.get("user_added_files",[])])
-                if row[1]=="assistant" and not entries and row[3]:
-                    entries = self.files.display_file_references({"content": row[3]}, root, roots)
-                for item in entries or []:
-                    if path := item.get("path"):
-                        key = os.path.normcase(path)
-                        files.pop(key,None)
-                        files[key] = {"path":path,"name":item.get("name") or os.path.basename(path)}
+            files = checkpoint.files.copy()
+            message_position = checkpoint.message_position
+            visible = (" AND NOT coalesce(json_extract(m.meta,'$.hidden'),0)"
+                       " AND NOT coalesce(json_extract(m.meta,'$.ui_hidden'),0)"
+                       " AND NOT coalesce(json_extract(m.meta,'$.context_hidden'),0)")
+            def remember(position, entries):
+                for index, item in enumerate(entries or []):
+                    path = item.get("path")
+                    if path:
+                        normalized = os.path.normcase(path)
+                        if normalized not in files or position >= files[normalized][0]:
+                            files[normalized] = (position,index,{"path":path,"name":item.get("name") or os.path.basename(path)})
+
+            new_messages = db.execute("SELECT m.position,m.role,CASE WHEN m.role='user' THEN m.meta END,"
+                "CASE WHEN m.role='assistant' AND f.value IS NULL AND instr(m.content,'.')>0 THEN m.content END,f.value "
+                "FROM messages m LEFT JOIN turn_files.refs f ON f.cid=m.conversation_id AND f.message=m.id "
+                "WHERE m.conversation_id=? AND m.position>? AND m.role IN ('user','assistant')" + visible +
+                " ORDER BY m.position", (cid,message_position))
+            for position, role, metadata, content, references in new_messages:
+                message_position = position
+                if role == "user":
+                    meta = json.loads(metadata or "{}")
+                    entries = meta.get("desktop_attachments",[{"path":path} for path in meta.get("user_added_files",[])])
+                elif references:
+                    entries = json.loads(references)
+                else:
+                    entries = self.files.display_file_references({"content":content},root,roots) if content else []
+                remember(position,entries)
+            # Opening an older message can confirm a new file. INSERT OR REPLACE on refs
+            # allocates a new rowid, so only inspect references changed since our previous read.
+            ref_rowid = db.execute("SELECT coalesce(max(rowid),0) FROM turn_files.refs").fetchone()[0]
+            if checkpoint.message_position >= 0 and ref_rowid != checkpoint.ref_rowid:
+                changes = db.execute("SELECT m.position,f.value FROM turn_files.refs f NOT INDEXED CROSS JOIN messages m "
+                    "ON m.id=f.message AND m.conversation_id=f.cid WHERE f.rowid>? AND f.cid=? AND m.position<=? "
+                    "AND m.role='assistant'" + visible, (checkpoint.ref_rowid,cid,checkpoint.message_position))
+                for position, references in changes:
+                    remember(position,json.loads(references))
+        self.usage_checkpoint = UsageCheckpoint(key=key,run_position=run_position,message_position=message_position,
+            ref_rowid=ref_rowid,totals=totals,recent=recent,last_speed=last_speed,files=files)
         context = [recent[k] for k in ("context_capacity","system_prompt") if k in recent]
         base = {"type":"history_usage","data":{**totals,"last":recent.get("last"),"speed":last_speed}}
-        return {"events":[base,*context,*events],"latest":latest,"files":list(reversed(files.values()))}
+        return {"events":[base,*context,*events],"latest":latest,"files":[entry for _,_,entry in sorted(files.values(),key=lambda f:f[:2],reverse=True)]}
 
     @property
     def closing(self):

@@ -35,13 +35,12 @@ export function useWorkbenchController() {
   const [runs] = useHostField<Record<string,Run>>('runs', {});
   const runningConversations = useMemo(() => new Set(Object.values(runs).filter(run => isActive(run.status)).map(run => run.conversation_id)), [runs]);
   const [current, setCurrent] = useConversation();
-  const [readingEvents,setReadingEvents]=useSessionField<RuntimeEvent[] | null>('readingEvents',null);
-  const [liveEvents] = useHostField<RuntimeEvent[]>(readingEvents || current?.has_newer
+  const [liveEvents] = useHostField<RuntimeEvent[]>(current?.has_newer
     ? 'history:idle-events' : host.sessionKey('events',selectedConversationId), []);
   const setEvents=useCallback((update:RuntimeEvent[] | ((events:RuntimeEvent[])=>RuntimeEvent[]))=>
     host.set(host.sessionKey('events'), update),[host]);
   const historicalEvents=useMemo(()=>unwrapEvents(current?.events || []),[current?.events]);
-  const events=current?.has_newer ? historicalEvents : readingEvents ?? liveEvents;
+  const events=current?.has_newer ? historicalEvents : liveEvents;
   const [route, setRoute] = useHostField('navigation:route', 'chat');
   const [creationOpen, setCreationOpen] = useSessionField('creationOpen', false);
   const [creationTab, setCreationTab] = useSessionField('creationTab', 'design');
@@ -112,6 +111,24 @@ export function useWorkbenchController() {
   const [title, setTitle] = useState('');
   const scroll = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
+  const [following,setFollowingState]=useState(true);
+  function setFollowing(value:boolean) {
+    nearBottom.current=value;
+    setFollowingState(value);
+  }
+  const lastFollowTop=useRef<number | null>(null);
+  function alignTail() {
+    const el=scroll.current;
+    if(!el || !el.clientHeight)return;
+    el.scrollTop=el.scrollHeight;
+    lastFollowTop.current=el.scrollTop;
+  }
+  function returnToLatest() {
+    if(stateRef.current.current?.has_newer){void jumpHistory();return;}
+    setFollowing(true);
+    steadyAnchor.current=null;restoreAnchor.current=null;
+    alignTail();
+  }
   const pendingReveal = useRef<TaskTarget | null>(null);
   const [readyToReveal, setReadyToReveal] = useState<TaskTarget | null>(null);
   const visibleChat = !loading && route === 'chat' && (!workspaceExpanded || workspaceView.selected === 'conversation') ? current?.id || '' : '';
@@ -227,13 +244,16 @@ export function useWorkbenchController() {
     alignedTop.current=viewport.scrollTop;
     steadyAnchor.current=anchor;restoreAnchor.current=null;
   }
-  function trackReading() {
+  function trackReading(atBottom:boolean) {
+    // Virtual rows may grow between a programmatic scroll and its scroll event.
+    if(!atBottom && !current?.has_newer && nearBottom.current && scroll.current?.scrollTop===lastFollowTop.current) {
+      alignTail();return;
+    }
+    setFollowing(atBottom);
     if(nearBottom.current) {
       steadyAnchor.current=null;alignedTop.current=null;
-      if(readingEvents){setReadingEvents(null);void jumpHistory();}
       return;
     }
-    if(!current?.has_newer && !readingEvents)setReadingEvents(liveEvents);
     if(scroll.current && alignedTop.current!==scroll.current.scrollTop) {
       steadyAnchor.current=readingAnchor();
       alignedTop.current=scroll.current.scrollTop;
@@ -284,11 +304,10 @@ export function useWorkbenchController() {
       if (!latest || latest.id!==id) return;
       const historyEvents=next.reduce((all,p)=>mergeEvents(all,unwrapEvents(p.events || [])),[] as RuntimeEvent[]);
       restoreAnchor.current=anchor;
-      nearBottom.current=false;
+      setFollowing(false);
       setCurrent({...latest,messages,render_messages:next.flatMap(p=>p.render_messages || p.messages || []),
         message_positions:Object.assign({},...next.map(p=>p.message_positions)),ledger_start:first.ledger_start,
-        before:first.before,after:last.after,has_more:first.has_more,has_newer:last.has_newer,events:historyEvents});
-      setReadingEvents(historyEvents);
+        media_tasks:page.media_tasks, before:first.before,after:last.after,has_more:first.has_more,has_newer:last.has_newer,events:historyEvents});
       setEvents(previous=>last.has_newer ? historyEvents : mergeWindowEvents(historyEvents,
         previous.filter(event=>event.run_id===latest.run?.id)));
       pageError.current='';
@@ -299,7 +318,7 @@ export function useWorkbenchController() {
   async function jumpHistory(messageId?:string) {
     const id=selectedId.current;
     if (!id) return;
-    nearBottom.current=!messageId;
+    setFollowing(!messageId);
     try {await loadConversation(id,true,messageId || 'latest');} catch(failure){error((failure as Error).message);}
   }
   function draftSummaries(items: Conversation[]) {
@@ -473,7 +492,8 @@ export function useWorkbenchController() {
     const anchored = candidate && prior?.message_positions?.[candidate.source || candidate.id]!=null ? candidate : null;
     const generation = ++loadGeneration.current;
     const location = target?.conversationId===id ? {} :
-      jump && jump!=='latest' ? {around:jump} : anchored ? {around:anchored.source || anchored.id,restore_position:anchored.position} : {};
+      jump && jump!=='latest' ? {around:jump} : anchored && (prior?.has_newer ||
+        pages.current.at(-1)?.message_positions?.[anchored.source || anchored.id]==null) ? {around:anchored.source || anchored.id,restore_position:anchored.position} : {};
     let value = await readDisplayPage(id,{activate:!preserve,...location});
     if (selectedId.current !== id || generation !== loadGeneration.current) return;
     if(target?.conversationId===id && value.has_more &&
@@ -486,7 +506,7 @@ export function useWorkbenchController() {
       value=await readDisplayPage(id,{around:saved.source || saved.id,restore_position:saved.position ?? 0});
       if (selectedId.current !== id || generation !== loadGeneration.current) return;
     }
-    if(jump==="latest"){nearBottom.current=true;steadyAnchor.current=null;}
+    if(jump==="latest"){setFollowing(true);steadyAnchor.current=null;}
     pages.current=[value];
     restoreAnchor.current = jump && jump!=='latest' ? {id:jump,offset:0} : saved || anchored || null;
     const anchor=restoreAnchor.current;
@@ -494,10 +514,9 @@ export function useWorkbenchController() {
       const nearest=Object.entries(value.message_positions || {}).sort((a,b)=>Math.abs(a[1]-anchor.position!)-Math.abs(b[1]-anchor.position!))[0];
       restoreAnchor.current=nearest?{id:nearest[0],position:nearest[1],offset:0}:null;
     }
-    if (restoreAnchor.current || value.has_newer) nearBottom.current=false;
+    if (restoreAnchor.current || value.has_newer) setFollowing(false);
     setCurrent(value);
     const snapshot=unwrapEvents(value.events || []);
-    setReadingEvents(restoreAnchor.current || value.has_newer ? snapshot : null);
     setEvents(previous=>value.has_newer ? snapshot : mergeWindowEvents(snapshot,previous.filter(event=>event.run_id===value.run?.id)));
     const pending = [...unwrapEvents(value.events || [])].reverse().find(event => event.type === 'interaction_request');
     const finished = pending && unwrapEvents(value.events || []).some(event => event.type === 'interaction_finished' && event.data?.request_id === pending.data?.request_id);
@@ -525,7 +544,7 @@ export function useWorkbenchController() {
       if (selectedId.current !== id || generation !== loadGeneration.current) {restored.forEach(item=>releaseNativePreview(item.file));return;}
       setEditors(restored); setActiveFile(restored.find(e => e.file.path === value.view?.activeFile)?.file.path || restored[0]?.file.path || '');
       const legacyTop=value.view?.readingAnchor===undefined ? value.view?.scrollTop : 0;
-      nearBottom.current = !pendingReveal.current && !saved && !legacyTop;
+      setFollowing(!pendingReveal.current && !saved && !legacyTop);
       if (!pendingReveal.current && !saved && legacyTop) requestAnimationFrame(() => {
         if (scroll.current && selectedId.current === id && !pendingReveal.current) scroll.current.scrollTop = value.view!.scrollTop;
       });
@@ -537,12 +556,7 @@ export function useWorkbenchController() {
     const previous=host.get<Conversation|null>(key,null);
     if(previous)host.set(key,{...previous,messages:[],render_messages:[],events:[],message_positions:{}});
     host.set(host.sessionKey('events',id),[]);
-    host.set(host.sessionKey('readingEvents',id),null);
     host.values.delete(host.sessionKey('messageProjection',id));
-    const transient=['disclosure','reply','tool-expanded','viewed-images'].map(name=>name+':'+id+':');
-    for(const key of host.values.keys()) {
-      if(transient.some(prefix=>key.startsWith(prefix)))host.values.delete(key);
-    }
     pages.current=[];restoreAnchor.current=null;steadyAnchor.current=null;
   }
   async function switchConversation(id: string, target?: TaskTarget, fromHistory = false) {
@@ -550,7 +564,7 @@ export function useWorkbenchController() {
     host.set('history:origin',fromHistory?id:'');
     pendingReveal.current = target || null;
     setReadyToReveal(null);
-    if (target) nearBottom.current = false;
+    if (target) setFollowing(false);
     if (id === selectedId.current) {
       setRoute('chat');
       if (target) {
@@ -599,7 +613,7 @@ export function useWorkbenchController() {
     selectedId.current = value.id; setCurrent(value); setEvents([]);
     viewRevisions.current.set(value.id, -1);
     setEditors([]); setActiveFile(''); setWorkspaceView(emptyWorkspace());
-    setWorkspaceOpen(false); setWorkspaceExpanded(false); setInteraction(null); setRoute('chat'); nearBottom.current = true;
+    setWorkspaceOpen(false); setWorkspaceExpanded(false); setInteraction(null); setRoute('chat'); setFollowing(true);
     await refreshList(); composer.current?.focus();
     return value;
   }
@@ -659,7 +673,7 @@ export function useWorkbenchController() {
     const timer = setTimeout(() => { void saveView().catch(failure => error('工作区草稿尚未保存：' + failure.message)); }, 500);
     return () => clearTimeout(timer);
   }, [editors, activeFile, workspaceOpen, workspaceView, creationOpen, creationTab, creationScope, saveView, error, loading]);
-  useLayoutEffect(() => { if (!pendingReveal.current && nearBottom.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; }, [events, current?.messages, interaction, workspaceChanges?.data]);
+  useLayoutEffect(() => { if (!pendingReveal.current && nearBottom.current) alignTail(); }, [events, current?.messages, interaction, workspaceChanges?.data]);
   useLayoutEffect(() => {
     const target = pendingReveal.current, viewport = scroll.current;
     if (!target || target !== readyToReveal || !viewport || current?.id !== target.conversationId || visibleChat !== current.id || olderLoading) return;
@@ -681,7 +695,7 @@ export function useWorkbenchController() {
     pendingReveal.current = null;
     setReadyToReveal(null);
     if (destination) {
-      nearBottom.current = false;
+      setFollowing(false);
       destination.scrollIntoView({block:'start'});
     } else error('已打开目标聊天，未找到这轮任务的位置。');
   }, [current, visibleChat, olderLoading, events, readyToReveal]);
@@ -726,7 +740,7 @@ export function useWorkbenchController() {
           if(!result || event.event!=='conversation_changed' || !id || selectedId.current!==id)return;
           const visible=stateRef.current.current;
           const header=result.conversations.find(c=>c.id===id) || result.sidebar_conversations.find(c=>c.id===id);
-          if(visible && (visible.has_newer || host.get(host.sessionKey('readingEvents',id),null)) && header && visible.meta.history_save_revision===header.meta.history_save_revision){
+          if(visible && visible.has_newer && header && visible.meta.history_save_revision===header.meta.history_save_revision){
             setCurrent(prior=>prior?.id===id ? {...prior,title:header.title,meta:{...prior.meta,...header.meta}} : prior);
           } else return loadConversation(id,true);
         }).catch(failure=>error(failure.message));
@@ -811,7 +825,8 @@ export function useWorkbenchController() {
       }
       if (selectedId.current === id) applyDraft(drafts.get(id).value, false);
       await saveDraft(id);
-      nearBottom.current = true; await loadConversation(id, true); await refreshList();
+      if(selectedId.current===id)await loadConversation(id,true,'latest');
+      await refreshList();
     } catch (failure) { error((failure as Error).message); } finally { host.set(sendingKey, false);host.set(targetSendingKey, false); if(selectedId.current===requestedId)composer.current?.focus(); }
   }
   async function stop() {
@@ -1099,6 +1114,6 @@ export function useWorkbenchController() {
     for(const id of drafts.entries.keys()) await saveDraft(id);
     for(const key of host.values.keys()) if(key.startsWith('session:')&&key.endsWith(':current')&&host.get(key)) await saveView(key.slice(8,-8));
   }), [saves]);
-  return {projectionError, projectDialog, setProjectDialog, saveProject, sidebarLayout:sidebarSnapshot?.value || null, sidebarConversations, changeSidebar, usePluginAction,creationOpen,setCreationOpen,creationTab,setCreationTab,creationScope,setCreationScope,enterCreation,exitCreation,settings, setSettings, conversations, setConversations, hasMoreConversations, setHasMoreConversations, runningConversations, current, setCurrent, events, setEvents, route, setRoute, loading, setLoading, serviceError, setServiceError, notice, setNotice, draft, attachments, drafts, sending, setSending, query, setQuery, sidebar, setSidebar, workspaceOpen, setWorkspaceOpen: (value: boolean | ((previous:boolean)=>boolean)) => {const open=typeof value==='function' ? value(host.get(host.sessionKey('workspaceOpen'),false)) : value; if (!open) changeWorkspace({browserPresentationSuppressed:true}); setWorkspaceOpen(open);}, workspaceExpanded, setWorkspaceExpanded, workspaceView, setWorkspaceView, changeWorkspace, fileTree, setFileTree, workspaceChanges, refreshChanges, editors, setEditors, activeFile, setActiveFile, fileChanged, setFileChanged, interaction, setInteraction, ask, setAsk, historyEdit, setHistoryEdit, historyUndo, setHistoryUndo, olderLoading, setOlderLoading, pluginPreview, setPluginPreview, themeCandidate, setThemeCandidate, themePreview, setThemePreview, previewText, setPreviewText, usageOpen, setUsageOpen, usageView, setUsageView, skills, setSkills, selectedSkills, showSkills, setShowSkills, modelForm, setModelForm, formBusy, setFormBusy, rename, setRename, title, setTitle, scroll, nearBottom, composer, selectedId, loadGeneration, draftRef, editorsRef, editorFlush, registerEditorFlush, stateRef, pendingSteering, closePending, viewRevisions, viewQueue, theme, leaveManagement, registerLeave, active, error, confirm, applyDraft, setDraft, setAttachments, refreshList, moreConversations, loadOlder, pageHistory, jumpHistory, alignReading, trackReading, messageActionRef, fileActionRef, onMessageAction, onMessageFile, addProject, conversationAction, projectAction, saveDraft, saveView, refreshFiles, loadConversation, switchConversation, newConversation, closeApp, send, stop, stopRun, recoverSend, creatingConversation, ensureConversation, preferences, attach, browseLibrary, addLibraryReference, openReview, activateFile, openFile, saveEditor, reloadFile, saveCopy, changeEditor, closeEditor, createDocument, goRoute, applyPlugin, messages, questions, editor, filtered, saves, host};
+  return {projectionError, projectDialog, setProjectDialog, saveProject, sidebarLayout:sidebarSnapshot?.value || null, sidebarConversations, changeSidebar, usePluginAction,creationOpen,setCreationOpen,creationTab,setCreationTab,creationScope,setCreationScope,enterCreation,exitCreation,settings, setSettings, conversations, setConversations, hasMoreConversations, setHasMoreConversations, runningConversations, current, setCurrent, events, setEvents, route, setRoute, loading, setLoading, serviceError, setServiceError, notice, setNotice, draft, attachments, drafts, sending, setSending, query, setQuery, sidebar, setSidebar, workspaceOpen, setWorkspaceOpen: (value: boolean | ((previous:boolean)=>boolean)) => {const open=typeof value==='function' ? value(host.get(host.sessionKey('workspaceOpen'),false)) : value; if (!open) changeWorkspace({browserPresentationSuppressed:true}); setWorkspaceOpen(open);}, workspaceExpanded, setWorkspaceExpanded, workspaceView, setWorkspaceView, changeWorkspace, fileTree, setFileTree, workspaceChanges, refreshChanges, editors, setEditors, activeFile, setActiveFile, fileChanged, setFileChanged, interaction, setInteraction, ask, setAsk, historyEdit, setHistoryEdit, historyUndo, setHistoryUndo, olderLoading, setOlderLoading, pluginPreview, setPluginPreview, themeCandidate, setThemeCandidate, themePreview, setThemePreview, previewText, setPreviewText, usageOpen, setUsageOpen, usageView, setUsageView, skills, setSkills, selectedSkills, showSkills, setShowSkills, modelForm, setModelForm, formBusy, setFormBusy, rename, setRename, title, setTitle, scroll, nearBottom, composer, selectedId, loadGeneration, draftRef, editorsRef, editorFlush, registerEditorFlush, stateRef, pendingSteering, closePending, viewRevisions, viewQueue, theme, leaveManagement, registerLeave, active, error, confirm, applyDraft, setDraft, setAttachments, refreshList, moreConversations, loadOlder, pageHistory, jumpHistory, returnToLatest, following, alignTail, alignReading, trackReading, messageActionRef, fileActionRef, onMessageAction, onMessageFile, addProject, conversationAction, projectAction, saveDraft, saveView, refreshFiles, loadConversation, switchConversation, newConversation, closeApp, send, stop, stopRun, recoverSend, creatingConversation, ensureConversation, preferences, attach, browseLibrary, addLibraryReference, openReview, activateFile, openFile, saveEditor, reloadFile, saveCopy, changeEditor, closeEditor, createDocument, goRoute, applyPlugin, messages, questions, editor, filtered, saves, host};
 }
 export type WorkbenchController = ReturnType<typeof useWorkbenchController>;

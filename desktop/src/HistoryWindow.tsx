@@ -2,6 +2,8 @@ import {useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react'
 
 type ObserverPair = {enter:IntersectionObserver; leave:IntersectionObserver; count:number};
 const observers = new WeakMap<Element,ObserverPair>();
+const pinnedRows=new Set<()=>void>();
+function releasePinnedRows(){for(const check of pinnedRows)check();}
 const listeners = new WeakMap<Element,(visible:boolean)=>void>();
 
 /** Mount nearby content, then keep it for one extra screen on the way out. */
@@ -12,9 +14,8 @@ export function WindowRow({id,run,source,position,block,children,virtual=true,ea
   const height=useRef(estimate);
   const [visible,setVisible]=useState(eager);
   useLayoutEffect(()=>{
-    const el=row.current!, root=el.closest('.message-scroll');
+    const el=row.current!, root=el.closest('.snippet-source, .message-scroll');
     if (!virtual || !root) {setVisible(true);return;}
-    let outside=false;
     function retained() {
       const selection=window.getSelection();
       return el.contains(document.activeElement) || Boolean(selection && !selection.isCollapsed &&
@@ -23,10 +24,20 @@ export function WindowRow({id,run,source,position,block,children,virtual=true,ea
         Array.from(el.querySelectorAll<HTMLMediaElement>('video,audio')).some(player=>!player.paused);
     }
     function update(show:boolean) {
-      outside=!show;
-      if (show || !retained()) setVisible(show);
+      if(!show && retained()) {
+        if(!pinnedRows.size)document.addEventListener('selectionchange',releasePinnedRows);
+        pinnedRows.add(release);
+        return;
+      }
+      unpin();
+      setVisible(show);
     }
-    function release() {if(outside && !retained())setVisible(false);}
+    function unpin() {
+      if(pinnedRows.delete(release) && !pinnedRows.size)document.removeEventListener('selectionchange',releasePinnedRows);
+    }
+    function release() {
+      if(pinnedRows.has(release) && !retained()){unpin();setVisible(false);}
+    }
     listeners.set(el,update);
     let pair=observers.get(root);
     if (!pair) {
@@ -38,8 +49,8 @@ export function WindowRow({id,run,source,position,block,children,virtual=true,ea
     }
     pair.count++;pair.enter.observe(el);pair.leave.observe(el);
     el.addEventListener('focusout',release);
-    document.addEventListener('selectionchange',release);
-    return ()=>{el.removeEventListener('focusout',release);document.removeEventListener('selectionchange',release);
+    el.addEventListener('pause',release,true);
+    return ()=>{el.removeEventListener('focusout',release);el.removeEventListener('pause',release,true);unpin();
       listeners.delete(el);pair.enter.unobserve(el);pair.leave.unobserve(el);
       if(!--pair.count){pair.enter.disconnect();pair.leave.disconnect();observers.delete(root);}};
   },[virtual]);

@@ -74,8 +74,7 @@ export function receiveEvents(store:HostStore,batch:HostEvent[]) {
   }
   for (const [id,events] of grouped) {
     const selected=store.get<string>('navigation:selected','');
-    const detached=store.get<Conversation|null>(store.sessionKey('current',id),null)?.has_newer ||
-      store.get(store.sessionKey('readingEvents',id),null);
+    const detached=store.get<Conversation|null>(store.sessionKey('current',id),null)?.has_newer;
     store.set<RuntimeEvent[]>(store.sessionKey('events',id),previous=>{
       const merged=mergeEvents(previous || [],events);
       if (id===selected && (!detached || store.get(store.sessionKey('windowReads',id),0))) return merged;

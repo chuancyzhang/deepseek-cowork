@@ -37,7 +37,7 @@ const businessCapabilities=[
   {id:'sales',kind:'mcp',name:'经营数据服务',description:'读取销售、成本和费用明细。',version:1,selection_key:'mcp-server-enterprise_demo_sales',requires_credential:true,endpoint_host:'data.example.test'},
   {id:'analyst',kind:'expert',name:'经营分析专家',description:'整理核心指标，编写经营分析报告。',version:3,selection_key:'enterprise.demo.analyst'},
 ];
-let historyRows;
+let historyRows,displayReads=0,submitHistory;
 let settingsProbe;
 const preparedTerms=[];
 const errors=[],runs=new Map(),stops=[],snapshots=new Map();
@@ -45,7 +45,9 @@ const {BrowserHost}=require('../electron/browser.cjs'),originalShow=BrowserHost.
 BrowserHost.prototype.show=function(params){browserHost=this;return originalShow.call(this,params);};
 Backend.prototype.call=async function(method,p={}){
   backend=this;
+  if(method==='conversation.get' && p.display_window)displayReads++;
   if(historyRows && method==='favorites.history')return historyRows.filter(r=>(!p.task_id || r.favorite_id===p.task_id) && (p.result_filter!=='issue'||r.issue));
+  if(method==='conversation.send' && submitHistory)return submitHistory(p);
   if (settingsProbe) await settingsProbe(method,p);
   if(process.env.COWORK_TEST_SETTINGS && method==='themes.appearance' && p.patch?.reading?.font_scale===1.5)
     throw Error('测试：字号写入失败');
@@ -97,6 +99,10 @@ Backend.prototype.call=async function(method,p={}){
   }
   const value=await originalCall.call(this,method,p);
   if(method==='conversation.get'){
+    if(process.env.COWORK_TEST_LONG_HISTORY && p.before && value.messages.some(m=>m.id==='a2923')) {
+      value.media_tasks=[{id:'older-video',conversation_id:p.conversation_id,capability:'video_generate',status:'completed',
+        run_id:'turn-2923',tool_call_id:'older-create',files:[],created_at:1,updated_at:1}];
+    }
     const result={...value,...snapshots.get(p.conversation_id),...(runs.has(p.conversation_id)?{run:runs.get(p.conversation_id)}:{})};
     if(taskReadRelease===p.conversation_id)return new Promise(resolve=>taskReadRelease=()=>resolve(result));
     return result;
@@ -1172,7 +1178,9 @@ async function checkLongHistory(){
   const chat=await rpc('conversation.create');
   const medium=await rpc('conversation.create');
   const small=await rpc('conversation.create');
-  const seed=String.raw`import sys,os
+  const seed=String.raw`import sys,os,json
+from core.runtime_ledger import LedgerJournal
+journal=LedgerJournal.__new__(LedgerJournal)
 from pathlib import Path
 from core.desktop_store import DesktopChatStorage
 db=Path(os.environ["COWORK_APP_DATA_DIR"])/"chat_history"/"chat_history.sqlite"
@@ -1182,9 +1190,22 @@ for i in range(3000):
     turn={"turn_id":"turn-"+str(i)}
     messages.append({"id":"q"+str(i),"role":"user","content":"历史提问 "+str(i),"meta":turn})
     text="第 "+str(i)+" 轮的回答。"
-    if i==2999: text=("一段很长的回答。 "*20+"\n\n")*1250+"最后一句。"
+    if i==2999:
+        section="## 技术记录\n\n- 指标：\x60count\x60 和 **duration**。\n\n| Name | Value |\n| --- | --- |\n| time | 24 ms |\n\n"
+        text=(section+("一段很长的回答。 "*100+"\n\n")*8)*30
+        text+="~~~ts\n"+("type Map = { [key: string]: number };\n"*640)+"~~~\n\n最后一句。"
     messages.append({"id":"a"+str(i),"role":"assistant","content":text,"meta":turn})
+    if i==2923:
+        messages[-1]["tool_calls"]=[{"id":"older-create","type":"function","function":{"name":"media_create","arguments":"{}"}}]
 store.save_conversation(sys.argv[1],messages,title="三千轮历史")
+with store._connect() as conn:
+    for i in range(3000):
+        cid,rid=sys.argv[1],"turn-"+str(i)
+        conn.execute("INSERT INTO desktop_runs(id,conversation_id,message_id,fingerprint,status,payload,created_at,updated_at) VALUES(?,?,?,'fixture','completed','{}',?,?)",(rid,cid,"q"+str(i),i+1,i+1))
+        key=journal._event_path(cid,rid).replace("\\","/")
+        conn.execute("INSERT INTO desktop_text_spans VALUES(?,1,1,?,'content',1,1,1)",(key,"a"+str(i)))
+        usage={"type":"observability","run_id":rid,"data":{"type":"llm_usage","usage":{"input_tokens":17,"output_tokens":2,"request_id":rid}}}
+        conn.execute("INSERT INTO runtime_events VALUES(?,2,?)",(key,json.dumps({"sequence":2,"payload":usage})))
 for cid,n in zip(sys.argv[2:],(1000,100)):
     prefix=str(n)+"-"
     shorter=[{**m,"id":prefix+m["id"]} for m in messages[:2*n]]
@@ -1213,15 +1234,27 @@ for cid,n in zip(sys.argv[2:],(1000,100)):
   await read('Array.from(document.querySelectorAll(".history-popover button")).find(b=>b.textContent==="历史提问 2922").click()');
   await until('!!document.querySelector("#message-q2922") && !!document.querySelector(".history-latest")');
   await delay(300);
-  const drift=await read('Math.abs(document.querySelector("[data-window-id=q2922]").getBoundingClientRect().top-document.querySelector(".message-scroll").getBoundingClientRect().top)');
-  assert.ok(drift<=2,'跳转后的阅读位置偏移 '+drift);
+  const offset=()=>read('document.querySelector("[data-window-id=q2922]").getBoundingClientRect().top-document.querySelector(".message-scroll").getBoundingClientRect().top');
+  assert.ok(Math.abs(await offset())<=2,'旧提问跳转定位');
+  await until('!!document.querySelector("[data-video-task=older-video]")');
+  const manualProcess='document.querySelector("[data-window-id=a2923] .process-summary")';
+  await read(manualProcess+'.click()');
+  await until(manualProcess+'.getAttribute("aria-expanded")==="true"');
+  const beforeSwitch=await offset();
+  await read('Array.from(document.querySelectorAll(".history-select")).find(el=>el.textContent.includes("一百轮历史")).click()');
+  await until('!!document.getElementById("message-100-a99")');
+  await read('Array.from(document.querySelectorAll(".history-select")).find(el=>el.textContent.includes("三千轮历史")).click()');
+  await until(manualProcess+'?.getAttribute("aria-expanded")==="true"');
+  await delay(300);
+  const restoredOffset=await offset();
+  assert.ok(Math.abs(beforeSwitch-restoredOffset)<=2,'切换前后位置 '+beforeSwitch+' / '+restoredOffset);
   // Live deltas from the tail must not replace a detached window or move the selection.
   await read(`(()=>{const text=document.querySelector("#message-q2922 .user-text").firstChild;
     const walker=document.createTreeWalker(text,NodeFilter.SHOW_TEXT);
     const node=text.nodeType===Node.TEXT_NODE?text:walker.nextNode();
     const range=document.createRange();range.selectNodeContents(node);
     const selection=getSelection();selection.removeAllRanges();selection.addRange(range);})()`);
-  const liveRun={id:'tail-probe',conversation_id:chat.id,message_id:'q2999',status:'running',created_at:Date.now()/1000,updated_at:Date.now()/1000};
+  const liveRun={id:'tail-probe',conversation_id:chat.id,message_id:'stream-question',status:'running',created_at:Date.now()/1000,updated_at:Date.now()/1000};
   for(let batch=0;batch<3;batch++){
     window.webContents.send('cowork:events',Array.from({length:50},(_,i)=>({event:'runtime',conversation_id:chat.id,
       data:{type:'content',source_message_id:'probe-answer',sequence:1+batch*50+i,run_id:liveRun.id,delta:'测试增量'}})));
@@ -1234,6 +1267,13 @@ for cid,n in zip(sys.argv[2:],(1000,100)):
   await until('!!document.querySelector("[data-window-id=q2970]")');
   await read('document.querySelector(".history-latest")?.click()');
   await until('!!document.querySelector("#message-a2999") && !document.querySelector(".history-latest")');
+  const usageStart=performance.now();
+  const usage=await rpc('conversation.usage',{conversation_id:chat.id});
+  const coldUsageMs=Math.round(performance.now()-usageStart);
+  assert.equal(usage.events[0].data.count,2999);
+  const warmStart=performance.now();
+  assert.deepEqual(await rpc('conversation.usage',{conversation_id:chat.id}),usage);
+  const warmUsageMs=Math.round(performance.now()-warmStart);
   const timings={};
   const memory=[];
   const inspector=window.webContents.debugger;
@@ -1253,16 +1293,51 @@ for cid,n in zip(sys.argv[2:],(1000,100)):
   }
   inspector.detach();
   // Drive the production renderer with deterministic stream batches while typing.
-  const latest=await rpc('conversation.get',{conversation_id:chat.id,display_window:true});
-  const question={id:'stream-question',role:'user',content:'继续生成长回答',meta:{turn_id:liveRun.id}};
-  runs.set(chat.id,liveRun);
-  snapshots.set(chat.id,{messages:[...latest.messages,question],render_messages:[...latest.render_messages,question]});
-  window.webContents.send('cowork:events',[{event:'conversation_changed',conversation_id:chat.id}]);
-  await until('!!document.getElementById("message-stream-question")');
+  await read('if(!document.querySelector(".usage-overview-metrics"))document.querySelector("[aria-label=用量统计]").click()');
+  await until('document.querySelector(".usage-overview-metrics")?.textContent.includes("57,000")');
+  const accept=String.raw`import os,sys
+from pathlib import Path
+from core.desktop_store import DesktopChatStorage,DesktopStore
+storage=DesktopChatStorage(str(Path(os.environ["COWORK_APP_DATA_DIR"])/"chat_history"/"chat_history.sqlite"))
+DesktopStore(storage).accept({"conversation_id":sys.argv[1],"request_id":sys.argv[2],"message_id":sys.argv[3],
+    "content":sys.argv[4],"display_text":sys.argv[4]})
+`;
+  submitHistory=params=>{
+    require('node:child_process').execFileSync(process.env.COWORK_PYTHON,['-X','utf8','-B','-c',accept,chat.id,params.request_id,params.message_id,params.text],{cwd:path.resolve(__dirname,'../..'),windowsHide:true});
+    liveRun.id=params.request_id;liveRun.message_id=params.message_id;runs.set(chat.id,liveRun);
+    return {accepted:true,run:liveRun};
+  };
+  await read('document.querySelector("[aria-label=历史提问]").click()');
+  await until('Array.from(document.querySelectorAll(".history-popover button")).some(b=>b.textContent==="历史提问 2922")');
+  await read('Array.from(document.querySelectorAll(".history-popover button")).find(b=>b.textContent==="历史提问 2922").click()');
+  await until('!!document.getElementById("message-q2922") && !!document.querySelector(".history-latest")');
+  await fill('[aria-label="消息输入"]','继续生成长回答');
+  await read('document.querySelector(".send-button").click()');
+  await wait(()=>runs.has(chat.id));
+  await until('!!document.getElementById('+JSON.stringify('message-'+liveRun.message_id)+') && !document.querySelector(".history-latest")');
+  submitHistory=undefined;
+  const incrementalStart=performance.now();
+  const updatedUsage=await rpc('conversation.usage',{conversation_id:chat.id});
+  const nextTurnUsageMs=Math.round(performance.now()-incrementalStart);
+  assert.equal(updatedUsage.latest,liveRun.id);
+  assert.equal(updatedUsage.events[0].data.count,3000);
+   const stream=(sequence,delta)=>window.webContents.send('cowork:events',[{event:'runtime',conversation_id:chat.id,run:liveRun,
+    data:{type:'content',run_id:liveRun.id,source_message_id:'live-answer',sequence,delta}}]);
+  stream(995,Array.from({length:90},(_,i)=>'段落 '+i).join('\n\n'));
+  await until('document.querySelector("#message-live-answer")?.innerText.includes("段落 89")');
+  await read('document.querySelector(".message-scroll").scrollTop-=400');
+  await until('!!document.querySelector(".history-latest")');
+  const top=await read('document.querySelector(".message-scroll").scrollTop'), reads=displayReads;
+  stream(996,'\n\n追加的实时正文');
+  await until('document.querySelector("#message-live-answer").innerText.includes("追加的实时正文")');
+  assert.ok(Math.abs(top-await read('document.querySelector(".message-scroll").scrollTop'))<=2);
+  await read('document.querySelector(".history-latest").click()');
+  await until('!document.querySelector(".history-latest")');
+  assert.equal(displayReads,reads,'following the same tail must not fetch a page');
   const inputTimes=[];
   for(let i=0;i<25;i++){
     window.webContents.send('cowork:events',[{event:'runtime',conversation_id:chat.id,run:liveRun,
-      data:{type:'content',run_id:liveRun.id,source_message_id:'live-answer',sequence:1000+i,delta:('流式长回复。'.repeat(120)+'\n\n').repeat(12)}}]);
+      data:{type:'content',run_id:liveRun.id,source_message_id:'live-answer',sequence:1000+i,delta:'## 进度 '+i+'\n\n- 指标 `count`。\n\n'+('流式长回复。'.repeat(120)+'\n\n').repeat(12)}}]);
     const inputStart=performance.now();
     await read(`(async()=>{const el=document.querySelector('[aria-label="消息输入"]');
       el.focus();document.execCommand('insertText',false,'字');await new Promise(requestAnimationFrame)})()`);
@@ -1272,13 +1347,16 @@ for cid,n in zip(sys.argv[2:],(1000,100)):
   assert.ok(await read('document.querySelector("[aria-label=消息输入]").value.length>=25'));
   await fill('[aria-label="消息输入"]','');
   await until('document.querySelector(".send-button")?.title==="停止任务"');
+  window.webContents.send('cowork:events',[{event:'runtime',conversation_id:chat.id,run:liveRun,data:{
+    type:'observability',run_id:liveRun.id,sequence:1030,data:{type:'llm_usage',usage:{request_id:'sample',input_tokens:17,output_tokens:2}}}}]);
+  await until('document.querySelector(".usage-overview-metrics")?.textContent.includes("57,019")');
   const stopping=performance.now();
   await read('document.querySelector(".send-button").click()');
   await wait(()=>stops.some(run=>run.run_id===liveRun.id));
   const stopMs=Math.round(performance.now()-stopping);
   const percentile=arr=>arr.toSorted((a,b)=>a-b)[Math.ceil(arr.length*.95)-1];
   console.log('LONG_HISTORY_OK '+JSON.stringify({firstMs:first,mounted,openP95:Object.fromEntries(Object.entries(timings).map(([k,v])=>[k,percentile(v)])),
-    inputP95:percentile(inputTimes),stopMs,memory,zoom:window.webContents.getZoomFactor(),scale:screen.getPrimaryDisplay().scaleFactor}));
+    coldUsageMs,warmUsageMs,nextTurnUsageMs,inputP95:percentile(inputTimes),stopMs,memory,zoom:window.webContents.getZoomFactor(),scale:screen.getPrimaryDisplay().scaleFactor}));
 
 }
 async function run(){

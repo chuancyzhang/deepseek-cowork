@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {BookOpen, Check, ChevronRight, CircleAlert, Clock, ExternalLink, FileText, Folder, Image as ImageIcon, Layers, RefreshCw, Search, Square, Wrench} from 'lucide-react';
-import {useHostField} from './host/context';
+import {useDisclosure} from './host/context';
 import {formatDuration} from './runtime';
 import ImageAttachments from './ImageAttachment';
 import DocumentRenderPreview, {documentRenderScope, documentRenderTitle} from './DocumentRenderPreview';
@@ -13,7 +13,7 @@ const statusNames:Record<string,string> = {running:'运行中', succeeded:'已�
 const preview = (text:string) => new TextDecoder().decode(new TextEncoder().encode(text).slice(-8192)).replace(/\r\n?/g,'\n').trimEnd().split('\n').slice(-8);
 
 function ParallelToolItem({row,scope,cid,onFile}:{row:ParallelToolRow;scope:string;cid:string;onFile:(path:string)=>void}) {
-  const [expanded,setExpanded]=useHostField(scope+':'+row.index,false);
+  const [expanded,setExpanded]=useDisclosure<boolean>(scope+':'+row.index,false);
   const icons:Record<string,typeof Wrench>={file:FileText,document:FileText,folder:Folder,search:Search,image:ImageIcon,history:BookOpen};
   const Icon=icons[row.kind] || Wrench;
   const StateIcon=row.failed?CircleAlert:row.status==='ok'?Check:row.status==='cancelled'?Square:Clock;
@@ -45,7 +45,7 @@ export function ParallelToolProcess({cid,runId,callId,args,result,progress,runni
   cid:string;runId:string;callId:string;args:any;result:any;progress?:SubcallProgress;running:boolean;details:()=>void;onFile:(path:string)=>void;
 }) {
   const scope='parallel-expanded:'+cid+':'+runId+':'+callId;
-  const [expanded,setExpanded]=useHostField(scope,true);
+  const [expanded,setExpanded]=useDisclosure<boolean>(scope,true);
   const rows=parallelToolRows(args,result,progress,running),title=parallelToolTitle(rows);
   const aggregate=objectValue(result);
   const returned=rows.filter(row=>!['pending','unknown'].includes(row.status)).length,failed=rows.filter(row=>row.failed).length;
@@ -66,7 +66,7 @@ export function ParallelToolProcess({cid,runId,callId,args,result,progress,runni
 export function ToolProcess({cid,runId,callId,title,name,state,running,result,failed,details,children,expandedContent,showName=true,readOnly=false}: {
   cid:string;runId?:string;callId:string;title:string;name:string;state:string;running:boolean;result?:string;failed:boolean;details:()=>void;children?:ReactNode;expandedContent?:ReactNode;showName?:boolean;readOnly?:boolean;
 }) {
-  const [expanded,setExpanded] = useHostField('tool-expanded:'+cid+':'+(runId || '')+':'+callId, false);
+  const [expanded,setExpanded] = useDisclosure<boolean>('tool-expanded:'+cid+':'+(runId || '')+':'+callId, false);
   const [output,setOutput] = useState<Output|null>(null), [failure,setFailure]=useState(''), [revision,setRevision]=useState(0);
   const root=useRef<HTMLDivElement>(null), [visible,setVisible]=useState(false);
   useEffect(()=>{

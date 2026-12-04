@@ -2,7 +2,7 @@ import {useEnterpriseAccount} from '../host/EnterpriseAccount';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, lazy, Suspense, useSyncExternalStore } from 'react';
 import {ArrowLeft, ChartColumn, ChevronDown, Copy, ExternalLink, FileDiff, Folder, History, LoaderCircle, PanelRight, RefreshCw, Sparkles, X} from 'lucide-react';
 import type { Conversation, TurnFile } from '../types';
-import { contextRecoveryForRun, displayMessages, messageGroups, isActive, mergeEvents, messageText, runErrorSummary, isUserStopped, unwrapEvents, turnTimings } from '../runtime';
+import { contextRecoveryForRun, displayMessages, messageGroups, isActive, mergeEvents, messageText, runErrorSummary, isUserStopped, EventSelection, TurnTimings } from '../runtime';
 import {parallelSubcallProgress} from '../parallelTools';
 import PluginSlot from './PluginSlot';
 import Usage, {UsageToolbarButton, type UsageView} from '../Usage';
@@ -11,6 +11,7 @@ import DraftRecovery from '../DraftRecovery';
 import Sidebar from '../Sidebar';
 import MessageBubble, {AssistantTurn, GenerationTaskStatus, RunStatus} from '../MessageBubble';
 import {activeReview} from '../reviews';
+import {WindowRow} from '../HistoryWindow';
 import HistoryEditor from '../HistoryEditor';
 import Dialog from '../Dialog';
 import OfficeEditor from '../OfficeEditor';
@@ -45,14 +46,14 @@ export default function BuiltinWorkbench() {
   const {
     projectDialog, sidebarLayout, sidebarConversations, changeSidebar, host, usePluginAction,
     creationOpen, creationTab, enterCreation, exitCreation, settings, setSettings,
-    conversations, hasMoreConversations, runningConversations, current, setCurrent, events, setEvents,
+    conversations, hasMoreConversations, runningConversations, current, setCurrent, events,
     route, loading, serviceError, setServiceError, projectionError, loadConversation, draft, attachments, drafts, sending, sidebar,
     workspaceOpen, setWorkspaceOpen, workspaceExpanded, setWorkspaceExpanded, workspaceView, changeWorkspace,
     fileTree, workspaceChanges, refreshChanges, editors, setEditors, fileChanged, interaction, ask, historyEdit, setHistoryEdit,
     historyUndo, setHistoryUndo, olderLoading, pluginPreview, themeCandidate, setThemeCandidate, themePreview,
     setThemePreview, usageOpen, setUsageOpen, usageView, setUsageView, selectedSkills, showSkills, rename, setRename, title, setTitle,
     scroll, nearBottom, composer, selectedId, registerEditorFlush, theme, registerLeave, active, error, confirm,
-    setDraft, setAttachments, refreshList, moreConversations, loadOlder, onMessageAction, onMessageFile, addProject,
+    setDraft, setAttachments, refreshList, moreConversations, loadOlder, pageHistory, jumpHistory, alignReading, trackReading, onMessageAction, onMessageFile, addProject,
     conversationAction, projectAction, saveView, refreshFiles, switchConversation, newConversation, send, stop,
     recoverSend, ensureConversation, preferences, attach, browseLibrary, addLibraryReference, openReview,
     activateFile, openFile, saveEditor, reloadFile, saveCopy, changeEditor, closeEditor, createDocument, goRoute,
@@ -61,6 +62,30 @@ export default function BuiltinWorkbench() {
   const sidebarTools = useCallback((target: HTMLDivElement | null) => {host.set('navigation:sidebarTools', target);}, [host]);
   const [historyOrigin] = useHostField('history:origin', '');
   const [showHistory, setShowHistory] = useState(false);
+  const [awayFromTail,setAwayFromTail]=useState(false);
+  useEffect(()=>setAwayFromTail(false),[current?.id]);
+  type DirectoryPage = {items:{id:string;text:string}[];before:number|null};
+  const [directory,setDirectory]=useState<DirectoryPage>({items:[],before:null});
+  const directoryGeneration=useRef(0);
+  async function readDirectory(id:string,before?:number) {
+    const generation=++directoryGeneration.current;
+    try {
+      const page=await call<DirectoryPage>('conversation.questions',{conversation_id:id,before});
+      if(generation===directoryGeneration.current && selectedId.current===id)
+        setDirectory(prior=>({...page,items:before!=null?[...prior.items,...page.items]:page.items}));
+    } catch(failure){if(generation===directoryGeneration.current)error((failure as Error).message);}
+  }
+  useEffect(()=>{
+    setDirectory({items:[],before:null});
+    if(showHistory && current?.id)void readDirectory(current.id);
+    return ()=>{directoryGeneration.current++;};
+  },[showHistory,current?.id]);
+  const directoryItems=useMemo(()=>{
+    const items=new Map(directory.items.map(item=>[item.id,item]));
+    if(showHistory) for(const m of messages) if(m.role==='user' && !m.meta?.same_turn_guidance && !items.has(m.id))
+      items.set(m.id,{id:m.id,text:messageText(m.meta?.display_content ?? m.content).slice(0,160)});
+    return [...items.values()];
+  },[directory,showHistory,messages]);
   const [changeSelection, setChangeSelection] = useSessionField<{directory: string; path: string} | null>('workspaceChangeSelection', null);
   const changes = workspaceChanges?.data;
   const selectedChange = changeSelection?.directory === workspaceChanges?.directory ? changeSelection : null;
@@ -97,7 +122,7 @@ export default function BuiltinWorkbench() {
   const usageTrigger = useRef<HTMLButtonElement>(null);
   const usagePanelId = useId();
   const historyPanel = useRef<HTMLDivElement>(null);
-  const hasMessages = messages.length > 0;
+  const hasMessages = messages.length > 0 || Boolean(current?.has_more || current?.has_newer);
   const home = !hasMessages && !creationOpen;
   const chatVisible = !workspaceExpanded || workspaceView.selected === 'conversation';
   const usageAvailable = usageOpen && route === 'chat' && !loading && hasMessages;
@@ -112,12 +137,13 @@ export default function BuiltinWorkbench() {
     if (!viewport || !hasMessages || !chatVisible) return;
     const follow = () => {
       if (nearBottom.current && viewport.clientHeight) viewport.scrollTop = viewport.scrollHeight;
+      else alignReading();
     };
     follow();
-    if (!showUsage) return;
     // The side-by-side layout can reflow the message list without any new messages.
     const observer = new ResizeObserver(follow);
     observer.observe(viewport);
+    const list=viewport.querySelector(".messages");if(list)observer.observe(list);
     return () => observer.disconnect();
   }, [route, loading, current?.id, hasMessages, chatVisible, showUsage, scroll, nearBottom]);
   useEffect(() => {
@@ -142,12 +168,29 @@ export default function BuiltinWorkbench() {
   useSyncExternalStore(registry.subscribe,registry.snapshot);
   const usageToolbar = registry.resolve('toolbar','chat')[0]?.extension;
   const activeRunId = current?.run?.status === 'running' ? current.run.id : undefined;
-  const timings = useMemo(() => turnTimings(events), [events]);
-  const parallelProgress=useMemo(()=>parallelSubcallProgress(events),[events]);
+  const timingProjection = useMemo(() => new TurnTimings(), [current?.id]);
+  const timings = timingProjection.project(events);
+  const parallelSelection=useMemo(()=>new EventSelection(e=>e.type==='observability' && e.data?.type==='parallel_tool_subcall'),[current?.id]);
+  const parallelEvents=parallelSelection.read(events);
+  const parallelProgress=useMemo(()=>parallelSubcallProgress(parallelEvents),[parallelEvents]);
   const groups = useMemo(() => messageGroups(messages, questions), [messages, questions]);
+  const lastGroupForTurn = useMemo(() => {
+    const last = new Map<string | undefined,string>();
+    for (const group of groups) if (group.assistant) {
+      const meta = group.messages[0].meta;
+      last.set(meta?.turn_id || meta?.ui_turn_id, group.id);
+    }
+    return last;
+  }, [groups]);
   const cid = current?.id || '';
   const mediaKey = host.sessionKey('media_tasks', cid);
-  const readVideos = useMemo(() => readVideoTaskLayout(host, cid, groups), [host, cid, groups]);
+  // Video placement depends on tool identities. Appending text to a reply keeps these anchors stable.
+  const mediaAnchors = JSON.stringify(groups.flatMap(group => group.messages.flatMap(message => {
+    const calls=(message.tool_calls || []).filter(call=>(call.function?.name || call.name)==='media_create').map(call=>call.id);
+    if(!calls.length && !(message.role==='tool' && (message.meta?.tool_name==='media_create' || message.result_obj?.task_id)))return [];
+    return [[group.id,message.meta?.turn_id || message.meta?.ui_turn_id,calls,message.tool_call_id,message.result_obj?.task_id]];
+  })));
+  const readVideos = useMemo(() => readVideoTaskLayout(host, cid, groups), [host, cid, mediaAnchors]);
   const videoLayout = useSyncExternalStore(useCallback(listener => host.subscribe(mediaKey, listener), [host, mediaKey]), readVideos);
   const openChatFile = !videoLayout.files.size ? onMessageFile : (path: string) => {
     const owner = videoLayout.files.get(videoPathKey(path, current?.meta.workspace_dir || current?.meta.workspace_path));
@@ -159,10 +202,6 @@ export default function BuiltinWorkbench() {
     }
     host.set(host.sessionKey('videoPreview:' + owner.taskId, cid), owner.path);
   };
-  const mediaProps = {cid, configured: settings?.media_capabilities || [], openFile: onMessageFile, configure: () => void goRoute('multimedia')};
-  const videoCards = (ids: string[] | undefined, visible = true, heading = false) => ids?.length
-    ? <Suspense fallback={null}><VideoTasks {...mediaProps} ids={ids} visible={visible} heading={heading} videoFiles={videoLayout.files}/></Suspense>
-    : undefined;
   const runLabel = current?.run?.status === 'stopping' ? '正在停止，保留已完成内容…' : interaction ? '等待你的回答' : '正在处理';
   const reviewTask = activeReview(current?.reviews || [], current?.run, current?.id || '');
   const latestGroup = groups.at(-1);
@@ -180,6 +219,22 @@ export default function BuiltinWorkbench() {
     (message.meta?.turn_id || message.meta?.ui_turn_id) === current?.run?.id)) : undefined;
   const layout = useRef<HTMLDivElement>(null);
   const [, setSettingsTab] = useHostField('management:tab:settings', () => localStorage.getItem('management:tab:settings') || 'appearance');
+  const rowActions = useRef({openChatFile, finishInteraction, openFileHistory, loadConversation, goRoute, error});
+  rowActions.current = {openChatFile, finishInteraction, openFileHistory, loadConversation, goRoute, error};
+  const rowHandlers = useMemo(() => ({
+    configureMedia: () => void rowActions.current.goRoute('multimedia'),
+    file: (path:string) => rowActions.current.openChatFile(path),
+    done: (id:string) => rowActions.current.finishInteraction(cid,id),
+    history: (files:TurnFile[],selected?:string) => void rowActions.current.openFileHistory(files,selected),
+    retry: () => void rowActions.current.loadConversation(cid,true).catch(e=>rowActions.current.error(e.message)),
+  }), [cid]);
+  const mediaProps=useMemo(()=>({cid, configured:settings?.media_capabilities || [],openFile:onMessageFile,
+    configure:rowHandlers.configureMedia}),[cid,settings?.media_capabilities,onMessageFile,rowHandlers]);
+  const videoCards = (ids: string[] | undefined, visible = true, heading = false) => ids?.length
+    ? <Suspense fallback={null}><VideoTasks {...mediaProps} ids={ids} visible={visible} heading={heading} videoFiles={videoLayout.files}/></Suspense>
+    : undefined;
+  const videoRows=useMemo(()=>new Map(Array.from(videoLayout.groups,([group,ids])=>
+    [group,videoCards(ids,chatVisible)])),[videoLayout,mediaProps,chatVisible]);
   async function useEnterpriseCapability(item: EnterpriseCapability) {
     const cid = await ensureConversation();
     if (selectedId.current !== cid) return;
@@ -286,11 +341,10 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
       <section className="history-popover" role="dialog" aria-label="历史提问">
         <div className="navigator-heading"><strong>历史提问</strong><button autoFocus className="icon-button"
           aria-label="关闭历史提问" onClick={() => closeHistory(true)}><X size={15}/></button></div>
-        <div>{messages.filter(message => message.role === 'user').map(message => <button key={message.id} onClick={() => {
-          document.getElementById('message-' + message.id)?.scrollIntoView({block: 'center'});
-          closeHistory(true);
-        }}>{messageText(message.content).slice(0,160)}</button>)}</div>
-        {current?.has_more && <button className="secondary" disabled={olderLoading} onClick={() => void loadOlder()}>载入更早的对话</button>}
+        <div>{directoryItems.map(item => <button key={item.id} onClick={() => {
+          closeHistory(true);void jumpHistory(item.id);
+        }}>{item.text || '查看提问'}</button>)}</div>
+        {directory.before!=null && <button className="secondary" onClick={()=>void readDirectory(current!.id,directory.before!)}>更早的提问</button>}
       </section></div>}
       {serviceError && <div className="service-error"><strong>本地服务异常</strong><span>{serviceError}</span><button onClick={() => void call('app.reconnect').catch(failure => setServiceError(failure.message))}>重新连接</button><button onClick={() => void call('app.logs')}>查看诊断日志</button></div>}
       {!serviceError && route==='chat' && !loading && projectionError && <div className="service-error" role="alert"><span>{projectionError}</span><button onClick={() => {if(current)void loadConversation(current.id,true).catch(failure=>error(failure.message));}}>重试</button><button onClick={() => void call('app.logs')}>查看诊断日志</button></div>}
@@ -300,7 +354,7 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
         <div className={hasMessages ? 'chat-layout' : 'chat-empty-layout'}>
         {usageAvailable && settings && <div className="usage-dock" hidden={!showUsage}><Usage
           key={current?.id}
-          id={usagePanelId}
+          id={usagePanelId} cid={cid} revision={current?.meta.history_save_revision}
           events={events}
           activeRunId={activeRunId}
           turnId={current?.run?.id}
@@ -313,34 +367,48 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
           onOpenFile={onMessageFile}
           onSave={async target => setSettings(await call('settings.context', {target_tokens: target}))}
         /></div>}
-        <div className="message-scroll chat-reading-content" ref={scroll} onScroll={() => { if (scroll.current) nearBottom.current = scroll.current.scrollHeight - scroll.current.scrollTop - scroll.current.clientHeight < 120; }}>
+        {(current?.has_newer || awayFromTail) && <button className="history-latest" onClick={()=>{
+          void jumpHistory();setAwayFromTail(false);
+        }}>回到最新</button>}
+        <div className="message-scroll chat-reading-content" ref={scroll} onScroll={event=>{
+          const el=event.currentTarget, remaining=el.scrollHeight-el.scrollTop-el.clientHeight;
+          nearBottom.current=!current?.has_newer && remaining<120;
+          setAwayFromTail(!nearBottom.current);trackReading();
+          if(!olderLoading && el.scrollHeight>el.clientHeight) {
+            if(el.scrollTop<el.clientHeight*.6 && current?.has_more)void pageHistory('older');
+            else if(remaining<el.clientHeight*.6 && current?.has_newer)void pageHistory('newer');
+          }
+        }}>
           {!hasMessages ? <div className="welcome">{home ? <h2>今天，想一起完成什么？</h2> : <>
             <div className="welcome-eyebrow">从想法到你的专属界面</div><h2>想把界面变成什么样？</h2>
             <p>选择左侧区域，描述你的想法；生成后预览，再决定是否应用。</p>
           </>}</div> : <div className="messages">
 {current?.has_more && <button className="load-history" disabled={olderLoading} onClick={() => void loadOlder()}>{olderLoading ? <LoaderCircle size={14} className="spin"/> : <ChevronDown size={14}/>}更早的消息</button>}
-{groups.map((group, groupIndex) => { const message = group.messages[0]; return historyEdit?.conversationId === current?.id && historyEdit?.prepared.message.id === message.id ? <div className="message-edit-container" key={message.id}><HistoryEditor conversationId={historyEdit.conversationId} prepared={historyEdit.prepared} onClose={() => setHistoryEdit(null)} onError={error} submit={async value => {
-      const result = await drafts.submit(historyEdit.conversationId, {...value,
+{groups.map((group,index) => { const message = group.messages[0]; return <WindowRow key={cid+':'+group.id} id={message.id}
+      source={message.meta?.ui_source_message_id || message.id} position={current?.message_positions?.[message.meta?.ui_source_message_id || message.id]} run={message.meta?.turn_id || message.meta?.ui_turn_id} virtual={groups.length>32 && group.id!==activeGroup} eager={index>=groups.length-5}>
+      {historyEdit?.conversationId === current?.id && historyEdit?.prepared.message.id === message.id ? <div className="message-edit-container" key={message.id}><HistoryEditor conversationId={historyEdit.conversationId} prepared={historyEdit.prepared} onClose={() => setHistoryEdit(null)} onError={error} submit={async value => {
+      return drafts.submit(historyEdit.conversationId, {...value,
         model_id: current?.meta.selected_model_id || settings?.selected_model_id, consume_draft: false,
         rewrite: {hash: historyEdit.prepared.hash, revision: historyEdit.prepared.revision, message_id: historyEdit.prepared.message.id}});
-      return {...result, conversation: await call<Conversation>('conversation.get', {conversation_id: historyEdit.conversationId})};
-    }} onSaved={result => {
+    }} onSaved={() => {
+      if(selectedId.current!==historyEdit.conversationId)return;
       setHistoryUndo(null);
-      if (selectedId.current === historyEdit.conversationId) { setCurrent(result.conversation); setEvents(unwrapEvents(result.conversation.events || [])); }
+      void jumpHistory();
       setHistoryEdit(null); void refreshList();
     }}/></div> : group.assistant ? <AssistantTurn reviewTask={group.id === activeGroup ? reviewTask : undefined} stopped={group.id === stoppedGroup?.id}
       statusLabel={runLabel} key={current!.id + ':' + group.id} timing={timings.get(message.meta?.turn_id || message.meta?.ui_turn_id)}
-      activeRun={group.id === activeGroup ? current?.run?.id : undefined} questions={group.questions} parallelProgress={parallelProgress}
+      activeRun={group.id === activeGroup ? current?.run?.id : undefined} questions={group.questions} parallelProgress={group.messages.some(m => m.tool_calls?.some(call => call.function?.name === "parallel_tools" || call.name === "parallel_tools")) ? parallelProgress : undefined}
       interactionRun={active ? current?.run?.id : undefined}
-      showDuration={!groups.slice(groupIndex + 1).some(next => next.assistant && (next.messages[0].meta?.turn_id || next.messages[0].meta?.ui_turn_id) === (message.meta?.turn_id || message.meta?.ui_turn_id))}
-      onInteractionDone={requestId => finishInteraction(current!.id, requestId)}
-      onHistory={(files, selected) => void openFileHistory(files, selected)}
-      onHistoryRetry={() => void loadConversation(current!.id, true).catch(failure => error(failure.message))}
-      messages={group.messages} cid={current!.id} active={active} onAction={onMessageAction} onFile={openChatFile}
-      videoFiles={videoLayout.files.size ? videoLayout.files : undefined} videoTasks={videoCards(videoLayout.groups.get(group.id), chatVisible)}/>
-      : <MessageBubble key={current!.id + ':' + message.id} cid={current!.id} message={message} active={active} onAction={onMessageAction} onFile={onMessageFile}/>;}) }
+      showDuration={lastGroupForTurn.get(message.meta?.turn_id || message.meta?.ui_turn_id) === group.id}
+      onInteractionDone={rowHandlers.done}
+      onHistory={rowHandlers.history}
+      onHistoryRetry={rowHandlers.retry}
+      messages={group.messages} cid={current!.id} active={active} onAction={onMessageAction} onFile={rowHandlers.file}
+      videoFiles={videoLayout.files.size ? videoLayout.files : undefined} videoTasks={videoRows.get(group.id)}/>
+      : <MessageBubble key={current!.id + ':' + message.id} cid={current!.id} message={message} active={active} onAction={onMessageAction} onFile={onMessageFile}/>}</WindowRow>;}) }
+            {current?.has_newer && <button className="load-history" disabled={olderLoading} onClick={()=>void pageHistory('newer',true)}>较新的消息</button>}
             {videoLayout.hasOtherTasks && <Suspense fallback={null}><ChatMediaTasks key={cid} {...mediaProps}/></Suspense>}
-            {active && !activeGroup && (reviewTask ? <GenerationTaskStatus task={reviewTask} statusLabel={runLabel} waiting={current?.run?.status === 'queued'}/> : <RunStatus label={runLabel}/>)}
+            {active && !current?.has_newer && !activeGroup && (reviewTask ? <GenerationTaskStatus task={reviewTask} statusLabel={runLabel} waiting={current?.run?.status === 'queued'}/> : <RunStatus label={runLabel}/>)}
             {userStopped && !stoppedGroup && <RunStatus label="已停止"/>}
             {failedRun && <div className="run-error" data-failed-run={failedRun.id}>
               <span>{failedRun.status === 'interrupted' ? '任务意外中断' : '这次任务未完成'}</span>
@@ -405,8 +473,9 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
     </main>
 
     {historyUndo && <div className="undo-toast" role="status"><span>历史已更新</span><button onClick={async () => {
-      try { const value = await call<Conversation>('history.undo', { conversation_id: historyUndo.conversationId, undo: historyUndo.token });
-        if (selectedId.current === value.id) { setCurrent(value); setEvents(unwrapEvents(value.events || [])); }
+      try { const value = await call<Conversation>('history.undo', { conversation_id: historyUndo.conversationId, undo: historyUndo.token, receipt_only:true });
+        if (selectedId.current !== value.id)return;
+        await jumpHistory();
         setHistoryUndo(null); await refreshList();
       } catch (failure) { error((failure as Error).message); }
     }}>撤销</button><button aria-label="关闭撤销提示" onClick={() => setHistoryUndo(null)}><X size={14}/></button></div>}

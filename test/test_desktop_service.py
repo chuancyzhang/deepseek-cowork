@@ -975,6 +975,60 @@ class DesktopHistoryProjectionTests(unittest.TestCase):
         self.assertEqual(older['events'][0]['persisted_position'], 1)
         self.assertEqual([m['id'] for m in older['messages'] + page['messages']], [m['id'] for m in self.messages])
 
+    def test_background_completion_is_visible_outside_the_display_window(self):
+        self.messages[2].update(result_obj={"background_tool":True,"task_id":"job","status":"running"})
+        self.messages[-1].update(meta={"kind":"tool_completion","task_id":"job","turn_id":"last","hidden":True},
+                                 result_obj={"status":"completed","content":"完成"})
+        self.storage.save_conversation("chat",self.messages)
+        with self.storage._connect() as db:
+            page=self.store.message_window("chat",around="m2",limit=5,connection=db)
+            rendered=self.store.project_window(db,"chat",page,[],True)
+        self.assertEqual(next(m for m in rendered if m["id"]=="m2")["result_obj"]["status"],"completed")
+        self.assertNotIn("m90",[m["id"] for m in rendered])
+
+    def test_guidance_turn_at_a_display_edge_keeps_its_interleaving_context(self):
+        self.messages[5].update(role="user", meta={"same_turn_guidance":True,"turn_id":"first"})
+        self.storage.save_conversation("chat",self.messages)
+        page=self.store.message_window("chat",around="m9",limit=4,whole_turns=True)
+        self.assertEqual([m["id"] for m in page["messages"]],[m["id"] for m in self.messages[:21]])
+        self.assertNotIn("m5",[item["id"] for item in self.store.questions("chat")["items"]])
+
+    def test_usage_includes_older_requests_speed_context_and_unopened_files(self):
+        from core.desktop_conversations import ConversationRuntime
+        from core.desktop_workbench import DesktopFiles
+        from core.turn_files import TurnFileStore
+        from types import SimpleNamespace
+
+        root = Path(self.temp.name).resolve()
+        (root / "report.pdf").touch()
+        self.messages[1]["content"] = str(root / "report.pdf")
+        self.storage.save_conversation("chat", self.messages)
+        first = [
+            {"type":"observability","data":{"type":"provider_request_start","request_id":"a"}},
+            {"type":"content","delta":"中文","created_at":2},
+            {"type":"observability","created_at":4,"data":{"type":"provider_request_finish","request_id":"a","status":"completed"}},
+            {"type":"observability","data":{"type":"system_prompt","context_usage":{"total":23}}},
+            {"type":"observability","data":{"type":"llm_usage","usage":{"request_id":"a","input_tokens":17,"output_tokens":2}}},
+        ]
+        journal = SimpleNamespace(display_events=lambda db,cid,rid,compact:
+            [{"sequence":i+1,"payload":e} for i,e in enumerate(first if rid=="first" else [{"type":"final"}])])
+        history = TurnFileStore(root)
+        service = SimpleNamespace(storage=self.storage,state=SimpleNamespace(runtime_journal=journal),
+            files=SimpleNamespace(history_store=lambda:history,workspace_paths=lambda cid:(root,[root]),
+                                  display_file_references=DesktopFiles.display_file_references))
+        summary = ConversationRuntime.usage_summary(service,"chat")
+        base = summary["events"][0]["data"]
+        self.assertEqual((base["input"],base["output"],base["speed"]["rate"]),(17,2,1))
+        self.assertEqual(summary["events"][1]["data"]["context_usage"]["total"],23)
+        self.assertEqual(summary["files"],[{"path":str(root/"report.pdf"),"name":"report.pdf"}])
+
+    def test_direct_windows_and_question_directory_share_ledger_positions(self):
+        around = self.service.conversation("chat", around="m50", limit=10)
+        self.assertEqual([m["id"] for m in around["messages"]], ["m"+str(i) for i in range(45,55)])
+        self.assertEqual(self.service.conversation("chat", after=around["after"],limit=3)["messages"][0]["id"],"m55")
+        self.assertIn("u-last", [m["id"] for m in self.service.conversation("chat", run_id="last",limit=4)["messages"]])
+        self.assertEqual([item["id"] for item in self.store.questions("chat")["items"]], ["u-last","u-first"])
+
     def test_provenance_is_conversation_scoped_and_uses_the_message_page_snapshot(self):
         self.storage.upsert_conversation('other', title='其他会话')
         self.storage.save_conversation('other', [{'id': 'interrupted', 'role': 'assistant', 'content': 'other', 'meta': {'turn_id': 'first'}}])

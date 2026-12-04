@@ -270,3 +270,10 @@
 .parallel-call-details .parallel-call-section>summary>.error-text{color:var(--error)}
 .parallel-call-details .parallel-call-section>details{margin-left:10px}
 .parallel-call-details p{font-size:12px;overflow-wrap:anywhere}
+
+.window-row{display:flow-root;min-width:0}
+.window-row .message{content-visibility:visible}
+.chat-layout:has(.history-latest){position:relative}
+.history-latest{position:absolute;z-index:2;right:1rem;top:.5rem;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:5px 10px}
+
+.chat-reading-content.message-scroll{overflow-anchor:none}

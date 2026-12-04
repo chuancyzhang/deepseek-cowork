@@ -1,4 +1,5 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react';
+import {LongText} from './HistoryWindow';
 import {Copy,Play,RotateCw,Square} from 'lucide-react';
 import './snippet.css';
 
@@ -69,7 +70,7 @@ export default function SnippetPreview({source,language,complete,scope}:{source:
     {!complete&&<p className="snippet-notice">代码块尚未结束，暂不能运行。已收到的源码仍可复制。</p>}
     {!kind&&<p className="snippet-notice">此片段需要额外运行环境。当前预览支持自包含 HTML 和浏览器原生 JavaScript。</p>}
     {failure&&<div className="snippet-error" role="alert"><strong>未能完成预览，源码已保留。</strong><pre>{failure}</pre><span>请检查语法、页面元素或依赖；外部资源、模块导入和 Node.js 接口不在此预览环境中提供。</span></div>}
-    <pre className="snippet-source" hidden={view!=='code'}><code>{source}</code></pre>
+    <pre className="snippet-source" hidden={view!=='code'}><code><LongText text={source}/></code></pre>
     <div hidden={view!=='preview'} className="snippet-result">
       {run&&<iframe ref={frame} title={kind==='html'?'HTML 页面预览':'JavaScript 页面输出'} src={run.url} sandbox="allow-scripts" referrerPolicy="no-referrer" style={{height:kind==='js'&&!hasPage?0:height}} onLoad={()=>frame.current?.contentWindow?.postMessage({token:run.token,type:'gate-request'},'*')}/>}
       {kind==='js'&&!hasPage&&!logs.length&&status==='本次执行完成'&&<p className="snippet-notice">本次执行未产生页面或控制台输出。</p>}

@@ -20,7 +20,7 @@ export class HostStore {
   subscribe(key:string, listener:()=>void) {
     if (!this.listeners.has(key)) this.listeners.set(key,new Set());
     this.listeners.get(key)!.add(listener);
-    return ()=>{this.listeners.get(key)?.delete(listener);};
+    return ()=>{const group=this.listeners.get(key);group?.delete(listener);if(!group?.size)this.listeners.delete(key);};
   }
   subscribeAll(listener:()=>void) { this.all.add(listener); return ()=>{this.all.delete(listener);}; }
   sessionKey(field:string, id=this.get<string>('navigation:selected','')) { return `session:${id}:${field}`; }

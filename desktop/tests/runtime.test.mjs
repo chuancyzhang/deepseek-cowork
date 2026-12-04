@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { contextRecoveryForRun, displayMessages, mergeEvents, messageGroups, replyParts, MessageProjection, unwrapEvents, messageTime, conversationTime, turnTimings, elapsedTime, thinkingTime, interactionRecords, isUserStopped, toolErrorText } from '../src/runtime.ts';
+import {MarkdownBlocks, plainFence} from '../src/markdownBlocks.ts';
+import {mergeWindowEvents, contextRecoveryForRun, displayMessages, mergeEvents, messageGroups, replyParts, MessageProjection, unwrapEvents, messageTime, conversationTime, turnTimings, elapsedTime, thinkingTime, interactionRecords, isUserStopped, toolErrorText } from '../src/runtime.ts';
 import { UsageProjection, generationRates } from '../src/usageMetrics.ts';
 import { conversationFiles } from '../src/attachments.ts';
 import {agentRecords, childMessages} from '../src/subagents.ts';
@@ -432,4 +433,34 @@ test('question receipts follow their tool stage across guidance and keep accepte
   const durable=interactionRecords([{type:'interaction_request',run_id:'r',data:request},
     {type:'interaction_finished',run_id:'r',data:{request_id:'q',answered:true,status:'completed',response}}]);
   assert.deepEqual(durable[0].outcome.response,response);
+});
+
+test('long Markdown retains completed block identity, global offsets and shared references',()=>{
+  const projection=new MarkdownBlocks();
+  const paragraph='段落内容。'.repeat(100)+'\n\n';
+  const initial=projection.read(paragraph.repeat(30));
+  const appended=projection.read(paragraph.repeat(31)+'尾段');
+  assert.ok(initial.length>1);
+  assert.equal(initial[0],appended[0]);
+  let full='';
+  for(const block of appended){assert.equal(block.offset,full.length);full+=block.text;}
+  assert.equal(full,paragraph.repeat(31)+'尾段');
+  const document=full+'\n\n[官网]: https://example.org';
+  assert.deepEqual(projection.read(document),[{offset:0,text:document}]);
+  const source='print(1)\n'.repeat(1500);
+  assert.equal(plainFence('~~~python\n'+source+'~~~').source,source);
+  assert.equal(plainFence('~~~python\n'+source+'~~~\n还有正文'),undefined);
+});
+
+test('history spans replace covered stream deltas while retaining newer output and speed',()=>{
+  const base={type:'history_usage',data:{input:12,output:3,cached:0,cacheInput:0,count:1,speed:{at:1,rate:3}}};
+  const start={type:'observability',sequence:1,run_id:'r',created_at:3,data:{type:'provider_request_start',request_id:'req'}};
+  const span={type:'history_text',sequence:2,run_id:'r',data:{kind:'content',first_output:4,weight:5,last_sequence:4}};
+  const delta={type:'content',sequence:5,run_id:'r',created_at:5,delta:'字'};
+  const finish={type:'observability',sequence:6,run_id:'r',created_at:7,data:{type:'provider_request_finish',status:'completed',request_id:'req'}};
+  const merged=mergeWindowEvents([base,start,span],[{...delta,sequence:3},delta,finish]);
+  assert.deepEqual(merged,[base,start,span,delta,finish]);
+  const usage=new UsageProjection().project(merged);
+  assert.equal(usage.input,12);
+  assert.equal(usage.lastSpeed,2);
 });

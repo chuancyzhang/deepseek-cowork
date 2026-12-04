@@ -156,30 +156,50 @@ class DesktopService:
                 "plugin_actions": self.media.actions(),
                 "context_policy": desktop_policy(self.config)}
 
-    def conversation(self, conversation_id, *, before=None, limit=80):
+    def conversation(self, conversation_id, *, before=None, limit=80, compact=False, after=None, around=None, run_id=None, restore_position=None):
         record = self.storage.get_conversation_record(conversation_id)
         if not record:
             raise ValueError("对话不存在。")
         run = self.store.latest_run(conversation_id)
         with self.storage._connect() as db:
             db.execute("BEGIN")
-            window = self.store.message_window(conversation_id, before=before, limit=limit, connection=db)
-            visible_turns = {str((message.get("meta") or {}).get("turn_id") or "") for message in window["messages"]}
+            window = self.store.message_window(conversation_id, before=before, after=after, around=around, run_id=run_id, restore_position=restore_position, limit=limit, connection=db, whole_turns=compact)
+            rendered = self.store.project_window(db, conversation_id, window, record["meta"].get("ui_timeline_v1", []), compact)
+            visible_turns = dict.fromkeys((message.get("meta") or {}).get("turn_id") for message in window["messages"])
             events = []
-            for historical_run in self.store.conversation_runs(conversation_id):
-                if historical_run["id"] in visible_turns and self.state.runtime_journal.get_run(conversation_id, historical_run["id"]):
-                    events.extend(self.state.runtime_journal.read_events(conversation_id, historical_run["id"]))
+            for rid in filter(None, visible_turns):
+                row = db.execute("SELECT r.status FROM desktop_runs r JOIN messages m ON m.id=r.message_id "
+                    "AND m.conversation_id=r.conversation_id WHERE r.id=? AND r.conversation_id=?", (rid, conversation_id)).fetchone()
+                if row is None:
+                    continue
+                summarize = compact and row[0] == "completed" and not db.execute(
+                    "SELECT 1 FROM messages WHERE conversation_id=? AND json_extract(meta,'$.turn_id')=? AND role='user' "
+                    "AND (json_extract(meta,'$.same_turn_guidance') OR json_extract(meta,'$.kind')='user_guidance') LIMIT 1",
+                    (conversation_id, rid)).fetchone()
+                journal = self.state.runtime_journal
+                events.extend(journal.display_events(db, conversation_id, rid, True) if summarize
+                              else journal.read_events(conversation_id, rid))
             events = self.store.position_events(conversation_id, events, connection=db)
         log.debug("history_projection_snapshot conversation=%s start=%s messages=%s events=%s persisted=%s",
                   conversation_id, window["ledger_start"], len(window["messages"]), len(events),
                   sum(event.get("persisted_position") is not None for event in events))
-        from core.conversation_render import project_visible_messages
         draft = self.store.versioned_state("draft:" + conversation_id, {"text": "", "attachments": []})
         view = self.store.versioned_state("view:" + conversation_id, {})
         from core.skill_manager import RETIRED_SKILLS
         record["meta"]["selected_skill_names"] = [name for name in record["meta"].get("selected_skill_names", []) if name not in RETIRED_SKILLS]
-        rendered = project_visible_messages(window["messages"], timeline_events=record["meta"].get("ui_timeline_v1", []))
-        return {**record, **window, "render_messages": self.files.message_files(conversation_id, rendered),
+        rendered = self.files.message_files(conversation_id, rendered)
+        if compact:
+            record["meta"].pop("ui_timeline_v1", None)  # Already applied to the display projection.
+            from core.conversation_render import tool_preview
+            window["messages"] = [tool_preview(m) for m in window["messages"]]
+            rendered = [tool_preview(m) for m in rendered]
+            for event in events:
+                payload = event.get("payload", {})
+                if payload.get("type") == "tool_result" and event.get("persisted_position") is not None:
+                    data = payload.get("data") or {}
+                    body = tool_preview({"role":"tool", "content":data.get("result"), "result_obj":data.get("result_obj")})
+                    event["payload"] = {**payload, "data":{**data, "result":body["content"], "result_obj":body["result_obj"]}}
+        return {**record, **window, "render_messages": rendered,
                 "run": self.public_run(run), "events": events,
                 "reviews": [self.reviews.summary(value) for value in self.reviews.entries(conversation_id).values()],
                 "media_tasks": self.media.chat_tasks(conversation_id, rendered, include_recent=before is None),
@@ -227,7 +247,7 @@ class DesktopService:
             log.exception("workbench_claim_failed session=%s", identity["session_id"])
 
     def dispatch(self, method, params):
-        if method.endswith((".get", ".list", ".search", ".export", ".inspect")) or method == "app.bootstrap":
+        if method.endswith((".get", ".list", ".search", ".export", ".inspect")) or method in {"app.bootstrap","conversation.questions","conversation.usage"}:
             pending = self.ledger.projected < self.ledger.durable
             if pending:
                 self.publish({"event": "query_sync", "pending": True, "method": method})

@@ -498,9 +498,28 @@ class DesktopFiles:
         primary = Path(path).resolve()
         return primary, [Path(p) for p in record["meta"].get("workspace_roots") or [primary]]
 
+    @staticmethod
+    def display_file_references(message, root, roots):
+        from core.deliverable_preview import iter_local_file_references, normalize_workspace_file, DELIVERABLE_TYPES
+        content = message.get("content") or ""
+        if isinstance(content, list):
+            content = "\n".join(part.get("text", "") for part in content if isinstance(part, dict) and part.get("type") in {"text", "output_text"})
+        files = {}
+        for _start, _end, reference in iter_local_file_references(content):
+            path = normalize_workspace_file(reference, str(root), workspace_roots=roots)
+            if not path:
+                continue
+            target = Path(path)
+            key = os.path.normcase(path)
+            if key not in files:
+                kind, label, _icon = DELIVERABLE_TYPES[target.suffix.lower()]
+                files[key] = {"path": path, "url": target.as_uri(), "name": target.relative_to(root).as_posix() if target.is_relative_to(root) else str(target),
+                              "kind": kind, "label": label, "references": []}
+            files[key]["references"].append(reference.strip("<>"))
+        return list(files.values())
+
     def message_files(self, conversation_id, messages):
         """Annotate display copies only; provider history remains untouched."""
-        from core.deliverable_preview import iter_local_file_references, normalize_workspace_file, DELIVERABLE_TYPES
         root, roots = self.workspace_paths(conversation_id)
         projected = []
         history, history_error = None, ""
@@ -515,23 +534,7 @@ class DesktopFiles:
                 log.exception("turn_file_list_failed session=%s", conversation_id)
                 history, history_error = None, "文件记录暂时无法读取，聊天内容已保留。"
         for message in messages:
-            content = message.get("content") or ""
-            if isinstance(content, list):
-                content = "\n".join(part.get("text", "") for part in content if isinstance(part, dict) and part.get("type") in {"text", "output_text"})
-            files = {}
-            if message.get("role") == "assistant":
-                for _start, _end, reference in iter_local_file_references(content):
-                    path = normalize_workspace_file(reference, str(root), workspace_roots=roots)
-                    if not path:
-                        continue
-                    target = Path(path)
-                    key = os.path.normcase(path)
-                    if key not in files:
-                        kind, label, _icon = DELIVERABLE_TYPES[target.suffix.lower()]
-                        files[key] = {"path": path, "url": target.as_uri(), "name": target.relative_to(root).as_posix() if target.is_relative_to(root) else str(target),
-                                      "kind": kind, "label": label, "references": []}
-                    files[key]["references"].append(reference.strip("<>"))
-            references = list(files.values())
+            references = self.display_file_references(message, root, roots) if message.get("role") == "assistant" else []
             if history and message.get("role") == "assistant" and message.get("id"):
                 try:
                     references = history.references(conversation_id, message["id"], references)

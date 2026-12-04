@@ -49,6 +49,33 @@ class RuntimeLedgerTests(unittest.TestCase):
                 self.journal.append_event("chat", "run", "accepted", {"message_id": "user"})
         return run, created
 
+    def test_display_spans_keep_usage_and_leave_unsaved_sources_replayable(self):
+        self.open()
+        self.submit()
+        self.storage.save_conversation("chat",[
+            {"id":"user","role":"user","content":"提问","meta":{"turn_id":"run"}},
+            {"id":"answer","role":"assistant","content":"ab完成","meta":{"turn_id":"run"}},
+        ])
+        entries = [{"type":"content","payload":{"type":"content","source_message_id":source,
+                    "run_id":"run","delta":text,"created_at":at}}
+                   for source,text,at in [("answer","ab",1),("answer","完成",2),("partial","保留",3)]]
+        self.journal.append_events("chat","run",entries)
+        def snapshot():
+            with self.storage._connect() as db:
+                return [e["payload"] for e in self.journal.display_events(db,"chat","run",True)]
+        for old in (False,True):
+            if old:
+                with self.storage._connect() as db:
+                    db.execute("DELETE FROM desktop_text_spans")
+            events=snapshot()
+            compact=[e for e in events if e.get("type")=="history_text"]
+            self.assertEqual(len(compact),1)
+            self.assertEqual(compact[0]["data"]["weight"],2.5)
+            self.assertEqual(compact[0]["data"]["first_output"],1)
+            self.assertEqual(events[-1]["delta"],"保留")
+            self.assertEqual(snapshot(),events)
+        self.assertEqual(len(self.journal.read_events("chat","run")),4)
+
     def test_original_journal_reads_lazily_and_continues_without_reimport(self):
         from core.runtime_journal import RuntimeJournal
         legacy = RuntimeJournal(self.root)

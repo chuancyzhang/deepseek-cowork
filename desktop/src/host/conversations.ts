@@ -72,5 +72,19 @@ export function receiveEvents(store:HostStore,batch:HostEvent[]) {
     if(event.data.type==='interaction_request')store.set(key,event.data.data);
     if(event.data.type==='interaction_finished')store.set<any>(key,(previous:any)=>previous?.request_id===event.data.data?.request_id?null:previous);
   }
-  for(const [id,events] of grouped)store.set<RuntimeEvent[]>(store.sessionKey('events',id),previous=>mergeEvents(previous||[],events));
+  for (const [id,events] of grouped) {
+    const selected=store.get<string>('navigation:selected','');
+    const detached=store.get<Conversation|null>(store.sessionKey('current',id),null)?.has_newer ||
+      store.get(store.sessionKey('readingEvents',id),null);
+    store.set<RuntimeEvent[]>(store.sessionKey('events',id),previous=>{
+      const merged=mergeEvents(previous || [],events);
+      if (id===selected && (!detached || store.get(store.sessionKey('windowReads',id),0))) return merged;
+      // Reopening reads the durable run. Keep recent activity and pending controls for the overview.
+      if (merged.length<=128) return merged;
+      const tail=merged.slice(-96);
+      const pending=store.get<any>(store.sessionKey('interaction',id),null);
+      const request=pending && merged.findLast(e=>e.type==='interaction_request' && e.data?.request_id===pending.request_id);
+      return request && !tail.includes(request) ? [request,...tail] : tail;
+    });
+  }
 }

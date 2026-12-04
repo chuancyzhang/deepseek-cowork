@@ -188,6 +188,13 @@ class DesktopStore:
                 );
                 CREATE INDEX IF NOT EXISTS desktop_runs_conversation
                     ON desktop_runs(conversation_id, created_at);
+                CREATE INDEX IF NOT EXISTS desktop_question_pos ON messages(conversation_id,position) WHERE role='user';
+                CREATE INDEX IF NOT EXISTS desktop_completed_task ON messages(conversation_id,json_extract(meta,'$.task_id'))
+                    WHERE json_extract(meta,'$.kind')='tool_completion';
+                CREATE INDEX IF NOT EXISTS desktop_completed_result ON messages(conversation_id,json_extract(result_obj,'$.task_id'))
+                    WHERE json_extract(result_obj,'$.background_tool')=1 AND json_extract(result_obj,'$.status')='completed';
+                CREATE INDEX IF NOT EXISTS desktop_message_call ON messages(conversation_id, tool_call_id) WHERE role='tool';
+                CREATE INDEX IF NOT EXISTS desktop_message_turn ON messages(conversation_id,json_extract(meta,'$.turn_id'),position);
                 CREATE TABLE IF NOT EXISTS desktop_view_state (
                     key TEXT PRIMARY KEY, value TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0
                 );
@@ -328,21 +335,92 @@ class DesktopStore:
                 self.storage.include_in_sidebar(db, cid)
         return {"saved": True, "revision": revision + 1}
 
-    def message_window(self, conversation_id, *, before=None, limit=80, connection=None):
+    def message_window(self, conversation_id, *, before=None, after=None, around=None, run_id=None, restore_position=None,
+                       limit=80, connection=None, whole_turns=False):
         limit = max(1, min(int(limit), 200))
         with nullcontext(connection) if connection is not None else self.storage._connect() as db:
-            params = [conversation_id]
-            condition = ""
-            if before is not None:
-                condition = " AND position < ?"
-                params.append(int(before))
-            rows = db.execute("SELECT * FROM messages WHERE conversation_id=?" + condition + " ORDER BY position DESC LIMIT ?", (*params, limit + 1)).fetchall()
+            def fetch(side, position, size):
+                ascending = side == "after"
+                condition = (" AND position>?" if ascending else " AND position<?") if position is not None else ""
+                params = (conversation_id, position, size) if position is not None else (conversation_id, size)
+                rows = db.execute("SELECT * FROM messages WHERE conversation_id=?" + condition +
+                    (" ORDER BY position ASC LIMIT ?" if ascending else " ORDER BY position DESC LIMIT ?"), params).fetchall()
+                return rows if ascending else rows[::-1]
+            if run_id:
+                target = db.execute("SELECT message_id FROM desktop_runs WHERE id=? AND conversation_id=?",
+                                    (run_id, conversation_id)).fetchone()
+                if not target:
+                    raise ValueError("这轮任务的位置已不存在。")
+                around = target[0]
+            if around:
+                target = db.execute("SELECT position FROM messages WHERE id=? AND conversation_id=?",
+                                    (around, conversation_id)).fetchone()
+                if not target and restore_position is not None:
+                    target = (int(restore_position),)
+                if not target:
+                    raise ValueError("目标消息已不在当前对话中。")
+                left = fetch("before", target[0], limit//2)
+                rows = left + fetch("after", target[0]-1, limit-len(left))
+            else:
+                rows = fetch("after", after, limit) if after is not None else fetch("before", before, limit)
+            if whole_turns and rows:
+                # A visible user question starts a turn. Supplements stay with their original question.
+                boundary = ("role='user' AND NOT coalesce(json_extract(meta,'$.hidden'),0) "
+                            "AND NOT coalesce(json_extract(meta,'$.ui_hidden'),0) "
+                            "AND NOT coalesce(json_extract(meta,'$.context_hidden'),0) "
+                            "AND NOT coalesce(json_extract(meta,'$.same_turn_guidance'),0) "
+                            "AND coalesce(json_extract(meta,'$.kind'),'')!='user_guidance'")
+                first_pos, last_pos = rows[0]["position"], rows[-1]["position"]
+                left = db.execute("SELECT position FROM messages WHERE conversation_id=? AND position<=? AND " +
+                                  boundary + " ORDER BY position DESC LIMIT 1", (conversation_id,first_pos)).fetchone()
+                right = db.execute("SELECT position FROM messages WHERE conversation_id=? AND position>? AND " +
+                                   boundary + " ORDER BY position LIMIT 1", (conversation_id,last_pos)).fetchone()
+                extra = "SELECT * FROM messages WHERE conversation_id=? AND position>=? AND position<? ORDER BY position"
+                rows = (db.execute(extra,(conversation_id,left[0] if left else 0,first_pos)).fetchall() + rows +
+                        db.execute(extra,(conversation_id,last_pos+1,right[0] if right else 2**63-1)).fetchall())
+            first = rows[0]["position"] if rows else 0
+            last = rows[-1]["position"] if rows else 0
+            older = bool(rows and db.execute("SELECT 1 FROM messages WHERE conversation_id=? AND position<? LIMIT 1",
+                                             (conversation_id,first)).fetchone())
+            newer = bool(rows and db.execute("SELECT 1 FROM messages WHERE conversation_id=? AND position>? LIMIT 1",
+                                             (conversation_id,last)).fetchone())
             count = db.execute("SELECT count(*) FROM messages WHERE conversation_id=?", (conversation_id,)).fetchone()[0]
-        has_more = len(rows) > limit
-        rows = list(reversed(rows[:limit]))
-        return {"messages": [self.storage._message_row_to_dict(row) for row in rows], "total": count,
-                "before": rows[0]["position"] if rows and has_more else None, "has_more": has_more,
-                "ledger_start": rows[0]["position"] if rows else 0, "message_positions": {row["id"]: row["position"] for row in rows}}
+        return {"messages":[self.storage._message_row_to_dict(row) for row in rows], "total":count,
+                "before":first if older else None, "after":last if newer else None, "has_more":older, "has_newer":newer,
+                "ledger_start":first, "message_positions":{row["id"]:row["position"] for row in rows}}
+
+    def project_window(self, db, conversation_id, window, timeline, compact):
+        from core.conversation_render import project_visible_messages
+
+        projection_input = window["messages"]
+        completions = []
+        if compact and projection_input:
+            tasks = {obj.get("task_id") for m in projection_input if isinstance(obj := m.get("result_obj"),dict)
+                     and obj.get("background_tool") and obj.get("status") in ("running","queued") and obj.get("task_id")}
+            task_ids = list(tasks)
+            for offset in range(0,len(task_ids),200):
+                batch = task_ids[offset:offset+200]
+                marks = ",".join("?" for _ in batch)
+                rows = db.execute(f"""SELECT * FROM messages WHERE conversation_id=? AND json_extract(meta,'$.kind')='tool_completion'
+                    AND json_extract(meta,'$.task_id') IN ({marks}) UNION ALL SELECT * FROM messages WHERE conversation_id=?
+                    AND json_extract(result_obj,'$.background_tool')=1 AND json_extract(result_obj,'$.status')='completed'
+                    AND json_extract(result_obj,'$.task_id') IN ({marks}) ORDER BY position""",
+                    (conversation_id,*batch,conversation_id,*batch))
+                completions.extend(self.storage._message_row_to_dict(row) for row in rows)
+        return project_visible_messages(projection_input, completion_records=completions,
+                                        timeline_events=timeline)
+
+    def questions(self, cid, before=None):
+        with self.storage._connect() as db:
+            rows = db.execute("""SELECT id, position, substr(coalesce(json_extract(meta,'$.display_content'),content,''),1,160)
+                FROM messages WHERE conversation_id=? AND role='user' AND position<?
+                AND NOT coalesce(json_extract(meta,'$.hidden'),0) AND NOT coalesce(json_extract(meta,'$.ui_hidden'),0)
+                AND NOT coalesce(json_extract(meta,'$.context_hidden'),0) AND NOT coalesce(json_extract(meta,'$.same_turn_guidance'),0)
+                AND NOT coalesce(json_extract(meta,'$.embedded_agent_result'),0)
+                AND coalesce(json_extract(meta,'$.kind'),'') NOT IN
+                    ('skill_context','skill_context_update','skill_state_update','runtime_context','user_guidance')
+                ORDER BY position DESC LIMIT 81""", (cid, int(before) if before is not None else 2**63-1)).fetchall()
+        return {"items":[{"id":r[0],"text":r[2]} for r in rows[:80]], "before":rows[79][1] if len(rows)>80 else None}
 
     def position_events(self, conversation_id, events, *, connection):
         """Read-only provenance from the same snapshot as the message window.
@@ -354,13 +432,23 @@ class DesktopStore:
         if not events:
             return []
         sources, results = {}, {}
-        for row in connection.execute(
-                "SELECT id, role, tool_call_id, position, json_extract(meta, '$.turn_id') AS turn_id "
-                "FROM messages WHERE conversation_id=?", (conversation_id,)):
-            if row["role"] == "assistant":
-                sources[row["id"]] = (row["turn_id"], row["position"])
-            elif row["role"] == "tool" and row["tool_call_id"]:
-                results[(row["turn_id"], row["tool_call_id"])] = row["position"]
+        payloads = [event.get("payload", event) for event in events]
+        identities = {p["source_message_id"] for p in payloads if p.get("source_message_id")
+                      and p.get("type") in {"thinking", "content", "content_snapshot", "tool_call"}}
+        calls = {(p.get("data") or {}).get("id") for p in payloads if p.get("type") == "tool_result"}
+        for field, values, role in (("id", identities, "assistant"), ("tool_call_id", calls, "tool")):
+            ids = list(values)
+            for start in range(0, len(ids), 400):
+                batch = ids[start:start+400]
+                marks = ",".join("?" for _ in batch)
+                rows = connection.execute(f"SELECT {field},json_extract(meta,'$.turn_id'),position "
+                    f"FROM messages WHERE conversation_id=? AND role=? AND {field} IN ({marks})",
+                    (conversation_id, role, *batch))
+                for identity, turn, pos in rows:
+                    if role == "assistant":
+                        sources[identity] = (turn, pos)
+                    else:
+                        results[(turn, identity)] = pos
         positioned = []
         for event in events:
             payload = event.get("payload", event)

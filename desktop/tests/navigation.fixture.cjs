@@ -10,7 +10,7 @@ class TestNotification extends EventEmitter {
   show(){taskBanners.push(this);}
   close(){this.closed=true;this.emit('close',{reason:'applicationHidden'});}
 }
-let selectedFolder;
+let selectedFolder, copiedHistory='';
 const dialog=Object.create(electron.dialog);
 dialog.showOpenDialog=(...args)=>selectedFolder
   ? Promise.resolve({canceled:false,filePaths:[selectedFolder].flat()}) : electron.dialog.showOpenDialog(...args);
@@ -24,6 +24,7 @@ class HiddenWindow extends electron.BrowserWindow {
   show(){if(process.env.COWORK_NAVIGATION_NATIVE)super.showInactive();} showInactive(){this.show();}
 }
 Module._load=function(name,...rest){return name==='electron'?{...electron,dialog,shell,BrowserWindow:HiddenWindow,
+  ...(process.env.COWORK_TEST_LONG_HISTORY?{clipboard:{writeText:text=>{copiedHistory=text;}}}:{}),
   ...(process.env.COWORK_TEST_TASK_NOTICES ? {Notification:TestNotification} : {})}:originalLoad.call(this,name,...rest);};
 app.commandLine.appendSwitch('disable-gpu');
 const {Backend}=require('../electron/backend.cjs'),originalCall=Backend.prototype.call;
@@ -104,7 +105,7 @@ Backend.prototype.call=async function(method,p={}){
 };
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const deadline=setTimeout(()=>{console.error('NAVIGATION_TIMEOUT',errors);app.exit(1);},80000);
-const read=code=>window.webContents.executeJavaScript(code);
+const read=code=>window.webContents.executeJavaScript(code).catch(reason=>{throw Error(reason.message+' · '+code.slice(0,240));});
 const until=async code=>{const start=Date.now();while(Date.now()-start<12000){if(await read(code))return;await delay(35);}throw Error('Timed out '+code+' '+await read('document.body.innerText'));};
 const wait=async predicate=>{for(let i=0;i<350;i++){if(predicate())return;await delay(30);}throw Error('Fixture event timeout');};
 const rpc=(method,params={})=>read(`window.cowork.call(${JSON.stringify(method)},${JSON.stringify(params)})`);
@@ -1167,8 +1168,122 @@ async function checkSidebarRuns(){
   await clickText('.sidebar-context-menu button','工作杂项');
   await until('document.querySelector(".sidebar-group-heading small")?.textContent==="2"');
 }
+async function checkLongHistory(){
+  const chat=await rpc('conversation.create');
+  const medium=await rpc('conversation.create');
+  const small=await rpc('conversation.create');
+  const seed=String.raw`import sys,os
+from pathlib import Path
+from core.desktop_store import DesktopChatStorage
+db=Path(os.environ["COWORK_APP_DATA_DIR"])/"chat_history"/"chat_history.sqlite"
+store=DesktopChatStorage(str(db))
+messages=[]
+for i in range(3000):
+    turn={"turn_id":"turn-"+str(i)}
+    messages.append({"id":"q"+str(i),"role":"user","content":"历史提问 "+str(i),"meta":turn})
+    text="第 "+str(i)+" 轮的回答。"
+    if i==2999: text=("一段很长的回答。 "*20+"\n\n")*1250+"最后一句。"
+    messages.append({"id":"a"+str(i),"role":"assistant","content":text,"meta":turn})
+store.save_conversation(sys.argv[1],messages,title="三千轮历史")
+for cid,n in zip(sys.argv[2:],(1000,100)):
+    prefix=str(n)+"-"
+    shorter=[{**m,"id":prefix+m["id"]} for m in messages[:2*n]]
+    shorter[-1]["content"]=messages[-1]["content"]
+    store.save_conversation(cid,shorter,title=prefix+"历史")
+`;
+  require('node:child_process').execFileSync(process.env.COWORK_PYTHON,['-X','utf8','-B','-c',seed,chat.id,medium.id,small.id],{cwd:path.resolve(__dirname,'../..'),windowsHide:true});
+  await rpc('conversation.rename',{conversation_id:medium.id,title:'一千轮历史'});
+  await rpc('conversation.rename',{conversation_id:small.id,title:'一百轮历史'});
+  await rpc('conversation.rename',{conversation_id:chat.id,title:'三千轮历史'});
+  await until('Array.from(document.querySelectorAll(".history-select")).some(el=>el.textContent.includes("三千轮历史"))');
+  const start=Date.now();
+  await read('Array.from(document.querySelectorAll(".history-select")).find(el=>el.textContent.includes("三千轮历史")).click()');
+  await until('!!document.querySelector("#message-a2999")');
+  await until('document.querySelector(".message-scroll").innerText.includes("最后一句。")');
+  const first=Date.now()-start;
+  const mounted=await read('document.querySelectorAll(".message-scroll .message").length');
+  assert.ok(mounted<50,mounted);
+  await read('document.querySelector("#message-a2999 [aria-label=复制消息]").click()');
+  await wait(()=>copiedHistory.endsWith('最后一句。'));
+  assert.ok(copiedHistory.length>200000);
+  await read('document.querySelector(".message-scroll").scrollTop=0');
+  await until('!!document.querySelector("[data-window-id=q2920]")');
+  await read('document.querySelector("[aria-label=历史提问]").click()');
+  await until('Array.from(document.querySelectorAll(".history-popover button")).some(b=>b.textContent==="历史提问 2922")');
+  await read('Array.from(document.querySelectorAll(".history-popover button")).find(b=>b.textContent==="历史提问 2922").click()');
+  await until('!!document.querySelector("#message-q2922") && !!document.querySelector(".history-latest")');
+  await delay(300);
+  const drift=await read('Math.abs(document.querySelector("[data-window-id=q2922]").getBoundingClientRect().top-document.querySelector(".message-scroll").getBoundingClientRect().top)');
+  assert.ok(drift<=2,'跳转后的阅读位置偏移 '+drift);
+  // Live deltas from the tail must not replace a detached window or move the selection.
+  await read(`(()=>{const text=document.querySelector("#message-q2922 .user-text").firstChild;
+    const walker=document.createTreeWalker(text,NodeFilter.SHOW_TEXT);
+    const node=text.nodeType===Node.TEXT_NODE?text:walker.nextNode();
+    const range=document.createRange();range.selectNodeContents(node);
+    const selection=getSelection();selection.removeAllRanges();selection.addRange(range);})()`);
+  const liveRun={id:'tail-probe',conversation_id:chat.id,message_id:'q2999',status:'running',created_at:Date.now()/1000,updated_at:Date.now()/1000};
+  for(let batch=0;batch<3;batch++){
+    window.webContents.send('cowork:events',Array.from({length:50},(_,i)=>({event:'runtime',conversation_id:chat.id,
+      data:{type:'content',source_message_id:'probe-answer',sequence:1+batch*50+i,run_id:liveRun.id,delta:'测试增量'}})));
+    await delay(25);
+  }
+  assert.equal(await read('getSelection().toString()'),'历史提问 2922');
+  await read('getSelection().removeAllRanges()');
+  await snap('long-history-reading');
+  await read('document.querySelector(".message-scroll").scrollTop=1e9');
+  await until('!!document.querySelector("[data-window-id=q2970]")');
+  await read('document.querySelector(".history-latest")?.click()');
+  await until('!!document.querySelector("#message-a2999") && !document.querySelector(".history-latest")');
+  const timings={};
+  const memory=[];
+  const inspector=window.webContents.debugger;
+  inspector.attach('1.3');
+  for(let round=0;round<6;round++){
+    for(const [title,marker] of [['一百轮历史','100-a99'],['一千轮历史','1000-a999'],['三千轮历史','a2999']]){
+      const before=Date.now();
+      await read(`Array.from(document.querySelectorAll(".history-select")).find(el=>el.textContent.includes(${JSON.stringify(title)})).click()`);
+      await until(`!!document.getElementById('message-${marker}') && !!document.querySelector('[aria-label="消息输入"]')`);
+      (timings[title] ||= []).push(Date.now()-before);
+    }
+    await inspector.sendCommand('HeapProfiler.collectGarbage');
+    const heap=await inspector.sendCommand('Runtime.getHeapUsage');
+    const renderer=app.getAppMetrics().find(metric=>metric.pid===window.webContents.getOSProcessId());
+    memory.push({heapMiB:Math.round(heap.usedSize/1048576),workingMiB:Math.round(renderer.memory.workingSetSize/1024)});
+
+  }
+  inspector.detach();
+  // Drive the production renderer with deterministic stream batches while typing.
+  const latest=await rpc('conversation.get',{conversation_id:chat.id,display_window:true});
+  const question={id:'stream-question',role:'user',content:'继续生成长回答',meta:{turn_id:liveRun.id}};
+  runs.set(chat.id,liveRun);
+  snapshots.set(chat.id,{messages:[...latest.messages,question],render_messages:[...latest.render_messages,question]});
+  window.webContents.send('cowork:events',[{event:'conversation_changed',conversation_id:chat.id}]);
+  await until('!!document.getElementById("message-stream-question")');
+  const inputTimes=[];
+  for(let i=0;i<25;i++){
+    window.webContents.send('cowork:events',[{event:'runtime',conversation_id:chat.id,run:liveRun,
+      data:{type:'content',run_id:liveRun.id,source_message_id:'live-answer',sequence:1000+i,delta:('流式长回复。'.repeat(120)+'\n\n').repeat(12)}}]);
+    const inputStart=performance.now();
+    await read(`(async()=>{const el=document.querySelector('[aria-label="消息输入"]');
+      el.focus();document.execCommand('insertText',false,'字');await new Promise(requestAnimationFrame)})()`);
+    inputTimes.push(performance.now()-inputStart);
+  }
+  await until('!!document.getElementById("message-live-answer")');
+  assert.ok(await read('document.querySelector("[aria-label=消息输入]").value.length>=25'));
+  await fill('[aria-label="消息输入"]','');
+  await until('document.querySelector(".send-button")?.title==="停止任务"');
+  const stopping=performance.now();
+  await read('document.querySelector(".send-button").click()');
+  await wait(()=>stops.some(run=>run.run_id===liveRun.id));
+  const stopMs=Math.round(performance.now()-stopping);
+  const percentile=arr=>arr.toSorted((a,b)=>a-b)[Math.ceil(arr.length*.95)-1];
+  console.log('LONG_HISTORY_OK '+JSON.stringify({firstMs:first,mounted,openP95:Object.fromEntries(Object.entries(timings).map(([k,v])=>[k,percentile(v)])),
+    inputP95:percentile(inputTimes),stopMs,memory,zoom:window.webContents.getZoomFactor(),scale:screen.getPrimaryDisplay().scaleFactor}));
+
+}
 async function run(){
   await until('!!document.querySelector(".new-chat")');
+  if(process.env.COWORK_TEST_LONG_HISTORY){await checkLongHistory();assert.deepEqual(errors,[]);return;}
   if(process.env.COWORK_TEST_SIDEBAR_RUNS){await checkSidebarRuns();assert.deepEqual(errors,[]);console.log('SIDEBAR_RUNS_OK');return;}
   if(process.env.COWORK_TEST_SETTINGS){await checkSettings();assert.deepEqual(errors,[]);console.log('SETTINGS_OK');return;}
   if(process.env.COWORK_TEST_TASK_NOTICES){await checkTaskNotifications();console.log('TASK_NOTICES_OK');return;}

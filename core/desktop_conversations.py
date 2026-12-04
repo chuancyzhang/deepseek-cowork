@@ -7,7 +7,9 @@ from contextlib import suppress
 import hashlib
 import json
 from datetime import datetime
+from math import ceil
 import logging
+import os
 from pathlib import Path
 import threading
 import time
@@ -478,6 +480,8 @@ class ConversationActions:
                 self.storage.rewrite_conversation_safely(cid, revised, expected_messages_hash=guard["hash"], expected_revision=guard["revision"], title=record["title"], status=record["status"])
             log.info("history_rewritten session=%s removed=%s undo=%s", cid, len(messages) - len(revised), undo)
             self.service.publish({"event": "conversation_changed", "conversation_id": cid})
+            if p.get("receipt_only"):
+                return {"id": cid, "undo": undo}
             return {"conversation": self.service.conversation(cid), "undo": undo}
         if method == "history.undo":
             with self.service.state.runtime_journal.session_lock(cid):
@@ -489,7 +493,7 @@ class ConversationActions:
                     expected_revision=snapshot["expected_revision"], meta=snapshot["meta"], title=snapshot["title"], status=snapshot["status"])
                 self.store.put_state("history_undo:" + str(p["undo"]), None)
             self.service.publish({"event": "conversation_changed", "conversation_id": cid})
-            return self.service.conversation(cid)
+            return {"id": cid} if p.get("receipt_only") else self.service.conversation(cid)
         if method == "task.inspect":
             return self.task_snapshot(cid, p.get('run_id'))
         if method == "task.output":
@@ -525,10 +529,11 @@ class ConversationActions:
 
 
 class ConversationRuntime:
-    methods = frozenset(['conversation.create', 'conversation.list', 'conversation.get', 'conversation.rename', 'conversation.promote_sidebar', 'conversation.archive', 'conversation.receipt', 'conversation.send', 'conversation.stop', 'conversation.steer', 'draft.save', 'view.save', 'view.get', 'interaction.respond'])
+    methods = frozenset(['conversation.create', 'conversation.list', 'conversation.get', 'conversation.questions', 'conversation.usage', 'conversation.rename', 'conversation.promote_sidebar', 'conversation.archive', 'conversation.receipt', 'conversation.send', 'conversation.stop', 'conversation.steer', 'draft.save', 'view.save', 'view.get', 'interaction.respond'])
 
     def __init__(self, *, config, storage, store, state, files, actions, sidebar, publish, start, view, request, model_usage):
         self.config, self.storage, self.store, self.state = config, storage, store, state
+        self.files = files
         self.workspace, self.checked_file = files.workspace, files.checked_file
         self.conversations, self.publish, self.start_stream = actions, publish, start
         self.sidebar = sidebar
@@ -536,6 +541,97 @@ class ConversationRuntime:
         self.model_usage = model_usage
         self.public_run = lambda run: {key: run[key] for key in ("id", "conversation_id", "message_id", "status", "error")} if run else None
         self.ledger = state.runtime_journal.ledger
+
+    def usage_summary(self, cid):
+        # This read is requested only by the open usage panel. Keep provider usage,
+        # request boundaries and speed weights; no historical output text crosses IPC.
+        from core.runtime_ledger import stream_weight
+        events = []
+        totals = {"input":0,"output":0,"cacheInput":0,"cached":0,"count":0}
+        recent = {}
+        last_speed = None
+        files = {}
+        with self.storage._connect() as db:
+            db.execute("BEGIN")
+            runs = db.execute("SELECT r.id FROM desktop_runs r JOIN messages m ON m.id=r.message_id "
+                              "AND m.conversation_id=r.conversation_id WHERE r.conversation_id=? ORDER BY r.created_at",(cid,))
+            run_ids = [row[0] for row in runs]
+            latest = run_ids[-1] if run_ids else None
+            for rid in run_ids:
+                counted = set()
+                request = None
+                for record in self.state.runtime_journal.display_events(db,cid,rid,True):
+                    event = record.get("payload") or {}
+                    kind, data = event.get("type"), event.get("data") or {}
+                    if kind == "observability":
+                        if data.get("type") not in {"llm_usage","system_prompt","context_capacity",
+                                "provider_request_start","provider_request_finish","provider_request_error","provider_retry"}:
+                            continue
+                        data = {k:v for k,v in data.items() if k in {"type","context_usage","context_capacity","capacity",
+                                                                    "usage","status","request_id"}}
+                    elif kind in {"thinking","content","content_snapshot"}:
+                        body = event.get("content" if kind=="content_snapshot" else "delta") or ""
+                        weight = stream_weight(body)
+                        data = {"kind":kind,"weight":weight,"first_output":event.get("created_at",record.get("created_at")) if weight else None}
+                        kind = "history_text"
+                    elif kind not in {"history_text","final"}:
+                        continue
+                    at = event.get("created_at",record.get("created_at"))
+                    sample = {"sequence":record["sequence"],"run_id":rid,"type":kind,"data":data,"created_at":at}
+                    if rid == latest:
+                        events.append(sample)
+                        continue
+                    if kind == "history_text" and request:
+                        key = "thinking" if data["kind"] == "thinking" else "content"
+                        request[key] = data["weight"] if data["kind"] == "content_snapshot" else request[key]+data["weight"]
+                        if request["first"] is None:
+                            request["first"] = data.get("first_output")
+                    elif kind == "observability":
+                        name = data.get("type")
+                        if name == "llm_usage":
+                            usage = data.get("usage") or {}
+                            incoming, outgoing, cached = (usage.get(k) for k in ("input_tokens","output_tokens","cached_input_tokens"))
+                            identity = usage.get("request_id")
+                            if isinstance(incoming,(float,int)) and isinstance(outgoing,(float,int)) and (not identity or identity not in counted):
+                                counted.add(identity)
+                                totals["input"] += incoming
+                                totals["output"] += outgoing
+                                totals["count"] += 1
+                                if isinstance(cached,(float,int)):
+                                    totals["cached"] += cached
+                                    totals["cacheInput"] += incoming
+                                recent["last"] = usage
+                        elif name in ("context_capacity","system_prompt"):
+                            recent[name]=sample
+                        elif name=="provider_request_start" or (name=="provider_retry" and request and request["id"]==data.get("request_id")):
+                            request={"id":data.get("request_id"),"first":None,"content":0,"thinking":0}
+                        elif name in ("provider_request_finish","provider_request_error") and request and request["id"]==data.get("request_id"):
+                            if data.get("status")=="completed" and request["first"] is not None and at and at>request["first"]:
+                                tokens=ceil(request["content"]+request["thinking"])
+                                if tokens and (last_speed is None or last_speed["at"]<=at):
+                                    last_speed={"at":at,"rate":tokens/(at-request["first"])}
+                            request=None
+            with self.files.history_store().connect() as refs_db:
+                refs = {row[0]:json.loads(row[1]) for row in refs_db.execute("SELECT message,value FROM refs WHERE cid=?", (cid,))}
+            root, roots = self.files.workspace_paths(cid)
+            for row in db.execute("SELECT id,role,CASE WHEN role='user' THEN meta END, "
+                                  "CASE WHEN role='assistant' AND instr(content,'.')>0 THEN content END FROM messages "
+                                  "WHERE conversation_id=? AND role IN ('user','assistant') AND NOT coalesce(json_extract(meta,'$.hidden'),0) "
+                                  "AND NOT coalesce(json_extract(meta,'$.ui_hidden'),0) AND NOT coalesce(json_extract(meta,'$.context_hidden'),0) "
+                                  "ORDER BY position", (cid,)):
+                meta = json.loads(row[2] or "{}")
+                entries = refs.get(row[0],[]) if row[1]=="assistant" else meta.get("desktop_attachments",
+                          [{"path":path} for path in meta.get("user_added_files",[])])
+                if row[1]=="assistant" and not entries and row[3]:
+                    entries = self.files.display_file_references({"content": row[3]}, root, roots)
+                for item in entries or []:
+                    if path := item.get("path"):
+                        key = os.path.normcase(path)
+                        files.pop(key,None)
+                        files[key] = {"path":path,"name":item.get("name") or os.path.basename(path)}
+        context = [recent[k] for k in ("context_capacity","system_prompt") if k in recent]
+        base = {"type":"history_usage","data":{**totals,"last":recent.get("last"),"speed":last_speed}}
+        return {"events":[base,*context,*events],"latest":latest,"files":list(reversed(files.values()))}
 
     @property
     def closing(self):
@@ -578,9 +674,15 @@ class ConversationRuntime:
             return self.sidebar.conversation_page(
                 limit=min(500, max(1, int(p.get("limit", 500)))),
                 offset=max(0, int(p.get("offset", 0))), include_sidebar=p.get("sidebar") is True)
+        if method == "conversation.usage":
+            return self.usage_summary(cid)
+        if method == "conversation.questions":
+            return self.store.questions(cid,p.get("before"))
         if method == "conversation.get":
-            self.store.put_state("last_conversation", cid)
-            return self.conversation(cid, before=p.get("before"), limit=p.get("limit", 80))
+            if not p.get("display_window") or p.get("activate"):
+                self.store.put_state("last_conversation", cid)
+            return self.conversation(cid, before=p.get("before"), limit=p.get("limit", 80), compact=bool(p.get("display_window")),
+                                     after=p.get("after"), around=p.get("around"), run_id=p.get("around_run"), restore_position=p.get("restore_position"))
         if method == "conversation.promote_sidebar":
             if not self.storage.has_conversation(cid):
                 raise ValueError("对话不存在。")

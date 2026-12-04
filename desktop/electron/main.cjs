@@ -33,7 +33,7 @@ const dataDir = resolveDataDirectory({ explicit: process.env.COWORK_APP_DATA_DIR
   packaged: app.isPackaged, executable: app.getPath('exe'), repository: root, appData: app.getPath('appData') });
 app.setPath('userData', path.join(dataDir, 'desktop-browser'));
 const entry = pathToFileURL(path.join(__dirname, '../dist/index.html')).href;
-const allowed = new Set(['app.bootstrap', 'conversation.create', 'conversation.list', 'conversation.get', 'conversation.rename', 'conversation.promote_sidebar',
+const allowed = new Set(['app.bootstrap', 'conversation.create', 'conversation.list', 'conversation.get', 'conversation.questions', 'conversation.usage', 'conversation.rename', 'conversation.promote_sidebar',
   'conversation.archive', 'conversation.send', 'conversation.stop', 'conversation.steer', 'draft.save', 'view.save', 'view.get', 'interaction.respond',
   'settings.get', 'settings.save_model', 'settings.select_model', 'settings.permission', 'settings.theme', 'settings.context', 'workspace.list', 'workspace.changes', 'workspace.diff', 'workspace.file_history',
   'workspace.create', 'workspace.attach', 'workspace.attach_data', 'file.open', 'file.save', 'skills.list', 'workbench.result']);

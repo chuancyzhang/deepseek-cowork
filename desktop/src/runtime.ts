@@ -51,29 +51,45 @@ export function conversationTime(updatedAt: number, now = new Date()) {
 type TimeInterval = {start: number; end?: number};
 export type TurnTiming = {id: string; start?: number; end?: number; thinking: Record<string, TimeInterval[]>};
 /** Measure recorded stream boundaries; missing history never starts a new clock. */
-export function turnTimings(events: RuntimeEvent[]) {
-  const turns = new Map<string, TurnTiming>(), thinking = new Map<string, {source: string; interval: TimeInterval}>();
-  for (const event of events) {
-    if (!event.run_id || !validMessageTime(event.created_at)) continue;
-    const time = event.created_at!;
-    const turn = turns.get(event.run_id) || {id:event.run_id, thinking:{}};
-    turns.set(event.run_id, turn);
-    if (event.type === 'turn_started') turn.start ??= time;
-    if (event.type === 'final') turn.end ??= time;
-    const source = event.source_message_id || '';
-    const open = thinking.get(event.run_id);
-    if (open && (['content', 'content_snapshot', 'tool_call', 'tool_result', 'final'].includes(event.type) || event.type === 'thinking' && source !== open.source)) {
-      if (time >= open.interval.start) open.interval.end = time;
-      thinking.delete(event.run_id);
+export class TurnTimings {
+  private turns = new Map<string,TurnTiming>();
+  private thinking = new Map<string,{source:string; interval:TimeInterval}>();
+  private previous: RuntimeEvent[] = [];
+
+  project(events: RuntimeEvent[]) {
+    const prior = this.previous;
+    if (prior.length > events.length || prior.length && (prior[0] !== events[0] || prior.at(-1) !== events[prior.length-1])) {
+      this.turns.clear(); this.thinking.clear(); this.previous = [];
     }
-    if (event.type === 'thinking' && source && !thinking.has(event.run_id)) {
-      const interval = {start:time};
-      (turn.thinking[source] ||= []).push(interval);
-      thinking.set(event.run_id, {source, interval});
+    for (let index = this.previous.length; index < events.length; index++) {
+      const event = events[index], id = event.run_id;
+      if (!id || !validMessageTime(event.created_at)) continue;
+      const time = event.created_at!, source = event.source_message_id || '';
+      const kind = event.type === 'history_text' ? event.data.kind : event.type;
+      const open = this.thinking.get(id);
+      const close = open && (['content','content_snapshot','tool_call','tool_result','final'].includes(kind)
+        || kind === 'thinking' && source !== open.source);
+      const start = kind === 'thinking' && source && (!open || close);
+      if (this.turns.has(id) && !close && !start && kind !== 'turn_started' && kind !== 'final') continue;
+      const turn: TurnTiming = {...(this.turns.get(id) || {id, thinking:{}})};
+      if (kind === 'turn_started') turn.start ??= time;
+      if (kind === 'final') turn.end ??= time;
+      if (close) {
+        if (time >= open.interval.start) open.interval.end = time;
+        this.thinking.delete(id);
+      }
+      if (start) {
+        const interval = {start:time};
+        turn.thinking = {...turn.thinking, [source]:[...(turn.thinking[source] || []), interval]};
+        this.thinking.set(id,{source,interval});
+      }
+      this.turns.set(id,turn);
     }
+    this.previous = events;
+    return this.turns;
   }
-  return turns;
 }
+export function turnTimings(events:RuntimeEvent[]) {return new TurnTimings().project(events);}
 export function elapsedTime(start?: number, end?: number) {
   return typeof start === 'number' && typeof end === 'number' && Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : undefined;
 }
@@ -92,12 +108,25 @@ export function formatDuration(seconds: number) {
   if (seconds < .1) return '<0.1 秒';
   return seconds < 60 ? `${seconds.toFixed(1)} 秒` : `${Math.floor(seconds / 60)} 分 ${Math.floor(seconds % 60)} 秒`;
 }
+const eventKeys = new WeakMap<RuntimeEvent[],Set<string>>();
 export function mergeEvents(previous: RuntimeEvent[], incoming: RuntimeEvent[]): RuntimeEvent[] {
   const key = (e: RuntimeEvent) => `${e.run_id}:${e.sequence}`;
-  const seen = new Set(previous.filter(e => e.sequence).map(key));
+  const seen = eventKeys.get(previous) || new Set(previous.filter(e => e.sequence).map(key));
   const added=incoming.filter(e => { if (!e.sequence) return true; if (seen.has(key(e))) return false; seen.add(key(e)); return true; });
-  return added.length?[...previous,...added]:previous;
+  if (!added.length) return previous;
+  const result=[...previous,...added];
+  // Transfer the index to the new array. A caller reusing the old branch rebuilds its own index.
+  eventKeys.delete(previous);eventKeys.set(result,seen);
+  return result;
 }
+/** A compact history span covers all live deltas through its recorded last sequence. */
+export function mergeWindowEvents(snapshot: RuntimeEvent[], live: RuntimeEvent[]) {
+  const through = new Map<string | undefined,number>();
+  for (const event of snapshot) if (event.sequence) through.set(event.run_id,
+    Math.max(through.get(event.run_id) || 0, event.data?.last_sequence || event.sequence));
+  return mergeEvents(snapshot, live.filter(event => !event.sequence || event.sequence > (through.get(event.run_id) || 0)));
+}
+
 export function displayMessages(saved: Message[], events: RuntimeEvent[], activeRun?: string): Message[] {
   return new MessageProjection().project(saved,events,activeRun);
 }
@@ -118,6 +147,12 @@ export class MessageProjection {
   const toolIds = new Set(saved.filter(m => m.role === 'tool').map(m => toolKey(messageRun(m),m.tool_call_id!)));
   const live = this.fragments;
   for (const event of events.slice(this.previous.length)) {
+    if (event.type==='history_text' && event.source_message_id) {
+      const id=event.source_message_id;
+      if(!live.has(id))live.set(id,{order:live.size,position:event.persisted_position ?? undefined,
+        message:{id,role:'assistant',meta:{turn_id:event.run_id}}});
+      continue;
+    }
     if (!['content', 'content_snapshot', 'thinking', 'tool_call', 'tool_result'].includes(event.type)) continue;
     if (event.type === 'tool_result') {
       const data = event.data || {};
@@ -281,6 +316,24 @@ export function interactionRecords(events: RuntimeEvent[], messages: Message[] =
     return {...record, outcome: outcome || response ? {...outcome, status:outcome?.status || response?.status,
       answered:outcome?.answered ?? response?.status === 'completed', response} : undefined};
   });
+}
+
+/** A UI consumer keeps the same slice until one of its own event types changes. */
+export class EventSelection {
+  private previous:RuntimeEvent[]=[];
+  private selected:RuntimeEvent[]=[];
+  private accepts:(event:RuntimeEvent)=>boolean;
+  constructor(accepts:(event:RuntimeEvent)=>boolean) {this.accepts=accepts;}
+  read(events:RuntimeEvent[]) {
+    const prior=this.previous;
+    if (prior.length>events.length || prior.length && (prior[0]!==events[0] || prior.at(-1)!==events[prior.length-1])) {
+      this.previous=[];this.selected=[];
+    }
+    const added=events.slice(this.previous.length).filter(this.accepts);
+    if(added.length)this.selected=[...this.selected,...added];
+    this.previous=events;
+    return this.selected;
+  }
 }
 
 export type MessageGroup = {id: string; messages: Message[]; assistant: boolean; questions?: QuestionRecord[]};

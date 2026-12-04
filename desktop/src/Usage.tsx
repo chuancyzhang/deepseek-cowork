@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { ArrowLeft, ChartColumn, ChevronRight, Files, FileText, Gauge, Info, X } from 'lucide-react';
 import type { Message, RuntimeEvent, Settings } from './types';
+import {mergeWindowEvents} from './runtime';
 import { conversationFiles } from './attachments';
 import { generationRates, SPEED_TREND_SECONDS, UsageProjection, type SpeedRequest } from './usageMetrics';
 import './usage.css';
@@ -104,8 +105,8 @@ function GenerationSpeed({ request, lastSpeed, compact }: { request?: SpeedReque
   </section>;
 }
 
-export default function Usage({ id, events, activeRunId, turnId, messages, hasMoreHistory, settings, view, onView, onSave, onOpenFile, onClose }: {
-  id: string;
+export default function Usage({ id, cid, revision, events, activeRunId, turnId, messages, hasMoreHistory, settings, view, onView, onSave, onOpenFile, onClose }: {
+  id: string; cid?:string; revision?:number;
   events: RuntimeEvent[];
   activeRunId?: string;
   turnId?: string;
@@ -118,8 +119,27 @@ export default function Usage({ id, events, activeRunId, turnId, messages, hasMo
   onOpenFile?: (path: string) => void;
   onClose: () => void;
 }) {
-  const usage = useUsage(events, activeRunId, turnId);
-  const files = useMemo(() => messages ? conversationFiles(messages) : [], [messages]);
+  const [summary,setSummary]=useState<{events:RuntimeEvent[];files:{path:string;name:string}[];cid:string;latest?:string}|null>(null);
+  const [summaryError,setSummaryError]=useState('');
+  const [retry,setRetry]=useState(0);
+  useEffect(()=>{
+    let valid=true;
+    if(cid)void window.cowork.call('conversation.usage',{conversation_id:cid}).then(result=>{
+      if(valid){setSummary({...result,cid});setSummaryError('');}
+    }).catch(reason=>{if(valid)setSummaryError(reason.message);});
+    return ()=>{valid=false;};
+  },[cid,turnId,revision,activeRunId,retry]);
+  const ready = !!summary && summary.cid===cid;
+  const measured = useMemo(()=>{
+    if(!ready)return events;
+    const liveRequest=activeRunId && events.some(e=>e.run_id===activeRunId && e.type==='turn_started');
+    const base=liveRequest ? summary.events.filter(e=>e.run_id!==activeRunId) : summary.events;
+    const updates=summary.latest ? events.filter(e=>e.run_id===summary.latest || e.run_id===activeRunId) : events;
+    return mergeWindowEvents(base,updates);
+  },[ready,summary,events,activeRunId]);
+  const usage = useUsage(measured,activeRunId,turnId);
+  const files = useMemo(() => ready ? [...new Map([...conversationFiles(messages || []),...summary.files].map(f=>[f.path,f])).values()] : conversationFiles(messages || []), [ready,summary,messages]);
+  hasMoreHistory = !ready && hasMoreHistory;
   const [filesOpen, setFilesOpen] = useState(false);
   const targetId = useId();
   const pane = useRef<HTMLElement>(null);
@@ -187,6 +207,7 @@ export default function Usage({ id, events, activeRunId, turnId, messages, hasMo
       </div>
       <button className="icon-button" title="关闭用量" aria-label="关闭用量" onClick={onClose}><X size={15} aria-hidden="true"/></button>
     </div>
+    {summaryError && <p role="alert">{summaryError} <button onClick={()=>setRetry(n=>n+1)}>重试用量统计</button></p>}
     <GenerationSpeed request={usage.request} lastSpeed={usage.lastSpeed} compact={!expanded}/>
 
     {!expanded ? <>

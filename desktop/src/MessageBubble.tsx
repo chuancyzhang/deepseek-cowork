@@ -1,4 +1,6 @@
-import { Component, createContext, createRef, useContext, memo, useRef, useState, useEffect, useLayoutEffect, type ReactNode } from 'react';
+import { Component, createContext, createRef, useContext, memo, useMemo, useRef, useState, useEffect, useLayoutEffect, type ReactNode } from 'react';
+import {WindowRow, LongText} from './HistoryWindow';
+import {MarkdownBlocks,plainFence} from './markdownBlocks';
 import ReactMarkdown, {type Components, type UrlTransform} from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { BookOpen, Check, ChevronDown, ChevronRight, CircleHelp, Copy, ExternalLink, FileText, GitBranch, Image as ImageIcon, Link, LoaderCircle, MessageSquare, MoreHorizontal, Pencil, Puzzle, RefreshCw, Sparkles, Trash2, Users, Wrench } from 'lucide-react';
@@ -54,17 +56,17 @@ export function MediaResult({file,cid,onFile,onPlayable,taskId,onMissing}: {
   return <figure>{url&&(file.kind==='video'?<video ref={video} src={url} controls preload={onPlayable ? 'auto' : 'metadata'} aria-label={file.name} onLoadedData={()=>onPlayable?.(true)} onError={playbackError}/>:<audio src={url} controls preload="metadata" aria-label={file.name} onError={playbackError}/>)}<figcaption><button className="text-link" onClick={()=>onFile(file.path)}>{file.name}</button></figcaption>{failure ? <p role="alert" className="error-text">{failure}</p> : taskId && !url && <p role="status">正在打开成片…</p>}</figure>;
 }
 
-function CodeBlock({ children }: { children?: React.ReactNode }) {
+function CodeBlock({ children, text }: { children?: React.ReactNode; text?:string }) {
   const source = useRef<HTMLPreElement>(null);
   const [copied, setCopied] = useState(false);
   const [failure, setFailure] = useState('');
   return <div className="code-block"><button title="复制代码" onClick={async () => {
-    try {await window.cowork.call('clipboard.write', {text: source.current?.textContent || ''}); setCopied(true); setFailure(''); setTimeout(() => setCopied(false), 1500);}
+    try {await window.cowork.call('clipboard.write', {text: text ?? source.current?.textContent ?? ''}); setCopied(true); setFailure(''); setTimeout(() => setCopied(false), 1500);}
     catch (error) {setFailure('复制未完成：' + (error as Error).message);}
-  }}>{copied ? <Check size={14}/> : <Copy size={14}/>}</button><pre ref={source}>{children}</pre>{failure && <p className="error-text" role="alert">{failure}</p>}</div>;
+  }}>{copied ? <Check size={14}/> : <Copy size={14}/>}</button><pre ref={source}>{text!=null && (!children || text.length>=8192) ? <code><LongText text={text}/></code> : children}</pre>{failure && <p className="error-text" role="alert">{failure}</p>}</div>;
 }
 
-const MarkdownContext = createContext<{previewScope: string; cid?: string; files?: FileReference[]; onFile?: (path: string) => void}>({previewScope:''});
+const MarkdownContext = createContext<{previewScope: string; offset?:number; fenceSource?:string; cid?: string; files?: FileReference[]; onFile?: (path: string) => void}>({previewScope:''});
 function remarkDiagramState({streaming}: {streaming: boolean}) {
   return (tree: any, file: any) => {
     const visit = (node: any) => {
@@ -82,19 +84,20 @@ function remarkDiagramState({streaming}: {streaming: boolean}) {
 
 // Keep the component identity stable when later tokens arrive in the same answer.
 function MarkdownPre({children, node}: any) {
-      const {previewScope: scope} = useContext(MarkdownContext);
+      const {previewScope: scope,offset=0,fenceSource} = useContext(MarkdownContext);
       const code = node?.children[0];
       if (code?.type === 'element' && code.tagName === 'code') {
-        const source = code.children.map((child: any) => child.type === 'text' ? child.value : '').join('');
+        const source = fenceSource ?? code.children.map((child: any) => child.type === 'text' ? child.value : '').join('');
         const language = String(code.properties.className || '').toLowerCase();
         if (language === 'language-mermaid' || !language && /^\s*(?:flowchart|graph)\s+(?:TB|TD|BT|RL|LR)\b/.test(source)) {
           return <MermaidDiagram source={source} pending={Boolean(code.properties['data-diagram-pending'])}/>;
         }
         const snippetLanguage = language.replace(/^language-/, '');
         if (scope && ['html','js','javascript','jsx','tsx','node','nodejs'].includes(snippetLanguage)) {
-          const identity = scope + ':' + node.position?.start.offset;
+          const identity = scope + ':' + (offset+(node.position?.start.offset ?? 0));
           return <SnippetPreview key={identity} source={source} language={snippetLanguage} complete={Boolean(code.properties['data-code-complete'])} scope={identity}/>;
         }
+        return <CodeBlock text={source}>{children}</CodeBlock>;
       }
       return <CodeBlock>{children}</CodeBlock>;
 }
@@ -123,7 +126,13 @@ const markdownComponents: Components = {
   }
 };
 
-export function Markdown({ text, onFile, files = [], streaming = false, previewScope = '', cid }: { text: string; onFile?: (path: string) => void; files?: FileReference[]; streaming?: boolean; previewScope?: string; cid?: string }) {
+type MarkdownProps={text:string;onFile?:(path:string)=>void;files?:FileReference[];streaming?:boolean;previewScope?:string;cid?:string};
+const emptyFiles:FileReference[]=[];
+const MarkdownPart=memo(function MarkdownPart({text,onFile,files=emptyFiles,streaming=false,previewScope='',cid,offset}:MarkdownProps & {offset:number}) {
+  // A single ordinary paragraph has no Markdown constructs or cross-block references.
+  if(text.length>=8192 && !files.length && /^[\p{L}\p{N} ，。！？、；：]+$/u.test(text))return <p>{text}</p>;
+  const fence=plainFence(text);
+
   const resolveUrl: UrlTransform = (url, key, node) => {
     if (key === 'href' && /^[a-z]:(?:%5c|%2f)/i.test(url)) {
       const path = videoPathKey(markdownFilePath(url));
@@ -137,8 +146,18 @@ export function Markdown({ text, onFile, files = [], streaming = false, previewS
     }
     return markdownUrl(url);
   };
-  return <MarkdownContext.Provider value={{previewScope, cid, files, onFile}}><ReactMarkdown urlTransform={resolveUrl}
-    remarkPlugins={[remarkGfm, [remarkFileReferences, files], [remarkDiagramState, {streaming}]]} components={markdownComponents}>{text}</ReactMarkdown></MarkdownContext.Provider>;
+  return <MarkdownContext.Provider value={{previewScope, cid, files, onFile, offset, fenceSource:fence?.source}}><ReactMarkdown urlTransform={resolveUrl}
+    remarkPlugins={[remarkGfm, [remarkFileReferences, files], [remarkDiagramState, {streaming}]]} components={markdownComponents}>{fence?.markdown ?? text}</ReactMarkdown></MarkdownContext.Provider>;
+});
+
+export function Markdown(props:MarkdownProps) {
+  const projection=useMemo(()=>new MarkdownBlocks(),[props.previewScope]);
+  const blocks=useMemo(()=>projection.read(props.text),[projection,props.text]);
+  return <>{blocks.map((block,index)=>
+    <WindowRow key={block.offset} block={block.offset} virtual={blocks.length>1}
+      eager={index===0} estimate={Math.max(50,block.text.length/50*22)}>
+      <MarkdownPart {...props} text={block.text} offset={block.offset} streaming={props.streaming && index===blocks.length-1}/>
+    </WindowRow>)}</>;
 }
 
 function Disclosure({ title, children, stateKey, kind = 'tool-entry' }: { title: React.ReactNode; children: React.ReactNode; stateKey: string; kind?: string }) {
@@ -177,7 +196,7 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, a
   const files = messageAttachments(message);
   const references = message.role === 'user' ? message.meta?.conversation_refs || [] : [];
   const context = message.role === 'user' ? message.meta?.ui_context || {} : {};
-  const referencedFiles = (message.file_references || []).filter(file => file.references.some(reference => text.includes(reference)));
+  const referencedFiles = useMemo(() => message.file_references?.filter(file => file.references.some(reference => text.includes(reference))) || emptyFiles,[message.file_references,text]);
   const documents = referencedFiles.filter(file => !['image','audio','video'].includes(file.kind));
   const media = referencedFiles.filter(file => file.kind === 'audio' || file.kind === 'video' && !videoFiles?.has(videoPathKey(file.path)));
   const imageFiles = message.role === 'user' ? files.filter(isImageAttachment) : referencedFiles.filter(file => file.kind === 'image');
@@ -195,7 +214,7 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, a
     {!answerOnly && !!message.reasoning_content && <Disclosure stateKey={cid + ':' + message.id} kind="thinking" title={<><Sparkles size={13}/>深度思考</>}><div className="markdown"><Markdown text={message.reasoning_content} streaming={message.live} onFile={onFile} cid={cid}/></div></Disclosure>}
     {!answerOnly && !!message.tool_calls?.length && <div className="message-tool-calls">{message.tool_calls.map((tool, index) => <button className="message-tool-link" key={tool.id || index} onClick={() => onAction('tool', {...message, tool_call_id: tool.id})}><Wrench size={14}/><span>{tool.function?.name || tool.name || '工具调用'}</span><ChevronDown size={13}/></button>)}</div>}
     {!!otherFiles.length && <div className="message-files">{otherFiles.map(file => <button key={file.path} title={file.path} onClick={() => onFile(file.path)}><FileText size={14}/>{file.name}</button>)}</div>}
-    {text && <div className="markdown">{message.role === 'user' ? <div className="user-text">{text}</div> : text.split(/^::cowork-inline-vis\{file="([a-z0-9][a-z0-9.-]*\.html)"\}\s*$/m).map((part, index) => index % 2 ? <InlineVisualization key={part} cid={cid} file={part}/> : <Markdown key={index} text={part} streaming={message.live} onFile={onFile} files={referencedFiles} previewScope={cid+':'+message.id+':'+index} cid={cid}/>)}</div>}
+    {text && <div className="markdown">{message.role === 'user' ? <div className="user-text"><LongText text={text}/></div> : text.split(/^::cowork-inline-vis\{file="([a-z0-9][a-z0-9.-]*\.html)"\}\s*$/m).map((part, index) => index % 2 ? <InlineVisualization key={part} cid={cid} file={part}/> : <Markdown key={index} text={part} streaming={message.live} onFile={onFile} files={referencedFiles} previewScope={cid+':'+message.id+':'+index} cid={cid}/>)}</div>}
     {message.role === 'user' && imageFiles.length > 0 && <ImageAttachments cid={cid} files={imageFiles} onOpen={onFile}/>}
     {changeSummary || <FileSummary references={documents} openFile={onFile}/>}
     </div>
@@ -275,7 +294,7 @@ class ProcessScrollAnchor extends Component<{open: boolean; runId?:string; child
   render() {return <section className="assistant-turn" data-notice-run={this.props.runId} ref={this.section}>{this.props.children}</section>;}
 }
 
-export function AssistantTurn({messages, cid, active, onAction, onFile, timing, activeRun, interactionRun = activeRun, showDuration = true, stopped = false, statusLabel = '正在处理', questions = [], onInteractionDone = () => {}, reviewTask, onHistory, onHistoryRetry, readOnly = false, videoFiles, videoTasks, parallelProgress}: {
+export const AssistantTurn = memo(function AssistantTurn({messages, cid, active, onAction, onFile, timing, activeRun, interactionRun = activeRun, showDuration = true, stopped = false, statusLabel = '正在处理', questions = [], onInteractionDone = () => {}, reviewTask, onHistory, onHistoryRetry, readOnly = false, videoFiles, videoTasks, parallelProgress}: {
   messages: Message[]; cid: string; active: boolean; onAction: (action: string, message: Message) => void; onFile: (path: string) => void; timing?: TurnTiming; activeRun?: string; interactionRun?: string; showDuration?: boolean; stopped?: boolean; statusLabel?: string; questions?: QuestionRecord[]; onInteractionDone?: (requestId: string) => void; reviewTask?: ReviewSummary; onHistory?: (files: TurnFile[], selected?: string) => void; onHistoryRetry?: () => void; readOnly?: boolean;
   videoFiles?: ReadonlyMap<string, unknown>; videoTasks?: ReactNode; parallelProgress?:ParallelProgress;
 }) {
@@ -387,4 +406,10 @@ export function AssistantTurn({messages, cid, active, onAction, onFile, timing, 
     {answer ? <MessageBubble message={answer} cid={cid} active={active} onAction={onAction} onFile={onFile} answerOnly readOnly={readOnly} changeSummary={fileSummary} videoFiles={videoFiles}/> : fileSummary}
     {videoTasks}
   </ProcessScrollAnchor>;
-}
+}, (prior, next) => {
+  if (prior.messages.length !== next.messages.length || !prior.messages.every((m,i) => m === next.messages[i])) return false;
+  if(prior.questions!==next.questions && (prior.questions?.length!==next.questions?.length ||
+      prior.questions?.some((question,i)=>question!==next.questions?.[i])))return false;
+  return (Object.keys({...prior,...next}) as (keyof typeof prior)[]).every(key =>
+    key === 'messages' || key === 'questions' || prior[key] === next[key]);
+});

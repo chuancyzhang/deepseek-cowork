@@ -91,6 +91,12 @@ export class UsageProjection {
 
   private apply(event: RuntimeEvent) {
     const { type, data, created_at: at, run_id: runId } = event;
+    if (type === 'history_usage') {
+      for (const key of ['input','output','count','cached','cacheInput'] as const) this.usage[key]+=data[key];
+      if(data.last)this.usage.last=data.last;
+      if(data.speed)this.lastSpeed=data.speed;
+      return;
+    }
     if (type === 'observability') {
       if (data?.type === 'system_prompt') {
         this.usage.context = data.context_usage;
@@ -116,6 +122,14 @@ export class UsageProjection {
       if (this.pendingCapacity?.runId === runId) this.pendingCapacity = undefined;
     }
     const request = this.requests.get(runId);
+    if (request && type === 'history_text') {
+      if (data.kind === 'content_snapshot') request.content = data.weight;
+      else if (data.kind === 'thinking') request.thinking += data.weight;
+      else request.content += data.weight;
+      if (data.first_output != null) request.firstOutputAt ??= data.first_output;
+      request.contentSnapshot = undefined;
+      return;
+    }
     if (request && at != null && (type === 'thinking' || type === 'content' || type === 'content_snapshot')) {
       const before = Math.ceil(request.thinking + request.content);
       if (type === 'thinking') request.thinking += tokenWeight(event.delta || '');

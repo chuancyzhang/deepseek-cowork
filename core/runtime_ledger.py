@@ -16,6 +16,11 @@ from core.runtime_journal import RuntimeJournal, RuntimeJournalError
 log = logging.getLogger("runtime.ledger")
 
 
+def stream_weight(text):
+    """Use the desktop speed estimate (quarter token for ASCII, one for non-ASCII)."""
+    return sum(1 if ord(c) < 128 else 4 for c in text if not c.isspace()) / 4
+
+
 class RuntimeLedger:
     INTERVAL = .016
     BATCH_RECORDS = 64
@@ -44,6 +49,10 @@ class RuntimeLedger:
                 CREATE TABLE IF NOT EXISTS runtime_events (
                     key TEXT NOT NULL, sequence INTEGER NOT NULL, value TEXT NOT NULL,
                     PRIMARY KEY(key, sequence));
+                CREATE TABLE IF NOT EXISTS desktop_text_spans (
+                    key TEXT NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL,
+                    source TEXT NOT NULL, kind TEXT NOT NULL, at REAL, first_output REAL,
+                    weight REAL NOT NULL, PRIMARY KEY(key, first));
                 CREATE TABLE IF NOT EXISTS runtime_cursor (id INTEGER PRIMARY KEY CHECK(id=1), sequence INTEGER NOT NULL);
                 INSERT OR IGNORE INTO runtime_cursor VALUES(1,0);
             """)
@@ -76,6 +85,25 @@ class RuntimeLedger:
             elif op["kind"] == "event":
                 value = op["value"]
                 db.execute("INSERT INTO runtime_events VALUES(?,?,?)", (op["key"], value["sequence"], json.dumps(value, ensure_ascii=False)))
+                payload = value.get("payload") or {}
+                kind = payload.get("type")
+                source = payload.get("source_message_id")
+                if kind in {"content", "thinking", "content_snapshot"} and source:
+                    field = "content" if kind == "content_snapshot" else "delta"
+                    text = payload.get(field) or ""
+                    weight = stream_weight(text)
+                    at = payload.get("created_at") or value["created_at"]
+                    seq, key = value["sequence"], op["key"]
+                    prior = db.execute("SELECT first,last,source,kind FROM desktop_text_spans "
+                        "WHERE key=? ORDER BY first DESC LIMIT 1", (key,)).fetchone()
+                    if prior and prior["last"] == seq-1 and prior["source"] == source and prior["kind"] == kind:
+                        weight_sql = "?" if kind == "content_snapshot" else "weight+?"
+                        db.execute(f"UPDATE desktop_text_spans SET last=?,weight={weight_sql},"
+                            "first_output=coalesce(first_output,?) WHERE key=? AND first=?",
+                            (seq, weight, at if weight else None, key, prior["first"]))
+                    else:
+                        db.execute("INSERT INTO desktop_text_spans VALUES(?,?,?,?,?,?,?,?)",
+                            (key, seq, seq, source, kind, at, at if weight else None, weight))
             elif op["kind"] == "messages":
                 cid = op["conversation_id"]
                 if op["mode"] == "rewrite":
@@ -347,6 +375,9 @@ class LedgerJournal(RuntimeJournal):
         self._diagnostic_context = threading.local()
         self._transaction = threading.local()
         self._sequences = {}
+        self._display_cache = OrderedDict()
+        self._display_cache_size = 0
+        self._display_lock = threading.Lock()
 
     def stage(self, operation):
         operations = getattr(self._transaction, "operations", None)
@@ -478,6 +509,79 @@ class LedgerJournal(RuntimeJournal):
             self._transaction.operations.append({"kind": "event", "key": key, "value": copy.deepcopy(payload)})
         else:
             self._atomic_write(path, {**(self._read(path) or {}), **payload})
+
+    def _old_display_events(self, db, cid, rid, key, legacy):
+        # Old SQLite runs and JSONL histories predate the display spans. Build
+        # their compact projection on first access. A history read stays read-only.
+        sequence = db.execute("SELECT max(sequence) FROM runtime_events WHERE key=?", (key,)).fetchone()[0]
+        positions = dict(db.execute("SELECT id,position FROM messages WHERE conversation_id=? "
+            "AND role='assistant' AND json_extract(meta,'$.turn_id')=? ORDER BY position", (cid,rid)))
+        cache_key = (key, sequence, legacy.stat().st_mtime_ns if legacy.is_file() else None, tuple(positions.items()))
+        with self._display_lock:
+            cached = self._display_cache.get(cache_key)
+            if cached is not None:
+                self._display_cache.move_to_end(cache_key)
+                return copy.deepcopy(cached[1])
+        result = []
+        for record in self.read_events(cid,rid):
+            event = record.get("payload") or {}
+            kind, source = event.get("type"), event.get("source_message_id")
+            if source not in positions or kind not in {"thinking","content","content_snapshot"}:
+                result.append(record)
+                continue
+            text = event.get("content" if kind=="content_snapshot" else "delta") or ""
+            weight = stream_weight(text)
+            at = event.get("created_at",record.get("created_at"))
+            last = result[-1].get("payload",{}) if result else {}
+            if last.get("type")=="history_text" and last["source_message_id"]==source and last["data"]["kind"]==kind:
+                data = last["data"]
+                data["weight"] = weight if kind=="content_snapshot" else data["weight"]+weight
+                data["last_sequence"] = record["sequence"]
+                if data["first_output"] is None and weight:
+                    data["first_output"] = at
+                continue
+            result.append({"sequence":record["sequence"],"persisted_position":positions[source],
+                "payload":{"type":"history_text","run_id":rid,"source_message_id":source,"created_at":at,
+                           "data":{"kind":kind,"weight":weight,"first_output":at if weight else None,
+                                   "last_sequence":record["sequence"]}}})
+        size = len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+        if size <= 4*1024*1024:
+            with self._display_lock:
+                if cache_key not in self._display_cache:
+                    self._display_cache[cache_key] = (size,copy.deepcopy(result))
+                    self._display_cache_size += size
+                while self._display_cache_size>8*1024*1024 or len(self._display_cache)>256:
+                    self._display_cache_size -= self._display_cache.popitem(last=False)[1][0]
+        return result
+
+    def display_events(self, db, cid, run_id, compact):
+        key = self._event_path(cid, run_id).replace("\\", "/")
+        if not compact:
+            return self.read_events(cid,run_id)
+        legacy = self.legacy_root / key
+        if legacy.is_file() or not db.execute("SELECT 1 FROM desktop_text_spans WHERE key=? LIMIT 1",(key,)).fetchone():
+            return self._old_display_events(db,cid,run_id,key,legacy)
+        # Only replace spans whose source is already durable, including sources
+        # outside this page. All other ranges keep their original replay data.
+        spans = db.execute("SELECT s.*,m.position FROM desktop_text_spans s JOIN messages m ON m.id=s.source "
+            "WHERE s.key=? AND m.conversation_id=? AND m.role='assistant' "
+            "AND json_extract(m.meta,'$.turn_id')=? ORDER BY s.first", (key, cid, run_id))
+        events = []
+        previous = 0
+        def append_raw(end):
+            events.extend(json.loads(row[0]) for row in db.execute(
+                "SELECT value FROM runtime_events WHERE key=? AND sequence>? AND sequence<? ORDER BY sequence",
+                (key, previous, end)))
+        for span in spans:
+            if span["first"] > previous + 1:
+                append_raw(span["first"])
+            events.append({"sequence": span["first"], "persisted_position":span["position"], "payload": {"type": "history_text",
+                "run_id": run_id, "source_message_id": span["source"], "created_at": span["at"],
+                "data": {"kind": span["kind"], "weight": span["weight"], "first_output": span["first_output"],
+                         "last_sequence": span["last"]}}})
+            previous = span["last"]
+        append_raw(2**63-1)
+        return events
 
     def _read_events_unlocked(self, session_id, run_id, starting_after=0):
         key = self._event_path(session_id, run_id).replace("\\", "/")

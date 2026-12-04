@@ -1,5 +1,6 @@
 import json
 import copy
+import itertools
 import logging
 
 
@@ -35,7 +36,40 @@ def align_source_fragments(content, fragments):
     return ranges, content[offset:]
 
 
-def project_visible_messages(messages, *, start=0, end=None, timeline_events=()):
+def tool_preview(message):
+    """Keep long tool output in its detail view while retaining inline status and artifact fields."""
+    if message.get("role") != "tool":
+        return message
+    def clip(value, head=False):
+        if isinstance(value, str) and len(value) > 8192:
+            return value[:8192] if head else value[-8192:]
+        return value
+
+    def preview_result(value, head=False):
+        if not isinstance(value, dict):
+            return clip(value, head)
+        result = value.copy()
+        for key in ("output", "stdout", "stderr", "content", "text", "result", "output_preview"):
+            if key in result:
+                result[key] = clip(result[key], head)
+        if isinstance(result.get("content_parts"), list):
+            result["content_parts"] = [dict(part, text=clip(part["text"], head))
+                if isinstance(part, dict) and "text" in part else part for part in result["content_parts"]]
+        return result
+
+    body = preview_result(message)
+    for field in ("reasoning", "reasoning_content"):
+        if field in body:
+            body[field] = clip(body[field])
+    if "result_obj" in body:
+        obj = body["result_obj"] = preview_result(body["result_obj"])
+        if isinstance(obj, dict) and isinstance(obj.get("results"), list):
+            obj["results"] = [dict(row, result=preview_result(row["result"], head=True))
+                if isinstance(row, dict) and "result" in row else row for row in obj["results"]]
+    return body
+
+
+def project_visible_messages(messages, *, start=0, end=None, timeline_events=(), completion_records=()):
     """Join provider rounds onto display anchors, without changing the ledger.
 
     Range arguments address ORIGINAL ledger rows, not the shorter projection.
@@ -82,7 +116,7 @@ def project_visible_messages(messages, *, start=0, end=None, timeline_events=())
         if isinstance(event, dict) and event.get("tool_call_id")
         and event.get("status") in {"interrupted", "cancelled", "failed", "stopped"}
     }
-    for message in completion_sources:
+    for message in itertools.chain(completion_sources, completion_records):
         if not isinstance(message, dict):
             continue
         meta = message.get("meta") or {}

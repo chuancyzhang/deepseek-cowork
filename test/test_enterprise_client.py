@@ -84,6 +84,45 @@ def test_conflicting_package_does_not_use_or_overwrite_saved_identity_without_co
     assert "access_token" not in store.read(secret=True) and "member" not in store.read()
 
 
+def test_ldap_login_installs_scoped_library_session_and_logout_removes_it(tmp_path):
+    from threading import Event
+    from core.knowledge_library import KnowledgeService, KnowledgeStore
+
+    store = ready_store(tmp_path)
+    provider = {"id": "directory", "mode": "ldap", "weknora_enabled": True}
+    link = {"url": "https://library.example", "username": "employee", "user": {"id": "reader", "email": "reader@example.org"},
+            "tenant": {"id": 17}, "token": "library-access", "refresh_token": "library-refresh"}
+
+    def endpoint(request):
+        if request.url.path.endswith("/platform-info"):
+            return httpx.Response(200, json={"platform_id": "company", "supported_api_versions": [1]})
+        if request.url.path.endswith("/providers"):
+            return httpx.Response(200, json={"items": [provider]})
+        if request.url.path.endswith("/ldap"):
+            return httpx.Response(200, json={"access_token": "enterprise-access", "expires_at": time.time()+300, "weknora": link})
+        if request.url.path.endswith("/me"):
+            return httpx.Response(200, json={"platform_id": "company", "member": {"id":"1", "name":"employee"}, "models":[]})
+        assert request.url.path.endswith("/logout")
+        return httpx.Response(200, json={})
+
+    client = EnterpriseClient(store, transport=httpx.MockTransport(endpoint))
+    with patch("core.knowledge_library.create_credential_protector", return_value=TestProtector()):
+        state = client.login(provider, Event(), None, username="employee", password="typed-once")
+        library = KnowledgeService(KnowledgeStore(tmp_path))
+        assert library.snapshot()["tenant_id"] == "17"
+        assert library.snapshot()["user_id"] == "reader"
+        assert library.store.connection(secret=True)["credentials"]["token"] == "library-access"
+        assert "library-access" not in str(state) and "typed-once" not in str(state)
+        link.clear()
+        link.update(url="https://library.example", username="other", error="WeKnora 拒绝登录")
+        client.login(provider, Event(), None, username="other", password="other-password")
+        assert library.snapshot()["unavailable"] and "user_id" not in library.snapshot()
+        client.logout()
+        assert library.snapshot() is None
+        with library.store.connect() as db:
+            assert not db.execute("SELECT 1 FROM source_connections WHERE source='weknora'").fetchone()
+
+
 def test_invalid_package_leaves_saved_identity_inactive(tmp_path, monkeypatch):
     monkeypatch.setenv("COWORK_DESKTOP_INSTALL_DIR", str(tmp_path))
     (tmp_path / "enterprise_connection.json").write_text("{}", encoding="utf-8")

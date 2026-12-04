@@ -8,7 +8,7 @@ Module._load=function(name,...rest){return name==='electron'?{...electron,Browse
 app.commandLine.appendSwitch('disable-gpu');
 const {Backend}=require('../electron/backend.cjs'),backendCall=Backend.prototype.call;
 let holdRead=false,readSequence=0,createDelay=0;const libraryRequests=[];const jobs=new Map(),cancelled=[],errors=[],officeDetections=[];
-let tencentAccount='fixture';
+let tencentAccount='fixture', weknoraConnected=true;
 let pendingReviewPath='',pendingReviewResult,finishReview;
 const nativeReleases=[];
 const pdfPath=path.join(process.env.COWORK_APP_DATA_DIR,'remote.pdf');
@@ -20,7 +20,8 @@ Backend.prototype.call=async function(method,p={}){
     await new Promise(resolve=>finishReview=resolve);return pendingReviewResult;
   }
   if(method==='workspace.create'&&createDelay){const result=await backendCall.call(this,method,p);await delay(createDelay);return result;}
-  if(method==='library.status')return {active:'weknora',sources:Object.fromEntries(['weknora','tencent-docs','lexiang'].map(source=>[source,{source,user_id:source==='tencent-docs'?tencentAccount:'fixture'}]))};
+  if(method==='library.logout' && p.source==='weknora'){weknoraConnected=false;return null;}
+  if(method==='library.status')return {active:'weknora',weknora_account:{url:'https://library.example',username:'employee'},sources:Object.fromEntries(['weknora','tencent-docs','lexiang'].map(source=>[source,source==='weknora'&&!weknoraConnected?null:{source,user_id:source==='tencent-docs'?tencentAccount:'fixture'}]))};
   if(method==='library.catalog'&&p.source==='weknora')return {mine:[{id:'own',name:'个人资料'}],shared:[{id:'own',name:'个人资料',organization_name:'产品团队'},{id:'shared',name:'团队资料',organization_name:'产品团队'},{id:'shared',name:'团队资料',organization_name:'研究团队'}]};
   if(method==='library.catalog'&&p.source==='tencent-docs')return {mine:[{id:'@personal',name:'个人文件'}],others:[{id:'space',name:'产品协作'}]};
   if(method==='library.catalog'&&p.source==='lexiang')return {shared:[{id:'space',name:'团队知识库',organization_id:'team',writeable:false}],organizations:[{id:'team',name:'产品团队'}]};
@@ -252,6 +253,12 @@ async function run(){
   await click('返回列表');
   await open('工作说明');
   await until('document.querySelector(".library-document-content")?.textContent.includes("正文内容可见")');
+  await click('返回列表');
+  await click('断开连接');
+  await click('断开','dialog[open]');
+  await until('document.querySelector(".library-connection input[type=text]")?.value==="employee"');
+  assert.equal(await read('document.querySelector(".library-connection input[type=url]").value'),'https://library.example');
+  await snapshot('library-ldap-reconnect');
   await source('tencent-docs','个人文件');
   await click('个人文件');
   await until('Boolean('+fileButton('培训说明.pdf')+')');

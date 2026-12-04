@@ -143,9 +143,24 @@ class KnowledgeStore:
             return None
         public = json.loads(row["public"])
         public.setdefault("source", source)
+        if public.get("enterprise_generation") and not self.current_enterprise(public["enterprise_generation"]):
+            return None
         if secret:
             public["credentials"] = json.loads(self.crypt().unprotect(row["secret"]).decode("utf-8"))
         return public
+
+    def current_enterprise(self, generation):
+        from .enterprise_client import EnterpriseStore
+        state = EnterpriseStore(self.data_dir).read()
+        return (state.get("generation") == generation and bool(state.get("member"))
+                and state.get("expires_at", 0) > time.time())
+
+    def purge_previous_enterprise(self):
+        with self.connect(write=True) as db:
+            row = db.execute("SELECT public FROM source_connections WHERE source='weknora'").fetchone()
+            generation = json.loads(row[0]).get("enterprise_generation") if row else None
+            if generation and not self.current_enterprise(generation):
+                db.execute("DELETE FROM source_connections WHERE source='weknora'")
 
     def save_connection(self, public, credentials, db=None, *, attempt=None, cancelled=None):
         if db is None:
@@ -153,7 +168,8 @@ class KnowledgeStore:
             require_library_retirement(self.data_dir)
             with self.connect(write=True) as conn:
                 return self.save_connection(public, credentials, conn, attempt=attempt, cancelled=cancelled)
-        if cancelled and cancelled():
+        if ((cancelled and cancelled()) or
+                (public.get("enterprise_generation") and not self.current_enterprise(public["enterprise_generation"]))):
             raise KnowledgeError("cancelled", "本次登录已取消，原有资料选择已保留。")
         source = public.get("source", "weknora")
         if attempt is not None:
@@ -335,7 +351,7 @@ class KnowledgeService:
                 message = {401: "WeKnora 登录已失效，请重新登录。", 403: "当前用户无权执行此操作。",
                            404: "资料不存在、已移除或当前服务不支持此接口。", 409: "资料已存在或操作发生冲突，请核对远端记录。"}.get(code, f"WeKnora 请求失败（HTTP {code}）。")
                 if code == 401 and path == "/api/v1/auth/login":
-                    message = "WeKnora 登录失败，请检查邮箱和密码。"
+                    message = "WeKnora 登录失败，请检查用户名或邮箱及密码。"
                 error = KnowledgeError("unauthenticated" if code == 401 else "forbidden" if code == 403 else "not_found" if code == 404 else "http_error", message, code)
                 if code not in (408, 429, 500, 502, 503, 504):
                     log.warning("knowledge_request error id=%s status=%s", request_id, code)
@@ -350,18 +366,28 @@ class KnowledgeService:
                 time.sleep(0.1)
 
     @library_operation("auth")
-    def login(self, base, email, password, *, cancelled=None):
+    def login(self, base, email, password, *, cancelled=None, enterprise_generation=None):
         base = service_url(base)
         if cancelled and cancelled():
             raise KnowledgeError("cancelled", "本次登录已取消。")
         attempt = self.store.begin_login("weknora")
         result = self._http(base, "POST", "/api/v1/auth/login", json={"email": email, "password": password}, cancelled=cancelled)
+        return self.save_login(base, email, result, attempt, cancelled, enterprise_generation)
+
+    def save_login(self, base, email, result, attempt, cancelled=None, enterprise_generation=None):
+        if result.get("error") and enterprise_generation:
+            public = {"base_url": base, "enterprise_generation": enterprise_generation,
+                      "unavailable": True, "error": result["error"]}
+            self.store.save_connection(public, {}, attempt=attempt, cancelled=cancelled)
+            return public
         user = result.get("user") or {}
         if not user.get("id") or not result.get("token") or not result.get("refresh_token"):
             raise KnowledgeError("invalid_login", "登录响应缺少用户或令牌，请检查 WeKnora 版本。")
         public = {"base_url": base, "connection_id": hashlib.sha256(base.encode()).hexdigest()[:24],
                   "user_id": str(user["id"]), "email": user.get("email", email),
                   "generation": uuid.uuid4().hex, "tenant_id": str((result.get("tenant") or result.get("active_tenant") or {}).get("id") or "")}
+        if enterprise_generation:
+            public["enterprise_generation"] = enterprise_generation
         self.store.save_connection(public, {"token": result["token"], "refresh_token": result["refresh_token"]}, attempt=attempt, cancelled=cancelled)
         return public
 
@@ -370,7 +396,7 @@ class KnowledgeService:
         log.info("knowledge_auth cancelled source=weknora")
 
     @library_operation("auth")
-    def logout(self):
+    def logout(self, *, disconnected=None):
         # Local revocation is authoritative even when remote logout is unavailable.
         from .connection_retirement import require_library_retirement
         require_library_retirement(self.store.data_dir)
@@ -379,9 +405,14 @@ class KnowledgeService:
             connection = self.store.connection(db, secret=True)
             db.execute("DELETE FROM connection")
             db.execute("DELETE FROM source_connections WHERE source='weknora'")
-        if connection:
-            self._http(connection["base_url"], "POST", "/api/v1/auth/logout",
-                       token=connection["credentials"]["token"], tenant=connection["tenant_id"])
+        if disconnected:
+            disconnected()
+        if connection and not connection.get("unavailable"):
+            try:
+                self._http(connection["base_url"], "POST", "/api/v1/auth/logout",
+                           token=connection["credentials"]["token"], tenant=connection["tenant_id"])
+            except KnowledgeError as exc:
+                raise KnowledgeError(exc.code, "本机已断开，未能确认 WeKnora 服务端退出。", exc.status) from None
 
     def snapshot(self, refs=None, session_id=""):
         try:
@@ -394,6 +425,7 @@ class KnowledgeService:
             if refs:
                 return {"refs": copy.deepcopy(refs), "unavailable": True, "session_id": session_id}
             return None
+        connection.pop("enterprise_generation", None)
         return {**connection, "refs": copy.deepcopy(refs or []), "session_id": session_id}
 
     def _identity(self, scope, connection):

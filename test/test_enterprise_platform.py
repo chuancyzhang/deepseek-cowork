@@ -35,6 +35,12 @@ class PlatformTests(unittest.TestCase):
         self.token_requests = []
 
         def upstream(request):
+            if request.url.path == "/api/v1/auth/login":
+                self.requests.append((request, json.loads(request.content)))
+                if self.upstream_failure:
+                    return httpx.Response(401)
+                return httpx.Response(200, json={"success": True, "user": {"id": "library-user", "email": "a@example.invalid"},
+                    "active_tenant": {"id": 17}, "token": "library-access", "refresh_token": "library-refresh"})
             if request.url.path == "/token":
                 self.token_requests.append(parse_qs(request.content.decode()))
                 body = {"access_token": "upstream-token", "uid": self.oauth_subject, "expires_in": "3600"}
@@ -780,7 +786,7 @@ class PlatformTests(unittest.TestCase):
         from web.platform.server.security import PlatformError
         self.auth.save_source({"id": "directory", "name": "目录", "mode": "ldap", "enabled": True,
             "config": {"host": "directory.example.invalid", "tls": "ldaps", "base_dn": "dc=example,dc=invalid",
-                       "user_filter": "(uid={username})", "identity_attribute": "entryUUID"}}, bootstrap=True)
+                       "user_filter": "(uid={username})", "identity_attribute": "entryUUID", "weknora_url": "https://library.example"}}, bootstrap=True)
         with self.db.transaction() as db:
             db.get(AuthSource, "directory").verified_revision = 1
             db.get(AuthSource, "company").enabled = False
@@ -791,20 +797,35 @@ class PlatformTests(unittest.TestCase):
         page = self.client.get(tx["login_url"])
         self.assertEqual(page.status_code, 200)
         state = re.search("name='state' value='([^']+)'", page.text).group(1)
-        body = {"state": state, "username": "employee@example.invalid", "password": "typed-in-browser"}
+        body = {"state": state, "username": "employee", "password": "typed-in-browser"}
         self.assertEqual(self.client.post(path, data={**body, "state": "wrong"}).status_code, 403)
         with patch.object(self.auth, "ldap_identity", new=AsyncMock(side_effect=PlatformError("ldap_failed", "账号密码不匹配", 401))):
             response = self.client.post(path, data=body)
             self.assertEqual(response.status_code, 401)
-            self.assertIn("employee@example.invalid", response.text)
+            self.assertIn("employee", response.text)
             self.assertNotIn("typed-in-browser", response.text)
         status_path = f"/api/v1/auth/transactions/{tx['id']}"
         self.assertEqual(self.client.post(status_path + "/status", json={"verifier": verifier}).json()["status"], "pending")
         with patch.object(self.auth, "ldap_identity", new=AsyncMock(return_value={"subject": "stable-id", "name": "员工", "email": ""})):
             self.assertEqual(self.client.post(path, data=body).status_code, 200)
         self.assertEqual(self.client.get("/api/v1/me").status_code, 401)
-        code = self.client.post(status_path + "/status", json={"verifier": verifier}).json()["handoff_code"]
+        status = self.client.post(status_path + "/status", json={"verifier": verifier}).json()
+        self.assertNotIn("weknora", status)
+        code = status["handoff_code"]
         session = self.client.post(status_path + "/exchange", json={"verifier": verifier, "handoff_code": code}).json()
+        self.assertEqual(self.requests[-1][1], {"email": "employee", "password": "typed-in-browser"})
+        self.assertEqual(session["weknora"]["username"], "employee")
+        self.assertEqual(session["weknora"]["tenant"]["id"], 17)
+        self.assertEqual(session["weknora"]["token"], "library-access")
+        self.assertNotIn("typed-in-browser", str(session))
+        self.assertEqual(self.client.post(status_path + "/exchange", json={"verifier": verifier, "handoff_code": code}).status_code, 409)
+        self.upstream_failure = True
+        with patch.object(self.auth, "ldap_identity", new=AsyncMock(return_value={"subject":"stable-id", "name":"员工", "email":""})):
+            failed = self.client.post("/api/v1/auth/ldap", json={"provider_id":"directory", "mode":"desktop",
+                                      "username":"employee", "password":"same-password"}).json()
+        self.assertIn("拒绝", failed["weknora"]["error"])
+        self.assertIn("access_token", failed)
+        self.assertNotIn("token", failed["weknora"])
         self.assertEqual(self.client.get("/api/v1/me", headers={"Authorization": "Bearer " + session["access_token"]}).status_code, 200)
         self.assertEqual(self.client.post(path, data=body).status_code, 409)
 

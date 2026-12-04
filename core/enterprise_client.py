@@ -122,6 +122,16 @@ class EnterpriseStore:
                 else:
                     db.execute("DELETE FROM chat_audit_pending WHERE (platform_id,member_id,generation) != (?,?,?)", identity)
 
+        if row and current_generation != value.get("generation") and (self.path.parent / "knowledge_library.sqlite3").exists():
+            from core.knowledge_library import KnowledgeStore
+            KnowledgeStore(self.path.parent).purge_previous_enterprise()
+
+    def weknora_account(self):
+        state = self.read()
+        if state.get("weknora_account") and state.get("expires_at", 0) > time.time():
+            return {**state["weknora_account"], "generation": state["generation"]}
+        return {}
+
     def connection(self):
         status = self.connection_status()
         if status.get("connection_error"):
@@ -234,10 +244,14 @@ class EnterpriseClient:
         if not state or not _same_platform(state["connection"], connection):
             raise EnterpriseError("企业连接已改变，请重新操作。")
         generation = state["generation"]
-        if not verified:
-            self.inspect(connection)
+        providers = [] if verified else self.inspect(connection)
         if cancel.is_set():
             raise EnterpriseError("企业登录已取消。")
+        from core.knowledge_library import KnowledgeService, KnowledgeStore
+        library = None
+        if any(item.get("weknora_enabled") for item in providers if not provider or item["id"] == provider["id"]):
+            library = KnowledgeService(KnowledgeStore(self.store.path.parent))
+            attempt = library.store.begin_login("weknora")
         if provider and provider["mode"] == "ldap":
             result = self.request(connection, "POST", "/api/v1/auth/ldap", payload={
                 "mode": "desktop", "provider_id": provider["id"], "username": username, "password": password})
@@ -284,11 +298,25 @@ class EnterpriseClient:
             raise EnterpriseError("企业身份校验失败。")
         state.update(connection=connection, member=me["member"], models=me["models"], expires_at=result["expires_at"], generation=uuid.uuid4().hex,
                      chat_audit_version=me.get("chat_audit_version", 0))
+        link = result.get("weknora")
+        state.pop("weknora_account", None)
+        if link:
+            state["weknora_account"] = {"url": link["url"], "username": link["username"]}
         try:
             self.store.write(state, token, expected_generation=generation)
         except Exception:
             self.request(connection, "POST", "/api/v1/auth/logout", token=token)
             raise
+        if link:
+            from core.knowledge_library import KnowledgeError
+            if library is None:
+                library = KnowledgeService(KnowledgeStore(self.store.path.parent))
+                attempt = library.store.begin_login("weknora")
+            try:
+                library.save_login(link["url"], link["username"], link, attempt, cancel.is_set, state["generation"])
+            except KnowledgeError as exc:
+                if exc.code != "cancelled":
+                    raise
         log.info("enterprise.login_completed platform=%s member=%s", connection["platform_id"], me["member"]["id"])
         return state
 

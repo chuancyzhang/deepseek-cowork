@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from core.enterprise_client import EnterpriseClient, EnterpriseStore
-from core.knowledge_library import KnowledgeStore
+from core.knowledge_library import KnowledgeStore, service_url
 from core.knowledge_sources import MultiSourceKnowledgeService
 from core.team_spaces import TeamSpaceClient
 
@@ -32,7 +32,8 @@ class Connections:
         action = method.split(".")[1]
         if method.startswith("library."):
             if action == "status":
-                return {"active": self.library.source, "sources": {name: provider.snapshot() for name, provider in self.library.providers.items()}}
+                return {"active": self.library.source, "weknora_account": self.enterprise.store.weknora_account() or None,
+                        "sources": {name: provider.snapshot() for name, provider in self.library.providers.items()}}
             source = p.get("source") or self.library.source
             entries = p["items"] if action == "references" else [p]
             if not isinstance(entries, list) or not entries or any(not isinstance(item, dict) for item in entries):
@@ -84,13 +85,19 @@ class Connections:
             if action in {"login", "confirm", "logout", "tenant"}:
                 def auth(cancelled, progress):
                     if action == "logout":
-                        provider.logout()
+                        if source == "weknora":
+                            provider.logout(disconnected=lambda: self.s.publish({"event": "library_disconnected", "data": {"source": source}}))
+                        else:
+                            provider.logout()
                     elif action == "tenant":
                         provider.switch_tenant(p["tenant_id"])
                     elif action == "confirm":
                         provider.finish_authorization(confirmed=True, cancelled=cancelled.is_set)
                     elif source == "weknora":
-                        provider.login(p["url"], p["email"], p["password"], cancelled=cancelled.is_set)
+                        account = self.enterprise.store.weknora_account()
+                        bound = service_url(p["url"]) == account.get("url")
+                        provider.login(p["url"], p["email"].strip(), p["password"], cancelled=cancelled.is_set,
+                                       enterprise_generation=account["generation"] if bound else None)
                     elif source == "lexiang":
                         provider.connect(p["company"], p["token"], cancelled=cancelled.is_set)
                     else:

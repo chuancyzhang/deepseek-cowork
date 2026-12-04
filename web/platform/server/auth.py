@@ -5,7 +5,7 @@ import asyncio
 import logging
 import re
 import time
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from sqlalchemy import select, update
@@ -48,10 +48,18 @@ def validate_source(mode, config, secrets, settings):
         if config or secrets:
             raise PlatformError("invalid_source", "平台账号密码无需外部连接参数，请在账号管理中创建员工账号。")
         return {}
-    if set(config) - PUBLIC_CONFIG_FIELDS or set(secrets) - {"client_secret", "bind_password"}:
+    if set(config) - PUBLIC_CONFIG_FIELDS - ({"weknora_url"} if mode == "ldap" else set()) or set(secrets) - {"client_secret", "bind_password"}:
         raise PlatformError("invalid_source", "认证配置包含不支持的字段。")
     p = dict(config)
     if mode == "ldap":
+        if p.get("weknora_url"):
+            try:
+                base = service_url(p["weknora_url"], allow_http=True)
+                if urlsplit(base).path:
+                    raise ValueError()
+                p["weknora_url"] = base
+            except ValueError:
+                raise PlatformError("invalid_source", "请填写 WeKnora 服务根地址，例如 http://192.168.1.10:8080。") from None
         for key in ("host", "base_dn", "user_filter", "identity_attribute", "tls"):
             if not isinstance(p.get(key), str) or not p[key].strip():
                 raise PlatformError("invalid_source", "LDAP 配置缺少字段：" + key)
@@ -121,7 +129,8 @@ class Authentication:
 
     def public_sources(self):
         with self.database.transaction() as db:
-            return [{"id": s.id, "name": s.name, "mode": s.mode, "verified": s.verified_revision == s.revision}
+            return [{"id": s.id, "name": s.name, "mode": s.mode, "verified": s.verified_revision == s.revision,
+                     **({"weknora_enabled": True} if s.mode == "ldap" and s.config.get("weknora_url") else {})}
                     for s in db.scalars(select(AuthSource).where(AuthSource.enabled).order_by(AuthSource.name))]
 
     def protect_bootstrap_source(self, db, source_id, actor):
@@ -470,6 +479,9 @@ class Authentication:
             member_id = self.register(snapshot, identity)
             test_actor = snapshot.get("test_actor", "")
             member_revision = identity.get("_member_revision")
+            library = {}
+            if mode == "desktop" and not test_actor and snapshot["mode"] == "ldap":
+                library = await self.weknora_session(snapshot, *credentials)
             with self.database.transaction() as db:
                 # Lock the account before the login transaction, matching password resets.
                 web_session = None
@@ -484,7 +496,7 @@ class Authentication:
                     tx.source_snapshot = self.vault.seal({})
                     return {"mode": "web", "transaction_id": tx_id, **web_session}
                 tx.member_id, tx.status = member_id, "ready"
-                tx.transient_secret = self.vault.seal({"handoff": token()})
+                tx.transient_secret = self.vault.seal({"handoff": token(), **library})
                 tx.source_snapshot = self.vault.seal({"test_actor": test_actor, "member_revision": member_revision})
             return {"mode": "test" if test_actor else "desktop", "transaction_id": tx_id}
         except Exception as exc:
@@ -521,10 +533,12 @@ class Authentication:
                 return result
             if tx.status != "ready" or not equal(self.vault.open(tx.transient_secret).get("handoff"), handoff):
                 raise PlatformError("handoff_used", "交接码无效、已使用或已取消，请重新登录。", 409)
+            library = self.vault.open(tx.transient_secret)
+            library.pop("handoff")
             tx.status, tx.transient_secret = "consumed", self.vault.seal({})
             member_id = tx.member_id
             member_revision = self.vault.open(tx.source_snapshot).get("member_revision")
-        return {"status": "completed", **self.session(member_id, "desktop", expected_revision=member_revision)}
+        return {"status": "completed", **self.session(member_id, "desktop", expected_revision=member_revision), **library}
 
     async def ldap_login(self, source_id, username, password, *, kind="web", test_actor=""):
         with self.database.transaction() as db:
@@ -538,7 +552,39 @@ class Authentication:
         member_id = self.register(snapshot, identity)
         if test_actor:
             return {"verified": True}
-        return self.session(member_id, kind)
+        session = self.session(member_id, kind)
+        if kind == "desktop":
+            session.update(await self.weknora_session(snapshot, username, password))
+        return session
+
+    async def weknora_session(self, snapshot, username, password):
+        base = snapshot["config"].get("weknora_url")
+        if not base:
+            return {}
+        result = {"url": base, "username": username}
+        log.info("weknora.ldap_login started source=%s", snapshot["id"])
+        try:
+            # The deployed v0.9.1 accepts an LDAP username in its existing email field.
+            response = await self.client.post(base + "/api/v1/auth/login", json={"email": username, "password": password},
+                                              follow_redirects=False, timeout=8)
+            response.raise_for_status()
+            data = response.json()
+            user = data["user"]
+            if not (data["success"] and user["id"]
+                    and all(isinstance(data.get(k), str) and data[k] for k in ("token", "refresh_token"))):
+                raise ValueError()
+            tenant = data.get("active_tenant") or data.get("tenant") or {}
+            result.update(user={"id": user["id"], "email": user.get("email", "")}, tenant={"id": tenant.get("id", "")},
+                          token=data["token"], refresh_token=data["refresh_token"])
+        except httpx.HTTPStatusError as exc:
+            result["error"] = ("WeKnora 拒绝了 LDAP 用户名或密码，请核对 WeKnora 登录配置。"
+                               if exc.response.status_code == 401 else f"WeKnora 登录失败（HTTP {exc.response.status_code}）。")
+        except httpx.RequestError:
+            result["error"] = "企业中心无法连接 WeKnora，请检查服务地址和网络。"
+        except (ValueError, KeyError, TypeError, AttributeError):
+            result["error"] = "WeKnora 登录响应无效，请检查服务地址和版本。"
+        log.info("weknora.ldap_login %s source=%s", "failed" if "error" in result else "completed", snapshot["id"])
+        return {"weknora": result}
 
     async def ldap_identity(self, snapshot, username, password):
         p = snapshot["config"]

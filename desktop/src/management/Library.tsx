@@ -38,7 +38,7 @@ type Clipboard = {mode: 'copy' | 'move'; items: {item: string; revision: string}
 const title = (item: any) => String(item?.title || item?.name || item?.file_name || '未命名资料');
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 const publicRevisionKey = 'library:public-revision';
-const emptyView = {catalog:null, collection:null, parents:[], rows:[], page:1, more:false, query:'', searchTerm:'', searching:false, loaded:false, scroll:0, unavailable:[]};
+const emptyView = {identity:'', catalog:null, collection:null, parents:[], rows:[], page:1, more:false, query:'', searchTerm:'', searching:false, loaded:false, scroll:0, unavailable:[]};
 function date(value: any) {
   if (!value) return '—';
   const timestamp = new Date(typeof value === 'number' && value < 1e12 ? value * 1000 : value);
@@ -158,25 +158,39 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
     updateVisits(previous => [visit, ...previous.filter(entry => libraryVisitKey(entry) !== key)].slice(0,100));
   }
 
+  const statusRequest = useRef(0), formAccount = useRef('');
   async function loadStatus() {
+    const request = ++statusRequest.current;
     try {
       const value = await rpc('library.status');
-      if (!alive.current) return;
+      if (!alive.current || request !== statusRequest.current) return;
       const account = value.sources[source];
       const identity = account && !account.unavailable
         ? JSON.stringify([account.connection_id, account.user_id, account.tenant_id, account.generation]) : '';
-      if (!local && view.identity !== identity) {
+      if (!local && host.get(scope + ':view:' + source, emptyView).identity !== identity) {
+        ++generation.current; pending.current = false; setBusy(false); setJob(null);
         clearSelection(); leavePreview(); setNotice(null);
         setEditor(null);
         setView({...emptyView, identity});
       }
       setStatus(value);
+      if (source === 'weknora') {
+        const linked = value.weknora_account;
+        const key = linked ? JSON.stringify([linked.url, linked.username, linked.generation]) : '';
+        if (key !== formAccount.current) {
+          formAccount.current = key;
+          setForm(previous => ({...previous, url:linked?.url || '', email:linked?.username || '', password:''}));
+        }
+      }
     } catch (error) { if (alive.current) setFailure(errorText(error)); }
   }
   useEffect(() => {
     alive.current = true;
     void loadStatus();
-    return () => { alive.current = false; pending.current = false; ++generation.current; readRequest.current?.abort(); };
+    const unsubscribe = window.cowork.onEvents(events => {
+      if (events.some(event => event.event === 'enterprise_changed' || event.event === 'library_disconnected')) void loadStatus();
+    });
+    return () => { unsubscribe(); alive.current = false; pending.current = false; ++generation.current; readRequest.current?.abort(); };
   }, []);
   useEffect(() => {
     if (!notice) return;
@@ -877,6 +891,7 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
         {!recentVisits.length && <Empty icon={Clock3} title="暂无最近资料" detail=""/>}
       </div> : !connected ? <div className="library-connection">
         <Empty icon={BookOpen} title={'连接' + sourceName} detail=""/>
+        {status?.sources[source]?.error && !failure && <ErrorState message={status.sources[source].error}/>}
         {source === 'tencent-docs' ? <div className="button-row">
           <button className="primary" disabled={busy} onClick={async () => {
             const result = await execute('library.authorize');
@@ -887,7 +902,7 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
           event.preventDefault();
           if (await execute('library.login', form)) {setForm({...form, password:'', token:''}); await loadStatus();}
         }}>
-          <div className="form-grid">{(source === 'weknora' ? [['url', '服务地址', 'url'], ['email', '邮箱', 'email'], ['password', '密码', 'password']]
+          <div className="form-grid">{(source === 'weknora' ? [['url', '服务地址', 'url'], ['email', '用户名或邮箱', 'text'], ['password', '密码', 'password']]
             : [['company', '企业标识', 'text'], ['token', '访问令牌', 'password']]).map(([key, label, type]) =>
             <Field key={key} label={label} wide><input required type={type} autoComplete="off" value={form[key as keyof typeof form]} onChange={event => setForm({...form, [key]:event.target.value})}/></Field>)}</div>
           <button className="primary" disabled={busy}><Link2 size={16}/>连接</button>
@@ -954,12 +969,14 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
                   <button className="icon-button" aria-label="公共资料回收站" title="回收站" disabled={busy} onClick={() => void showRecycle()}><Trash2 size={17}/></button>
                 </>}
                 {!local && <button className="icon-button" aria-label="断开连接" title="断开连接" disabled={busy} onClick={async () => {
-                  if (await confirm('断开' + sourceName + '？', '已选资料仍保留，重新连接后可继续使用。', ['取消', '断开']) === 1
-                    && await execute('library.logout')) {
-                    clearSelection();
-                    setStatus(null);
-                    setView({...emptyView, identity:''});
+                  if (await confirm('断开' + sourceName + '？', '已选资料仍保留，重新连接后可继续使用。', ['取消', '断开']) === 1) {
+                    let logoutError = '';
+                    await perform(async () => {
+                      try {await operation('library.logout', {source});}
+                      catch (error) {logoutError = errorText(error);}
+                    });
                     await loadStatus();
+                    if (logoutError && alive.current) setFailure(logoutError);
                   }
                 }}><LogOut size={17}/></button>}
               </>}

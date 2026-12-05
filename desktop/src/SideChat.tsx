@@ -12,7 +12,7 @@ import {interactionRecords,isActive,mergeWindowEvents,messageGroups,MessageProje
 import {updateSideTabs,type SideTab} from './sideChats';
 
 const call=<T,>(method:string,params:unknown)=>window.cowork.call<T>(method,params);
-export type SideControls={drafts:Drafts;send:(id:string,input?:Draft)=>Promise<void>;stop:(id:string,run:string)=>Promise<void>;sources:Conversation[]};
+export type SideControls={drafts:Drafts;send:(id:string,input?:Draft)=>Promise<void>;stop:(id:string,run:string)=>Promise<void>;promoted:(id:string)=>void;sources:Conversation[]};
 
 export default function SideChat({owner,tab,controls,openFile,onTask,onReview,confirm,error}:{
   owner:Conversation;tab:SideTab;controls:SideControls;openFile:(path:string)=>Promise<void>;
@@ -26,6 +26,13 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,co
   const active=isActive(run?.status),[busy,setBusy]=useState(false),[failure,setFailure]=useState('');
   const editedPending=entry.pending?.submitted&&JSON.stringify(entry.pending.submitted)!==JSON.stringify(entry.value);
   const [rename,setRename]=useState<string|null>(null),[menu,setMenu]=useState(false);
+  const menuRoot=useRef<HTMLDivElement>(null),menuButton=useRef<HTMLButtonElement>(null);
+  useEffect(()=>{
+    if(!menu)return;
+    const outside=(event:PointerEvent)=>{if(!menuRoot.current?.contains(event.target as Node))setMenu(false)};
+    document.addEventListener('pointerdown',outside);
+    return ()=>document.removeEventListener('pointerdown',outside);
+  },[menu]);
   const [limit,setLimit]=useState(80);
   const patch=(value:Partial<SideTab>)=>updateSideTabs(host,owner.id,view=>({sideTabs:view.sideTabs?.map(t=>t.id===id?{...t,...value}:t)}));
   const serial=useRef(0);
@@ -85,7 +92,7 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,co
     if(!promote&&await confirm('移到回收站？',tab.title+' 将从工作区移除，共享文件会保留。',['取消','移到回收站'])!==1)return;
     await call(promote?'conversation.promote_sidebar':'conversation.delete',{conversation_id:id});
     updateSideTabs(host,owner.id,view=>({sideTabs:view.sideTabs?.filter(t=>t.id!==id),...(view.selected==='side:'+id?{selected:'new',newOpen:true}:{})}));
-    if(promote)error('已移入左侧栏');
+    if(promote)controls.promoted(id);
   }
   function action(kind:string,message:Message){
     const review=reviewId(message.result_obj||message.content);
@@ -95,9 +102,19 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,co
   const feed=useRef<HTMLDivElement>(null),following=useRef(true);
   useEffect(()=>{if(following.current&&feed.current)feed.current.scrollTop=feed.current.scrollHeight},[visible]);
   return <section className="side-chat" aria-label="侧边聊天">
-    {tab.created&&<header className="side-chat-bar">{rename===null?<strong>{tab.title}</strong>:<form onSubmit={e=>{e.preventDefault();void perform(async()=>{const title=rename.trim();await call('conversation.rename',{conversation_id:id,title});patch({title});setRename(null)})}}><input autoFocus aria-label="侧边聊天名称" value={rename} onChange={e=>setRename(e.target.value)}/></form>}
-      <button disabled={busy} onClick={()=>void perform(()=>remove(true))}><ArrowUpRight size={15}/>移入左侧栏</button><button aria-label="更多侧边聊天操作" aria-expanded={menu} onClick={()=>setMenu(!menu)}>⋯</button>
-      {menu&&<div className="side-menu"><button onClick={()=>{setMenu(false);setRename(tab.title)}}>重命名</button><button onClick={()=>void perform(()=>remove(false))}>删除</button></div>}</header>}
+    {tab.created&&<header className="side-chat-bar">{rename===null?<strong>{tab.title}</strong>:<form onSubmit={e=>{e.preventDefault();void perform(async()=>{const title=rename.trim();await call('conversation.rename',{conversation_id:id,title});patch({title});setRename(null)})}}>
+      <input autoFocus aria-label="侧边聊天名称" value={rename} onChange={e=>setRename(e.target.value)} onBlur={()=>setRename(null)}
+        onKeyDown={e=>{
+          if(e.nativeEvent.isComposing)return;
+          if(e.key==='Enter'){e.preventDefault();e.currentTarget.form?.requestSubmit()}
+          if(e.key==='Escape'){e.stopPropagation();setRename(null);menuButton.current?.focus()}
+        }}/></form>}
+      <button disabled={busy} onClick={()=>void perform(()=>remove(true))}><ArrowUpRight size={15}/>移入左侧栏</button>
+      <div ref={menuRoot} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setMenu(false)}}
+        onKeyDown={e=>{if(menu&&e.key==='Escape'){e.stopPropagation();setMenu(false);menuButton.current?.focus()}}}>
+        <button ref={menuButton} aria-label="更多侧边聊天操作" aria-expanded={menu} onClick={()=>setMenu(!menu)}>⋯</button>
+        {menu&&<div className="side-menu"><button onClick={()=>{setMenu(false);setRename(tab.title)}}>重命名</button><button onClick={()=>{setMenu(false);void perform(()=>remove(false))}}>删除</button></div>}
+      </div></header>}
     <div ref={feed} className="side-feed" onScroll={()=>{const el=feed.current!;following.current=el.scrollHeight-el.clientHeight-el.scrollTop<50}}>
       {snapshot&&<details className="side-origin"><summary>{snapshot.title} · 第 {snapshot.turn} 轮</summary><small>{new Date(snapshot.captured_at*1000).toLocaleString()} · {snapshot.count} 条消息</small><p>{snapshot.excerpt}</p></details>}
       {current?.has_more&&Number(current.ledger_start)>(snapshot?.count||0)&&<button onClick={()=>setLimit(n=>n+80)}>载入较早消息</button>}
@@ -107,7 +124,7 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,co
     {run&&['failed','interrupted','stopped'].includes(run.status)&&<div className="inline-error" role="status">{run.error||'上一轮已停止，已输出的内容已保留。'}{!entry.value.text&&!entry.pending&&<button onClick={()=>drafts.change(id,{...entry.value,text:'请继续上一轮未完成的任务，先核对已经完成的操作。'})}>继续任务</button>}</div>}
     {failure&&<div role="alert" className="inline-error">{failure}{tab.created&&<button onClick={()=>void perform(refresh)}>刷新</button>}</div>}
     {entry.pending&&!busy&&<div className="inline-error">首句接收状态待确认。<button onClick={()=>void perform(async()=>{const r=await drafts.recoverSubmission(id);if(!r?.accepted&&!r?.rejected)setFailure('尚未找到回执，可重试原消息。');await refresh()})}>核对</button><button onClick={()=>void perform(async()=>{await drafts.submit(id,JSON.parse(entry.pending.signature));await refresh()})}>重试原消息</button></div>}
-    <CompactComposer value={entry.value} change={v=>drafts.change(id,v)} active={active} busy={busy} disabled={!!entry.pending&&!editedPending||!!tab.created&&!current} submit={()=>void perform(submit)} stop={()=>void perform(()=>controls.stop(id,run!.id))}
+    <CompactComposer value={entry.value} change={v=>drafts.change(id,v)} active={active} stopping={run?.status==='stopping'} busy={busy} disabled={!!entry.pending&&!editedPending||!!tab.created&&!current} submit={()=>void perform(submit)} stop={()=>{if(run)void controls.stop(id,run.id).catch(reason=>setFailure(reason.message))}}
       attach={()=>void perform(async()=>{const files=await call<Attachment[]>('dialog.attach',{conversation_id:tab.created?id:owner.id});const value=drafts.get(id).value;drafts.change(id,{...value,attachments:[...value.attachments,...files.filter(f=>!value.attachments.some(a=>a.path===f.path)).map(f=>tab.created?f:{...f,draftOwnerId:owner.id})]})})}>
       {!tab.created&&<div className="side-source">{tab.sourceId?<><select disabled={busy} aria-label="继承来源" value={tab.sourceId} onChange={e=>patch({sourceId:e.target.value,answerId:undefined})}>{sources.map(c=><option key={c.id} value={c.id}>{c.title||'当前对话'}{c.id===tab.sourceId?(tab.answerId?' · 指定回答':isActive(c.run?.status)?' · 截至上轮':''):''}</option>)}</select><button disabled={busy} aria-label="清除继承来源" onClick={()=>patch({sourceId:undefined,answerId:undefined})}><X size={13}/></button></>:<button disabled={busy} onClick={()=>patch({sourceId:owner.id})}>＋ 继承上下文</button>}</div>}
     </CompactComposer>

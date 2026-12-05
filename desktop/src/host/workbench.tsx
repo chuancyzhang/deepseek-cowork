@@ -48,7 +48,7 @@ export function useWorkbenchController() {
   const [creationScope, setCreationScope] = useSessionField('creationScope', '整个界面');
   const [loading, setLoading] = useHostField('loading', true);
   const [serviceError, setServiceError] = useHostField('serviceError', '');
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<string | {text:string; conversationId:string}>('');
   useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(''), 6000); return () => clearTimeout(timer); }, [notice]);
   useEffect(() => { setNotice(''); }, [current?.id, route]);
   const [drafts] = useState(() => new Drafts(call, localStorage));

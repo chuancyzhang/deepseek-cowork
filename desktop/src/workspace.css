@@ -158,7 +158,7 @@
 
 @container workspace-tabs (max-width: 90px) {
   .workspace-tab > button:first-child { padding-inline:4px; }
-  .workspace-tab > button:first-child > svg { display:none; }
+  .workspace-tab > button:first-child > svg:not([role="img"]) { display:none; }
   .workspace-tab .tab-close { width:20px; min-width:20px; margin-inline-end:0; }
 }
 

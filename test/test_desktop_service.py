@@ -932,6 +932,9 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertEqual(call("conversation.side_list", conversation_id=cid), [{"id": side, "title":"校对"}])
         call("conversation.archive", conversation_id=cid)
         self.assertTrue(call("conversation.location", conversation_id=side)["archived"])
+        with self.assertRaisesRegex(RuntimeError, "已归档"):
+            call("conversation.promote_sidebar", conversation_id=side)
+        self.assertEqual(call("conversation.location", conversation_id=side)["owner_conversation_id"], cid)
         call("conversation.restore", conversation_id=cid)
         call("conversation.promote_sidebar", conversation_id=side)
         self.assertIsNone(call("conversation.location", conversation_id=side)["owner_conversation_id"])
@@ -940,6 +943,21 @@ class DesktopIntegrationTests(unittest.TestCase):
         call("conversation.delete", conversation_id=cid)
         self.assertTrue(call("conversation.location", conversation_id=blank)["archived"])
         self.assertFalse(call("conversation.location", conversation_id=side)["archived"])
+
+    def test_side_chat_can_inherit_explicit_stopped_answer(self):
+        call = self.client.call
+        cid = call("conversation.create")["id"]
+        params = self.submit(cid, "SLOW")
+        self.client.until(lambda e: e.get("event") == "runtime" and e.get("data", {}).get("type") == "content")
+        call("conversation.stop", conversation_id=cid, run_id=params["request_id"])
+        stopped = self.client.wait_run(cid)
+        answer = next(m for m in stopped["messages"] if m["role"] == "assistant" and m.get("content"))
+        with self.assertRaisesRegex(RuntimeError, "来源还没有完整回答"):
+            call("conversation.side_open", conversation_id=cid, source_id=cid, draft_id=uuid.uuid4().hex)
+        side = call("conversation.side_open", conversation_id=cid, source_id=cid, draft_id=uuid.uuid4().hex, message_id=answer["id"])
+        snapshot = call("conversation.get", conversation_id=side["id"])["meta"]["side_snapshot"]
+        self.assertEqual(snapshot["message_id"], answer["id"])
+        self.assertIn("保留这部分回答", snapshot["excerpt"])
 
     def test_main_and_side_cannot_overwrite_another_editors_base_version(self):
         call = self.client.call

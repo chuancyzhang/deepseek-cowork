@@ -7,17 +7,20 @@ import ImageAttachments, {isImageAttachment} from './ImageAttachment';
 import {enterpriseExpertModel, enterpriseSource, useEnterpriseCapabilities, type EnterpriseCapabilityKind} from './enterpriseCapabilities';
 
 const call = <T = any,>(method: string, params?: any) => window.cowork.call<T>(method, params);
-export function CompactComposer({value,change,active,busy,disabled,submit,stop,attach,children}:{
-  value:import('./drafts').Draft;change:(v:import('./drafts').Draft)=>void;active:boolean;busy:boolean;disabled:boolean;
+export function CompactComposer({value,change,active,stopping,busy,disabled,submit,stop,attach,children}:{
+  value:import('./drafts').Draft;change:(v:import('./drafts').Draft)=>void;active:boolean;stopping:boolean;busy:boolean;disabled:boolean;
   submit:()=>void;stop:()=>void;attach:()=>void;children:React.ReactNode;
 }){
-  const canSend=!disabled&&!busy&&Boolean(value.text.trim()||value.attachments.length);
+  const canSend=!disabled&&!busy&&!stopping&&Boolean(value.text.trim()||value.attachments.length);
+  const primaryStop=active&&!canSend;
   return <div className="side-composer">{children}
     {value.attachments.map(a=><button className="context-chip" key={a.path} title={'移除 '+a.name} onClick={()=>change({...value,attachments:value.attachments.filter(item=>item.path!==a.path)})}>{a.name}<X size={12}/></button>)}
     <textarea autoFocus aria-label="侧边聊天消息" placeholder="输入问题…" value={value.text} onChange={e=>change({...value,text:e.target.value})} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();if(canSend)submit()}}}/>
     <div><button className="icon-button" title="添加附件" disabled={busy} onClick={attach}><Paperclip size={16}/></button>
-      {active&&<button className="icon-button" title="停止当前回答" onClick={stop}><Square size={15}/></button>}
-      <button className="send-button" title={active?'补充消息':'发送'} disabled={!canSend} onClick={submit}><ArrowUp size={16}/></button></div>
+      {active&&canSend&&<button className="text-link" onClick={stop}>停止当前回答</button>}
+      <button className="send-button" title={primaryStop?(stopping?'正在停止':'停止当前回答'):active?'补充消息':'发送'}
+        disabled={primaryStop?stopping:!canSend} onClick={primaryStop?stop:submit}>
+        {primaryStop?<Square size={15}/>:<ArrowUp size={16}/>}</button></div>
   </div>;
 }
 type Props = {

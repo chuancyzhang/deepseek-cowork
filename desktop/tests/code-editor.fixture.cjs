@@ -1,7 +1,15 @@
-// Real main/preload/renderer and isolated service; only window visibility changes.
+// Real main/preload/renderer and isolated service; hold one receipt to exercise stop during submit.
 const electron=require('electron'),Module=require('node:module');
 const {app}=electron,fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict');
 const originalLoad=Module._load;
+const {Backend}=require('../electron/backend.cjs');
+const backendCall=Backend.prototype.call;
+let releaseReceipt;
+Backend.prototype.call=async function(method,params,...rest){
+  const result=await backendCall.call(this,method,params,...rest);
+  if(method==='conversation.send'&&params?.text==='持续核对')await new Promise(resolve=>{releaseReceipt=resolve});
+  return result;
+};
 const native=['1','hidden'].includes(process.env.COWORK_EDITOR_NATIVE);
 app.getVersion=()=>require('../package.json').version;
 class HiddenWindow extends electron.BrowserWindow {
@@ -44,6 +52,7 @@ async function run(){
   await read('document.querySelector("[aria-label=清除继承来源]").click()');
   await until('document.querySelector(".side-source")?.textContent.includes("继承上下文")');
   await read(`(()=>{const el=document.querySelector(".side-composer textarea");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(el,"独立草稿");el.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+  await until('document.querySelector(".workspace-tabs [role=tab] [aria-label=草稿]")');
   await read('document.querySelector("[aria-label=\'关闭 新侧边聊天\']").click()');
   await until('document.querySelector(".closed-side")');
   await read('document.querySelector(".closed-side").click()');
@@ -192,6 +201,12 @@ async function run(){
     const body=JSON.parse(raw);requests++;console.log('MEDIA_FIXTURE_REQUEST',body.model,requests);
     const lastUser=body.messages.filter(message=>message.role==='user').at(-1);
     const prompt=JSON.stringify(lastUser?.content||'');
+    if(prompt.includes('持续核对')){
+      res.writeHead(200,{'Content-Type':'text/event-stream'});
+      const stream=setInterval(()=>res.write('data: '+JSON.stringify({choices:[{index:0,delta:{content:'核对中。'},finish_reason:null}]})+'\n\n'),150);
+      res.on('close',()=>clearInterval(stream));
+      return;
+    }
     if(prompt.includes('回滚条件')||prompt.includes('发布清单')){
       res.writeHead(200,{'Content-Type':'text/event-stream'});
       const content=prompt.includes('回滚条件')?'连续 5 分钟超过错误率阈值时触发回滚。':'发布清单已核对，可以继续确认回滚条件。';
@@ -234,8 +249,52 @@ async function run(){
     assert.ok(await read('Boolean(document.querySelector(".side-origin summary"))'));
     assert.equal((await rpc('conversation.get',{conversation_id:cid})).messages.filter(m=>m.role==='user').length,2);
     await snapshot('side-chat-live','.main-shell');
+    const editSide=text=>read(`(()=>{const el=document.querySelector(".side-composer textarea");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(el,${JSON.stringify(text)});el.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+    await editSide('持续核对');
+    await read('document.querySelector(".side-composer .send-button").click()');
+    await until('document.querySelector(".workspace-tabs [aria-label=运行中]") && document.querySelector(".side-composer .send-button[title=停止当前回答]:enabled")');
+    assert.equal(typeof releaseReceipt,'function');
+    await editSide('持续核对补充');
+    await read('document.querySelector(".side-composer .send-button[title=停止当前回答]").click()');
+    await until('!document.querySelector(".workspace-tabs [aria-label=运行中]")');
+    releaseReceipt();
+    await until('document.querySelector(".side-composer .send-button[title=发送]:enabled")');
+    assert.equal(await read('document.querySelector(".side-composer textarea").value'),'持续核对补充');
+    await read('document.querySelector(".side-composer .send-button").click()');
+    await until('document.querySelector(".side-composer .send-button[title=停止当前回答]:enabled")');
+    await editSide('待补充');
+    await until('document.querySelector(".side-composer .send-button[title=补充消息]:enabled")');
+    await snapshot('side-chat-running','.main-shell');
+    await click('停止当前回答');
+    await until('!document.querySelector(".workspace-tabs [aria-label=运行中]") && document.querySelector(".workspace-tabs [aria-label=草稿]")');
+    assert.equal(await read('document.querySelector(".side-composer textarea").value'),'待补充');
+    const menu='document.querySelector("[aria-label=更多侧边聊天操作]")';
+    await read(menu+'.focus();'+menu+'.click()');await key('Escape');
+    await until('!document.querySelector(".side-menu")');
+    await read(menu+'.click()');await read('document.querySelector(".side-feed").dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}))');
+    await until('!document.querySelector(".side-menu")');
+    const startRename=async()=>{
+      await read(menu+'.click()');await click('重命名');
+      await until('document.activeElement?.getAttribute("aria-label")==="侧边聊天名称"');
+    };
+    await startRename();await key('Escape');
+    await until('!document.querySelector("[aria-label=侧边聊天名称]")');
+    // Offscreen Electron windows need focus emulation to deliver native focusout events.
+    window.webContents.debugger.attach('1.3');
+    await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true});
+    await startRename();await read('document.querySelector(".side-composer textarea").focus()');
+    await until('!document.querySelector("[aria-label=侧边聊天名称]")');
+    window.webContents.debugger.detach();
+    const ownerTitle=await read('document.querySelector(".history-select[aria-current=true]").title');
+    await startRename();
+    await read('(()=>{const el=document.querySelector("[aria-label=侧边聊天名称]");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,"回滚核对");el.dispatchEvent(new Event("input",{bubbles:true}));})()');
+    await key('Enter');await until('document.querySelector(".side-chat-bar strong")?.innerText==="回滚核对"');
     await click('移入左侧栏');
     await until('!document.querySelector(".side-chat")');
+    await click('前往查看');
+    await until('document.querySelector(".history-select[aria-current=true]")?.title==="回滚核对"');
+    await read(`[...document.querySelectorAll(".history-select")].find(el=>el.title===${JSON.stringify(ownerTitle)}).click()`);
+    await until('document.querySelector(".chat-media-tasks")?.textContent.includes("已完成")');
     await read('document.querySelector("[title=收起工作区]").click()');
     await snapshot('multimedia-chat');
     await openMedia();

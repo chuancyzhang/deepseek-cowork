@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, BookOpen, Check, ChevronDown, ChevronRight, FileDiff, FileText, Folder, Globe, ListChecks, Maximize2, MessageSquare, Minimize2, Pin, PinOff, Plus, RefreshCw, Search, Terminal, Users, X } from 'lucide-react';
+import { ArrowLeft, BookOpen, Check, ChevronDown, ChevronRight, FileDiff, FileText, Folder, Globe, ListChecks, Maximize2, MessageSquare, Minimize2, Pin, PinOff, Plus, Pencil, LoaderCircle, RefreshCw, Search, Terminal, Users, X } from 'lucide-react';
 import type { Conversation, FileSession, Run, TurnFile } from './types';
 import {isActive} from './runtime';
+import {useDraft} from './host/draftState';
 import WorkspaceFolder from './WorkspaceFolder';
 import {folderLabel} from './projects';
 import PluginSlot from './plugins/PluginSlot';
@@ -17,7 +18,7 @@ import {newSideTab,showSideTab,updateSideTabs,type SideTab} from './sideChats';
 
 const call = <T = any,>(method: string, params?: any) => window.cowork.call<T>(method, params);
 export type WorkbenchTab = { conversation_id?:string; id: string; kind: string; title: string; cwd: string; url?: string; owner: string; control_revision: number; status: string };
-export type WorkspaceView = { sideTabs?:SideTab[]; sideDetail?:{id:string;section:"calls"|"agents";callId?:string;runId?:string}; sideReviews?:{cid:string;id:string}[]; selected: string; newOpen: boolean; filesOpen: boolean; filesPinned: boolean; tasksOpen: boolean; tasksPinned: boolean; fileQuery: string; task: TaskView; agentsOpen?: boolean; agents?: TaskView; width?: number; changesOpen?: boolean; fileHistory?: {files: TurnFile[]; selected: string}; libraryOpen?: boolean; reviewOpen?: string[]; reviewClosed?: string[]; reviewEdits?: Record<string, ReviewEdit>; browserPresentedRun?: string; browserPresentationSuppressed?: boolean };
+export type WorkspaceView = { sideTabs?:SideTab[]; sideDetail?:{id:string;title?:string;section:"calls"|"agents";callId?:string;runId?:string}; sideReviews?:{cid:string;id:string}[]; selected: string; newOpen: boolean; filesOpen: boolean; filesPinned: boolean; tasksOpen: boolean; tasksPinned: boolean; fileQuery: string; task: TaskView; agentsOpen?: boolean; agents?: TaskView; width?: number; changesOpen?: boolean; fileHistory?: {files: TurnFile[]; selected: string}; libraryOpen?: boolean; reviewOpen?: string[]; reviewClosed?: string[]; reviewEdits?: Record<string, ReviewEdit>; browserPresentedRun?: string; browserPresentationSuppressed?: boolean };
 export const emptyWorkspace = (): WorkspaceView => ({ selected: 'new', newOpen: false, filesOpen: false, filesPinned: false, tasksOpen: false, tasksPinned: false, fileQuery: '', task: { section: 'calls' } });
 type Props = {
   sideControls:SideControls;
@@ -163,10 +164,11 @@ export default function Workspace(props: Props) {
   }
   type TabItem = {id:string;name:string;detail?:string;icon:ReactNode;select:()=>void;close?:()=>void};
   const returnToWorkspace = {selected:'new',newOpen:false};
+  const detailSource=sideTabs.find(t=>t.id===value.sideDetail?.id)?.title||value.sideDetail?.title||'侧边聊天';
   const contentTabs: TabItem[] = [
-    ...(value.sideDetail?[{id:'side-detail',name:value.sideDetail.section==='agents'?'子代理':'运行详情',icon:<ListChecks size={14}/>,select:()=>change({selected:'side-detail'}),close:()=>change({sideDetail:undefined,...(value.selected==='side-detail'?returnToWorkspace:{})})}]:[]),
+    ...(value.sideDetail?[{id:'side-detail',name:(value.sideDetail.section==='agents'?'子代理':'运行详情')+' · '+detailSource,icon:value.sideDetail.section==='agents'?<Users size={14}/>:<ListChecks size={14}/>,select:()=>change({selected:'side-detail'}),close:()=>change({sideDetail:undefined,...(value.selected==='side-detail'?returnToWorkspace:{})})}]:[]),
     ...(value.sideReviews||[]).map(r=>({id:'side-review:'+r.id,name:'审阅',icon:<FileText size={14}/>,select:()=>openSideReview(r.cid,r.id),close:()=>change({sideReviews:value.sideReviews?.filter(item=>item.id!==r.id),...(sideReview?.id===r.id?returnToWorkspace:{})})})),
-    ...sideTabs.filter(t=>!t.closed).map(t=>({id:'side:'+t.id,name:t.title,icon:<MessageSquare size={14}/>,select:()=>change({selected:'side:'+t.id}),close:()=>updateSideTabs(host,cid,view=>{
+    ...sideTabs.filter(t=>!t.closed).map(t=>({id:'side:'+t.id,name:t.title,icon:<SideTabIcon id={t.id} drafts={props.sideControls.drafts} running={isActive(runs[t.id]?.status)}/>,select:()=>change({selected:'side:'+t.id}),close:()=>updateSideTabs(host,cid,view=>{
       const draft=props.sideControls.drafts.get(t.id);
       const retain=t.created||draft.value.text||draft.value.attachments.length||draft.pending||t.answerId||t.sourceId!==cid||host.get(host.sessionKey('sideBusy',t.id),false);
       return {sideTabs:view.sideTabs?.flatMap(item=>item.id!==t.id?[item]:retain?[{...item,closed:true}]:[]),...(view.selected==='side:'+t.id?{selected:'new',newOpen:true}:{})};
@@ -229,7 +231,7 @@ export default function Workspace(props: Props) {
       <div className="workspace-content" hidden={expanded && value.selected === 'conversation'}>
         {loadError && <div className="inline-error" role="alert">{loadError}<button onClick={() => {setSideRetry(n=>n+1);void refresh()}}>重试</button></div>}
         {sideTab ? <SideChat key={sideTab.id} owner={conversation} tab={sideTab} controls={props.sideControls} openFile={props.openFile} confirm={props.confirm} error={error}
-          onTask={(id,agent,callId,runId)=>change({selected:'side-detail',sideDetail:{id,section:agent?'agents':'calls',callId,runId}})}
+          onTask={(id,agent,callId,runId)=>change({selected:'side-detail',sideDetail:{id,title:sideTab?.title,section:agent?'agents':'calls',callId,runId}})}
           onReview={id=>openSideReview(sideTab.id,id)}/>
           : value.selected==='side-detail'&&value.sideDetail ? <SideTask key={value.sideDetail.id+value.sideDetail.section} detail={value.sideDetail} error={error} openFile={props.openFile}/>
           : sideReview ? <ReviewWorkspace key={sideReview.cid+sideReview.id} cid={sideReview.cid} id={sideReview.id} conversation={host.get<Conversation|null>(host.sessionKey('current',sideReview.cid),null)||{id:sideReview.cid,title:'侧边聊天',meta:{},updated_at:0}} edit={value.reviewEdits?.[sideReview.id]} change={edit=>change({reviewEdits:{...value.reviewEdits,[sideReview.id]:edit}})} openReview={id=>openSideReview(sideReview.cid,id)} openFile={props.openFile} register={props.registerEditorFlush} confirm={props.confirm} saved={()=>void props.refreshFiles()}/>
@@ -251,6 +253,14 @@ export default function Workspace(props: Props) {
       </div>
     </div>
   </section>;
+}
+
+function SideTabIcon({id,drafts,running}:{id:string;drafts:SideControls['drafts'];running:boolean}){
+  const {value}=useDraft(drafts,id);
+  const status=running?'运行中':value.text||value.attachments.length?'草稿':'';
+  if(!status)return <MessageSquare size={14}/>;
+  const Icon=running?LoaderCircle:Pencil;
+  return <Icon size={14} className={running?'spin':undefined} role="img" aria-label={status}><title>{status}</title></Icon>;
 }
 
 function SideTask({detail,error,openFile}:{detail:NonNullable<WorkspaceView['sideDetail']>;error:(message:string)=>void;openFile:(path:string)=>Promise<void>}){

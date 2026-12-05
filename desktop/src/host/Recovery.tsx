@@ -22,7 +22,9 @@ export default function HostRecovery(){
     {!c.loading && !c.creationOpen && registry.resolve('workbench','main').some(item=>!item.plugin.builtin) && registry.inventory.modes?.some(item=>item.mode==='creation'&&item.enabled) && <button className="host-creation-toggle" onClick={()=>void c.enterCreation().catch(reason=>error(reason.message))}>创造模式</button>}
     <button className="host-recovery-toggle" aria-label="界面恢复与诊断" title="界面恢复与诊断" onClick={()=>setOpen(true)}><RefreshCw size={14}/></button>
     {pending&&<div className="query-pending" role="status">正在同步历史记录…</div>}
-    {notice&&<div className="notice host-notice" role="status"><span>{notice}</span><button className="icon-button" aria-label="关闭提示" onClick={()=>setNotice('')}><X size={15}/></button></div>}
+    {notice&&<div className="notice host-notice" role="status"><span>{typeof notice==='string'?notice:notice.text}</span>
+      {typeof notice!=='string'&&<button className="text-link" onClick={()=>{setNotice('');void c.switchConversation(notice.conversationId).catch(reason=>error(reason.message));}}>前往查看</button>}
+      <button className="icon-button" aria-label="关闭提示" onClick={()=>setNotice('')}><X size={15}/></button></div>}
     {failure&&<div className="service-error host-error" role="alert"><span>{failure}</span><button onClick={()=>setOpen(true)}>界面恢复</button><button onClick={()=>setFailure('')}>关闭提示</button></div>}
     {ask&&<Dialog title={ask.title} onClose={()=>{setAsk(null);ask.resolve(0);}}><p>{ask.detail}</p><div className="button-row">{ask.choices.map((choice,index)=><button key={choice} autoFocus={index===0} className={index===ask.choices.length-1?'primary':'secondary'} onClick={()=>{setAsk(null);ask.resolve(index);}}>{choice}</button>)}</div></Dialog>}
     {c.projectDialog && <ProjectDialog root={c.settings?.project_workspace_root}

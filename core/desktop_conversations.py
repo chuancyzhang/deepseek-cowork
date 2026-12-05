@@ -199,11 +199,14 @@ class ConversationActions:
                 raise ValueError("请选择同一工作区内可用的来源对话。")
             history = self.storage.get_messages(source_id)
             latest = self.store.latest_run(source_id)
-            if latest and latest["status"] != "completed":
+            answer = params.get("message_id")
+            if latest and latest["status"] != "completed" and (
+                not answer or latest["status"] in {"queued", "running", "stopping"}
+            ):
                 start = json.loads(latest["payload"]).get("message_id")
                 boundary = next((i for i, m in enumerate(history) if m["id"] == start), len(history))
                 history = history[:boundary]
-            answer = params.get("message_id") or next((m["id"] for m in reversed(history)
+            answer = answer or next((m["id"] for m in reversed(history)
                 if m["role"] == "assistant" and m.get("content") and not m.get("tool_calls")), None)
             if not answer:
                 raise ValueError("来源还没有完整回答。可清除来源，从空白上下文开始。")
@@ -814,13 +817,19 @@ class ConversationRuntime:
             return self.conversation(cid, before=p.get("before"), limit=p.get("limit", 80), compact=bool(p.get("display_window")),
                                      after=p.get("after"), around=p.get("around"), run_id=p.get("around_run"), restore_position=p.get("restore_position"))
         if method == "conversation.promote_sidebar":
-            if not self.storage.has_conversation(cid):
-                raise ValueError("对话不存在。")
-            with self.storage._connect() as db:
-                db.execute("""UPDATE conversations SET meta=json_set(json_remove(meta,'$.owner_conversation_id'),
-                    '$.sidebar_visibility','visible') WHERE id=? AND json_extract(meta,'$.sidebar_visibility')='workspace_only'
-                    AND NOT COALESCE(json_extract(meta,'$.archived'),0)""",(cid,))
-                self.storage.include_in_sidebar(db, cid)
+            with self.conversations.service.lock, self.storage._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute("SELECT meta FROM conversations WHERE id=?", (cid,)).fetchone()
+                if not row:
+                    raise ValueError("对话不存在。")
+                meta = json.loads(row["meta"])
+                if meta.get("archived"):
+                    raise ValueError("对话已归档，请先恢复后再移入左侧栏。")
+                if meta.get("sidebar_visibility") == "workspace_only":
+                    db.execute("""UPDATE conversations SET meta=json_set(json_remove(meta,'$.owner_conversation_id'),
+                        '$.sidebar_visibility','visible') WHERE id=?""", (cid,))
+                else:
+                    self.storage.include_in_sidebar(db, cid)
             self.publish({"event": "conversation_changed", "conversation_id": cid})
             return {"saved": True}
         if method == "conversation.rename":

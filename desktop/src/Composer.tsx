@@ -7,6 +7,19 @@ import ImageAttachments, {isImageAttachment} from './ImageAttachment';
 import {enterpriseExpertModel, enterpriseSource, useEnterpriseCapabilities, type EnterpriseCapabilityKind} from './enterpriseCapabilities';
 
 const call = <T = any,>(method: string, params?: any) => window.cowork.call<T>(method, params);
+export function CompactComposer({value,change,active,busy,disabled,submit,stop,attach,children}:{
+  value:import('./drafts').Draft;change:(v:import('./drafts').Draft)=>void;active:boolean;busy:boolean;disabled:boolean;
+  submit:()=>void;stop:()=>void;attach:()=>void;children:React.ReactNode;
+}){
+  const canSend=!disabled&&!busy&&Boolean(value.text.trim()||value.attachments.length);
+  return <div className="side-composer">{children}
+    {value.attachments.map(a=><button className="context-chip" key={a.path} title={'移除 '+a.name} onClick={()=>change({...value,attachments:value.attachments.filter(item=>item.path!==a.path)})}>{a.name}<X size={12}/></button>)}
+    <textarea autoFocus aria-label="侧边聊天消息" placeholder="输入问题…" value={value.text} onChange={e=>change({...value,text:e.target.value})} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();if(canSend)submit()}}}/>
+    <div><button className="icon-button" title="添加附件" disabled={busy} onClick={attach}><Paperclip size={16}/></button>
+      {active&&<button className="icon-button" title="停止当前回答" onClick={stop}><Square size={15}/></button>}
+      <button className="send-button" title={active?'补充消息':'发送'} disabled={!canSend} onClick={submit}><ArrowUp size={16}/></button></div>
+  </div>;
+}
 type Props = {
   useAction?: (id:string)=>Promise<void>;
   conversation: Conversation | null; conversations: Conversation[]; settings: Settings | null;

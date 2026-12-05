@@ -9,12 +9,15 @@ export function presentOpenedBrowser(store:HostStore,event:HostEvent,initial:()=
   if(event.event!=='browser_opened' || !cid || !event.run_id || !event.data?.tab_id)return false;
   const run=store.get<Record<string,Run>>('runs',{})[cid];
   if(run && run.id!==event.run_id)return false;
-  const key=store.sessionKey('workspaceView',cid),view=store.get<WorkspaceView>(key,initial);
-  if(view.browserPresentedRun===event.run_id)return false;
-  const show=cid===store.get('navigation:selected','') && store.get('navigation:route','chat')==='chat'
-    && !view.browserPresentationSuppressed && view.selected==='new';
-  store.set(key,{...view,browserPresentedRun:event.run_id,...(show?{selected:'workbench:'+event.data.tab_id}:{})});
-  if(show)store.set(store.sessionKey('workspaceOpen',cid),true);
+  const owner=event.owner_conversation_id||cid;
+  const key=store.sessionKey('workspaceView',owner),view=store.get<WorkspaceView>(key,initial);
+  const childRunKey=store.sessionKey('browserPresentedRun',cid);
+  if((owner===cid?view.browserPresentedRun:store.get(childRunKey,''))===event.run_id)return false;
+  const show=owner===store.get('navigation:selected','') && store.get('navigation:route','chat')==='chat'
+    && !view.browserPresentationSuppressed && (owner===cid?view.selected==='new':view.selected==='side:'+cid&&store.get(store.sessionKey('workspaceOpen',owner),false));
+  if(owner!==cid)store.set(childRunKey,event.run_id);
+  if(show||owner===cid)store.set(key,{...view,...(owner===cid?{browserPresentedRun:event.run_id}:{}),...(show?{selected:'workbench:'+event.data.tab_id}:{})});
+  if(show)store.set(store.sessionKey('workspaceOpen',owner),true);
   return show;
 }
 
@@ -77,7 +80,7 @@ export function receiveEvents(store:HostStore,batch:HostEvent[]) {
     const detached=store.get<Conversation|null>(store.sessionKey('current',id),null)?.has_newer;
     store.set<RuntimeEvent[]>(store.sessionKey('events',id),previous=>{
       const merged=mergeEvents(previous || [],events);
-      if (id===selected && (!detached || store.get(store.sessionKey('windowReads',id),0))) return merged;
+      if (store.get(store.sessionKey('sideReading',id),false) || id===selected && (!detached || store.get(store.sessionKey('windowReads',id),0))) return merged;
       // Reopening reads the durable run. Keep recent activity and pending controls for the overview.
       if (merged.length<=128) return merged;
       const tail=merged.slice(-96);

@@ -29,6 +29,23 @@ test('browser presentation opens once without overriding selection, closed panel
   assert.equal(presentOpenedBrowser(host,{...event,run_id:'old'},initial),false);
 });
 
+test('a side chat presents its own browser only while its tab is visible',()=>{
+  const host=new HostStore(),initial=()=>({selected:'new'});
+  const view=host.sessionKey('workspaceView','owner');
+  const event={event:'browser_opened',owner_conversation_id:'owner',conversation_id:'side',run_id:'one',data:{tab_id:'web'}};
+  host.set('navigation:selected','owner');
+  host.set(host.sessionKey('workspaceOpen','owner'),true);
+  host.set(view,{selected:'file:notes'});
+  assert.equal(presentOpenedBrowser(host,event,initial),false);
+  host.set(view,{selected:'side:side'});
+  assert.equal(presentOpenedBrowser(host,{...event,run_id:'two'},initial),true);
+  assert.equal(host.get(view).selected,'workbench:web');
+  host.set(view,{selected:'side:side'});
+  presentOpenedBrowser(host,{...event,conversation_id:'other'},initial);
+  assert.equal(presentOpenedBrowser(host,{...event,run_id:'two'},initial),false);
+  assert.equal(host.get('navigation:selected'),'owner');
+});
+
 test('media task state belongs to its conversation and newer events survive late snapshots',()=>{
   const host=new HostStore();host.set('navigation:selected','b');
   receiveConversation(host,'a',{id:'a',meta:{},media_tasks:[]});

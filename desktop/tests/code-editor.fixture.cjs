@@ -36,9 +36,20 @@ async function run(){
   await until('Boolean(document.querySelector("[aria-label=消息输入]"))');
   await input('保留这条原草稿');await read('document.querySelector(".chat-header-tools [aria-label=工作区]").click()');
   await until('Boolean(document.querySelector(".workspace"))');
-  assert.equal(await read('document.querySelectorAll(".workspace-bar [aria-label=打开任务],.workspace-bar [aria-label=打开子任务]").length'),0);
-  await until('document.querySelector(".workspace-start [aria-label=打开子任务]")');
+  assert.equal(await read('document.querySelectorAll(".workspace-bar [aria-label=打开运行详情],.workspace-bar [aria-label=打开子代理]").length'),0);
+  await until('document.querySelector(".workspace-start [aria-label=打开子代理]")');
   await snapshot('workspace-new','.workspace');
+  await click('侧边聊天');
+  await until('document.querySelector(".side-source select")');
+  await read('document.querySelector("[aria-label=清除继承来源]").click()');
+  await until('document.querySelector(".side-source")?.textContent.includes("继承上下文")');
+  await read(`(()=>{const el=document.querySelector(".side-composer textarea");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(el,"独立草稿");el.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+  await read('document.querySelector("[aria-label=\'关闭 新侧边聊天\']").click()');
+  await until('document.querySelector(".closed-side")');
+  await read('document.querySelector(".closed-side").click()');
+  await until('document.querySelector(".side-composer textarea")?.value==="独立草稿"');
+  assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'保留这条原草稿');
+  await read('document.querySelector("[aria-label=\'关闭 新侧边聊天\']").click()');
   const cid=(await rpc('app.bootstrap')).last_conversation,conversation=await rpc('conversation.get',{conversation_id:cid}),workspace=conversation.meta.workspace_dir;
   assert.ok(path.resolve(workspace).startsWith(path.resolve(process.env.COWORK_APP_DATA_DIR)),workspace);
   const contents={'Demo.java':'public class Demo {\r\n    public static void main(String[] args) {\r\n        System.out.println("你好");\r\n    }\r\n}\r\n',
@@ -179,6 +190,14 @@ async function run(){
     return res.end(JSON.stringify({data:['fixture','model-one','model-two','model-three'].map(id=>({id}))}));
   }let raw='';req.on('data',chunk=>raw+=chunk);req.on('end',()=>{
     const body=JSON.parse(raw);requests++;console.log('MEDIA_FIXTURE_REQUEST',body.model,requests);
+    const lastUser=body.messages.filter(message=>message.role==='user').at(-1);
+    const prompt=JSON.stringify(lastUser?.content||'');
+    if(prompt.includes('回滚条件')||prompt.includes('发布清单')){
+      res.writeHead(200,{'Content-Type':'text/event-stream'});
+      const content=prompt.includes('回滚条件')?'连续 5 分钟超过错误率阈值时触发回滚。':'发布清单已核对，可以继续确认回滚条件。';
+      res.end('data: '+JSON.stringify({choices:[{index:0,delta:{content},finish_reason:null}]})+'\n\ndata: '+JSON.stringify({choices:[{index:0,delta:{},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n');
+      return;
+    }
     if(body.model==='video-analysis'){analyses++;res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({choices:[{message:{content:'视频内容：本地验证完成。'}}]}));return;}
     const tools=body.messages.filter(message=>message.role==='tool');let name,args;
     if(!tools.length){name='tool_search';args={query:'multimedia video understand media_create'};}
@@ -204,6 +223,20 @@ async function run(){
     await click('继续任务');await until('document.querySelector(".chat-media-tasks")?.textContent.includes("已完成")');
     const complete=await rpc('media.tasks',{conversation_id:cid});assert.equal(complete.length,1);assert.equal(complete[0].id,pending.id);assert.equal(analyses,1);
     const original=await rpc('conversation.get',{conversation_id:cid});assert.equal(original.messages.filter(message=>message.role==='user').length,1);
+    await until('document.querySelector(".composer-right .send-button[title=发送消息]:disabled")',30000);
+    await input('核对发布清单。');await read('document.querySelector(".send-button").click()');
+    await until('[...document.querySelectorAll("article")].some(el=>el.innerText.includes("发布清单已核对")&&el.querySelector("[title=从此轮开侧边聊天]"))',30000);
+    await read('[...document.querySelectorAll("article")].find(el=>el.innerText.includes("发布清单已核对")).querySelector("[title=从此轮开侧边聊天]").click()');
+    await until('document.querySelector(".side-source select")');
+    await read(`(()=>{const el=document.querySelector(".side-composer textarea");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(el,"确认回滚条件");el.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+    await read('document.querySelector(".side-composer .send-button").click()');
+    await until('document.querySelector(".side-feed")?.innerText.includes("连续 5 分钟超过错误率阈值")',30000);
+    assert.ok(await read('Boolean(document.querySelector(".side-origin summary"))'));
+    assert.equal((await rpc('conversation.get',{conversation_id:cid})).messages.filter(m=>m.role==='user').length,2);
+    await snapshot('side-chat-live','.main-shell');
+    await click('移入左侧栏');
+    await until('!document.querySelector(".side-chat")');
+    await read('document.querySelector("[title=收起工作区]").click()');
     await snapshot('multimedia-chat');
     await openMedia();
     assert.equal(await read('document.querySelector("[aria-label=视频理解模型]").value.includes("video-analysis")'),true);
@@ -220,6 +253,8 @@ async function run(){
     const spare=await rpc('settings.save_model',{name:'备用服务',model_name:'spare',api_key:'spare-fixture-key',base_url:localBase});
     await rpc('settings.select_model',{model_id:updated.selected_model_id});
     window.setSize(960,760);window.webContents.setZoomFactor(1.25);
+    await until('window.innerWidth <= 768');
+    await read('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
     await openSettings();await click('模型与服务');
     await until('[...document.querySelectorAll(".model-service h3")].some(el=>el.textContent==="本地验证")');
     await read('document.querySelector(\'[aria-label="编辑服务 本地验证"]\').click()');await click('获取模型');

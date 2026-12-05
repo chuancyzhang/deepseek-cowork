@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, BookOpen, Check, ChevronDown, ChevronRight, FileDiff, FileText, Folder, Globe, ListChecks, Maximize2, MessageSquare, Minimize2, Pin, PinOff, Plus, RefreshCw, Search, Terminal, Users, X } from 'lucide-react';
-import type { Conversation, FileSession, TurnFile } from './types';
+import type { Conversation, FileSession, Run, TurnFile } from './types';
+import {isActive} from './runtime';
 import WorkspaceFolder from './WorkspaceFolder';
 import {folderLabel} from './projects';
 import PluginSlot from './plugins/PluginSlot';
@@ -10,13 +11,16 @@ import TerminalWorkspace from './TerminalWorkspace';
 import ReviewWorkspace from './ReviewWorkspace';
 import {reviewTitle, type ReviewEdit} from './reviews';
 import TaskWorkspace, { type TaskView } from './TaskWorkspace';
-import {agentStatuses} from './subagents';
+import {useHost} from './host/context';
+import SideChat,{type SideControls} from './SideChat';
+import {newSideTab,showSideTab,updateSideTabs,type SideTab} from './sideChats';
 
 const call = <T = any,>(method: string, params?: any) => window.cowork.call<T>(method, params);
-export type WorkbenchTab = { id: string; kind: string; title: string; cwd: string; url?: string; owner: string; control_revision: number; status: string };
-export type WorkspaceView = { selected: string; newOpen: boolean; filesOpen: boolean; filesPinned: boolean; tasksOpen: boolean; tasksPinned: boolean; fileQuery: string; task: TaskView; agentsOpen?: boolean; agents?: TaskView; width?: number; changesOpen?: boolean; fileHistory?: {files: TurnFile[]; selected: string}; libraryOpen?: boolean; reviewOpen?: string[]; reviewClosed?: string[]; reviewEdits?: Record<string, ReviewEdit>; browserPresentedRun?: string; browserPresentationSuppressed?: boolean };
+export type WorkbenchTab = { conversation_id?:string; id: string; kind: string; title: string; cwd: string; url?: string; owner: string; control_revision: number; status: string };
+export type WorkspaceView = { sideTabs?:SideTab[]; sideDetail?:{id:string;section:"calls"|"agents";callId?:string;runId?:string}; sideReviews?:{cid:string;id:string}[]; selected: string; newOpen: boolean; filesOpen: boolean; filesPinned: boolean; tasksOpen: boolean; tasksPinned: boolean; fileQuery: string; task: TaskView; agentsOpen?: boolean; agents?: TaskView; width?: number; changesOpen?: boolean; fileHistory?: {files: TurnFile[]; selected: string}; libraryOpen?: boolean; reviewOpen?: string[]; reviewClosed?: string[]; reviewEdits?: Record<string, ReviewEdit>; browserPresentedRun?: string; browserPresentationSuppressed?: boolean };
 export const emptyWorkspace = (): WorkspaceView => ({ selected: 'new', newOpen: false, filesOpen: false, filesPinned: false, tasksOpen: false, tasksPinned: false, fileQuery: '', task: { section: 'calls' } });
 type Props = {
+  sideControls:SideControls;
   conversation: Conversation; value: WorkspaceView; change: (value: Partial<WorkspaceView>) => void;
   expanded: boolean; expand: () => void; close: () => void; obscured: boolean; dark: boolean;
   editors: { file: FileSession; text: string; saved: string }[]; fileTree: any; fileContent: ReactNode; libraryContent: ReactNode;
@@ -31,23 +35,48 @@ type Props = {
 export default function Workspace(props: Props) {
   const { conversation, value, change, expanded, editors, error } = props;
   const cid = conversation.id;
+  const host=useHost(), sideTabs=value.sideTabs||[], sideTab=sideTabs.find(t=>'side:'+t.id===value.selected);
+  const [runs]=useHostField<Record<string,Run>>('runs',{});
+  const [shellMenu,setShellMenu]=useState(false);
+  const [sideRetry,setSideRetry]=useState(0);
+  useEffect(()=>{
+    let active=true,seq=0;
+    async function read(){
+      const version=++seq;
+      try{
+        const saved=await call<{id:string;title:string}[]>('conversation.side_list',{conversation_id:cid});
+        if(!active||version!==seq)return;
+        updateSideTabs(host,cid,view=>{
+          const tabs=(view.sideTabs||[]).filter(t=>!t.created||saved.some(s=>s.id===t.id)).map(t=>{
+            const record=saved.find(s=>s.id===t.id);
+            return record?{...t,...record,created:true}:t;
+          });
+          for(const record of saved)if(!tabs.some(t=>t.id===record.id))tabs.push({...record,created:true,closed:true});
+          return {sideTabs:tabs,...(view.selected.startsWith('side:')&&!tabs.some(t=>'side:'+t.id===view.selected)?{selected:'new',newOpen:true}:{})};
+        });
+      }catch(e){if(active)setLoadError((e as Error).message)}
+    }
+    void read();
+    const off=window.cowork.onEvents(batch=>{if(batch.some(e=>e.event==='service_reconnected'||e.event==='conversation_list_changed'||e.event==='conversation_changed'&&e.conversation_id===cid))void read()});
+    return ()=>{active=false;off()};
+  },[host,cid,sideRetry]);
   const roots: string[] = conversation.meta.workspace_roots || [];
   const multi = roots.length > 1;
   const [tabs, setTabs] = useState<WorkbenchTab[]>([]), [profiles, setProfiles] = useState<{id: string; name: string}[]>([]);
   const reviews = conversation.reviews || [];
-  const [address, setAddress] = useHostField('workspace:'+cid+':address',''), [shell, setShell] = useHostField('workspace:'+cid+':shell',''), [busy, setBusy] = useState(false), [loadError, setLoadError] = useState('');
+  const [address, setAddress] = useHostField('workspace:'+cid+':address',''), [busy, setBusy] = useState(false), [loadError, setLoadError] = useState('');
   const root = useRef<HTMLElement>(null), alive = useRef(true);
   const [tabsOpen, setTabsOpen] = useState(false), [tabQuery, setTabQuery] = useState('');
   const tabPicker = useRef<HTMLDivElement>(null), tabTrigger = useRef<HTMLButtonElement>(null);
   const current = useRef(props); current.current = props;
   const refresh = useCallback(async () => {
-    try { const result = await call('workbench.list', { conversation_id: cid }); if (alive.current) { setTabs(result.tabs); setLoadError(''); } }
+    try { const result = await call('workbench.list', { conversation_id: cid,include_side_chats:true }); if (alive.current) { setTabs(result.tabs); setLoadError(''); } }
     catch (failure) { if (alive.current) setLoadError((failure as Error).message); }
   }, [cid]);
   useEffect(() => {
     alive.current = true; void refresh();
     void call('workbench.profiles', { conversation_id: cid }).then(value => { if (alive.current) setProfiles(value); }).catch(failure => { if (alive.current) setLoadError(failure.message); });
-    const unsubscribe = window.cowork.onEvents(events => { if (events.some(event => event.event === 'service_reconnected' || event.event === 'workbench_changed' && event.conversation_id === cid)) void refresh(); });
+    const unsubscribe = window.cowork.onEvents(events => { if (events.some(event => event.event === 'service_reconnected' || event.event === 'workbench_changed' && (event.conversation_id === cid || event.owner_conversation_id === cid) || event.event==='conversation_list_changed')) void refresh(); });
     return () => { alive.current = false; unsubscribe(); };
   }, [cid, refresh]);
   useEffect(() => {
@@ -100,10 +129,10 @@ export default function Workspace(props: Props) {
     reveal();const observer=new ResizeObserver(reveal);observer.observe(list);
     return()=>observer.disconnect();
   },[value.selected,expanded,editors.length,tabs.length,value.tasksPinned,value.agentsOpen,value.newOpen]);
-  async function openNative(kind: 'web' | 'terminal') {
+  async function openNative(kind: 'web' | 'terminal', profile='') {
     setBusy(true);
     try {
-      const result = await call(kind === 'web' ? 'browser.open' : 'workbench.open', { conversation_id: cid, ...(kind === 'web' ? {url: address} : {shell}) });
+      const result = await call(kind === 'web' ? 'browser.open' : 'workbench.open', { conversation_id: cid, ...(kind === 'web' ? {url: address} : {shell:profile}) });
       if (result.ok === false) throw new Error(result.error);
       if (!alive.current) return;
       await refresh(); change({ selected: 'workbench:' + result.tab.id, newOpen: false });
@@ -112,14 +141,18 @@ export default function Workspace(props: Props) {
   async function closeNative(tab: WorkbenchTab) {
     if (tab.kind === 'terminal' && await props.confirm('关闭终端？', '此终端及其启动的进程将结束。', ['取消', '关闭终端']) !== 1) return;
     try {
-      await call(tab.kind === 'web' ? 'browser.close' : 'workbench.close', { conversation_id: cid, tab_id: tab.id });
+      await call(tab.kind === 'web' ? 'browser.close' : 'workbench.close', { conversation_id: tab.conversation_id||cid, tab_id: tab.id });
       if (!alive.current) return;
       await refresh();
       if (current.current.value.selected === 'workbench:' + tab.id) change({ selected: 'new', newOpen: false });
     } catch (failure) { error((failure as Error).message); }
   }
+  const sideReview=value.sideReviews?.find(r=>value.selected==='side-review:'+r.id);
+  function openSideReview(source:string,id:string){
+    updateSideTabs(host,cid,view=>({sideReviews:[...(view.sideReviews||[]).filter(r=>r.id!==id),{cid:source,id}],selected:'side-review:'+id}));
+  }
   async function navigate(action: () => void) {
-    try {if (selectedReview) await props.preserve(); if (alive.current) action();}
+    try {if (selectedReview || sideReview) await props.preserve(); if (alive.current) action();}
     catch (failure) {error((failure as Error).message);}
   }
   function tabButton(id: string, name: string, icon: ReactNode, select: () => void, close?: () => void) {
@@ -131,32 +164,27 @@ export default function Workspace(props: Props) {
   type TabItem = {id:string;name:string;detail?:string;icon:ReactNode;select:()=>void;close?:()=>void};
   const returnToWorkspace = {selected:'new',newOpen:false};
   const contentTabs: TabItem[] = [
-    ...(value.tasksPinned ? [{id:'tasks',name:'任务',icon:<ListChecks size={14}/>,select:()=>change({selected:'tasks'}),close:()=>change({tasksPinned:false,...(showTasks ? returnToWorkspace : {})})}] : []),
-    ...(value.agentsOpen ? [{id:'agents',name:'子任务',icon:<Users size={14}/>,select:()=>change({selected:'agents'}),close:()=>change({agentsOpen:false,...(showAgents ? returnToWorkspace : {})})}] : []),
+    ...(value.sideDetail?[{id:'side-detail',name:value.sideDetail.section==='agents'?'子代理':'运行详情',icon:<ListChecks size={14}/>,select:()=>change({selected:'side-detail'}),close:()=>change({sideDetail:undefined,...(value.selected==='side-detail'?returnToWorkspace:{})})}]:[]),
+    ...(value.sideReviews||[]).map(r=>({id:'side-review:'+r.id,name:'审阅',icon:<FileText size={14}/>,select:()=>openSideReview(r.cid,r.id),close:()=>change({sideReviews:value.sideReviews?.filter(item=>item.id!==r.id),...(sideReview?.id===r.id?returnToWorkspace:{})})})),
+    ...sideTabs.filter(t=>!t.closed).map(t=>({id:'side:'+t.id,name:t.title,icon:<MessageSquare size={14}/>,select:()=>change({selected:'side:'+t.id}),close:()=>updateSideTabs(host,cid,view=>{
+      const draft=props.sideControls.drafts.get(t.id);
+      const retain=t.created||draft.value.text||draft.value.attachments.length||draft.pending||t.answerId||t.sourceId!==cid||host.get(host.sessionKey('sideBusy',t.id),false);
+      return {sideTabs:view.sideTabs?.flatMap(item=>item.id!==t.id?[item]:retain?[{...item,closed:true}]:[]),...(view.selected==='side:'+t.id?{selected:'new',newOpen:true}:{})};
+    })})),
+    ...(value.tasksPinned ? [{id:'tasks',name:'运行详情',icon:<ListChecks size={14}/>,select:()=>change({selected:'tasks'}),close:()=>change({tasksPinned:false,...(showTasks ? returnToWorkspace : {})})}] : []),
+    ...(value.agentsOpen ? [{id:'agents',name:'子代理',icon:<Users size={14}/>,select:()=>change({selected:'agents'}),close:()=>change({agentsOpen:false,...(showAgents ? returnToWorkspace : {})})}] : []),
     ...(value.changesOpen ? [{id:'changes',name:'变更',icon:<FileDiff size={14}/>,select:props.openChanges,close:()=>change({changesOpen:false,...(value.selected==='changes'?returnToWorkspace:{})})}] : []),
     ...(value.fileHistory ? [{id:'file-history',name:'文件记录',icon:<FileDiff size={14}/>,select:()=>change({selected:'file-history'}),close:()=>change({fileHistory:undefined,...(value.selected==='file-history'?returnToWorkspace:{})})}] : []),
     ...(value.libraryOpen ? [{id:'library',name:'资料库',icon:<BookOpen size={14}/>,select:()=>change({selected:'library'}),close:()=>change({libraryOpen:false,...(value.selected==='library'?returnToWorkspace:{})})}] : []),
     ...openReviews.map(item=>({id:'review:'+item.id,name:reviewTitle(item),icon:<FileText size={14}/>,select:()=>props.openReview(item.id),close:()=>change({reviewOpen:(value.reviewOpen||[]).filter(id=>id!==item.id),reviewClosed:[...new Set([...(value.reviewClosed||[]),item.id])],...(selectedReview===item.id?returnToWorkspace:{})})})),
     ...editors.map(editor=>({id:'file:'+editor.file.path,name:(multi ? folderLabel(editor.file.path, editors.map(item => item.file.path)) : editor.file.name)+(editor.text!==editor.saved ? ' •' : ''),detail:editor.file.path,icon:<FileText size={14}/>,select:()=>void props.selectFile(editor.file.path),close:()=>void props.closeFile(editor.file.path)})),
-    ...tabs.map(tab=>({id:'workbench:'+tab.id,name:tab.title,detail:tab.kind==='web'?tab.url:tab.cwd,icon:tab.kind==='web'?<Globe size={14}/>:<Terminal size={14}/>,select:()=>{change({selected:'workbench:'+tab.id});void call('workbench.activate',{conversation_id:cid,tab_id:tab.id}).catch(failure=>error(failure.message));},close:()=>void closeNative(tab)})),
+    ...tabs.map(tab=>({id:'workbench:'+tab.id,name:tab.title,detail:tab.kind==='web'?tab.url:tab.cwd,icon:tab.kind==='web'?<Globe size={14}/>:<Terminal size={14}/>,select:()=>{change({selected:'workbench:'+tab.id});void call('workbench.activate',{conversation_id:tab.conversation_id||cid,tab_id:tab.id}).catch(failure=>error(failure.message));},close:()=>void closeNative(tab)})),
   ];
   const fallbackTab = contentTabs[0];
   useEffect(() => {
     if (fallbackTab && (value.selected === 'empty' || value.selected === 'new' && !value.newOpen)) fallbackTab.select();
   }, [fallbackTab, value.selected, value.newOpen]);
   const showNew = !contentTabs.length || value.selected === 'new' && value.newOpen;
-  const [startAgents,setStartAgents]=useState<{status:string}[]|null>(null),[startError,setStartError]=useState(''),[startRevision,setStartRevision]=useState(0);
-  useEffect(()=>{
-    if(!showNew)return;
-    let active=true,timer:ReturnType<typeof setTimeout>;
-    setStartAgents(null);setStartError('');
-    const update=async()=>{try{const agents=await call<{status:string}[]>('agent.list',{conversation_id:cid});if(!active)return;setStartAgents(agents);setStartError('');if(['running','queued','stopping'].includes(conversation.run?.status||'')||agents.some(item=>['running','queued','stopping'].includes(item.status)))timer=setTimeout(update,2000);}catch(failure){if(active)setStartError((failure as Error).message);}};
-    void update();return()=>{active=false;clearTimeout(timer);};
-  },[showNew,cid,conversation.run?.id,conversation.run?.status,startRevision]);
-  const activeAgents=startAgents?.filter(item=>['running','queued','stopping'].includes(item.status)).length||0;
-  const completedAgents=startAgents?.filter(item=>item.status==='completed').length||0;
-  const failedAgents=startAgents?.filter(item=>['failed','incomplete'].includes(item.status)).length||0;
-  const agentSummary=startAgents===null?'':startAgents.length?[activeAgents?`${activeAgents} 项进行中`:'',failedAgents?`${failedAgents} 项未完成`:'',completedAgents?`${completedAgents} 项已完成`:''].filter(Boolean).join(' · '):'';
   function openTaskTab(agents=false){void navigate(()=>{change({selected:agents?'agents':'tasks',...(agents?{agentsOpen:true}:{tasksPinned:true,tasksOpen:false}),...(!value.filesPinned?{filesOpen:false}:{})});requestAnimationFrame(()=>root.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected=true]')?.focus());});}
   const activeTab = !contentTabs.length && !(expanded && value.selected === 'conversation') ? 'new' : value.selected;
   const tabItems: TabItem[] = [
@@ -199,14 +227,35 @@ export default function Workspace(props: Props) {
         {!props.fileTree.files.length && <div className="empty-workspace"><Folder size={28}/><h3>还没有文件</h3><p>在对话中创建文件后，它们会显示在这里。</p></div>}
       </aside></PluginSlot>}
       <div className="workspace-content" hidden={expanded && value.selected === 'conversation'}>
-        {loadError && <div className="inline-error" role="alert">{loadError}<button onClick={() => void refresh()}>重试</button></div>}
-        {selectedReview ? <ReviewWorkspace key={cid + ':' + selectedReview} cid={cid} id={selectedReview} conversation={conversation} edit={value.reviewEdits?.[selectedReview]} change={edit=>change({reviewEdits:{...value.reviewEdits,[selectedReview]:edit}})} openReview={props.openReview} openFile={props.openFile} register={props.registerEditorFlush} confirm={props.confirm} saved={()=>void props.refreshFiles()}/> : value.selected === 'file-history' && value.fileHistory ? props.historyContent : value.selected === 'library'  && value.libraryOpen ? <div className="workspace-library">{props.libraryContent}</div> : showAgents ? agentContent : showTasks ? taskContent : value.selected === 'changes' && value.changesOpen ? props.changesContent : fileSelected ? props.fileContent : selectedTab?.kind === 'terminal' ? <PluginSlot kind="panel" target="terminal" scope={{conversationId:cid,tabId:selectedTab.id}}><TerminalWorkspace key={selectedTab.id} cid={cid} tab={selectedTab} dark={props.dark} error={error} refresh={refresh}/></PluginSlot> : selectedTab?.kind === 'web' ? <PluginSlot kind="panel" target="browser" scope={{conversationId:cid,tabId:selectedTab.id}}><BrowserWorkspace key={selectedTab.id} cid={cid} tab={selectedTab} obscured={props.obscured || floating || tabsOpen} error={error} refresh={refresh}/></PluginSlot> : <div className="workspace-start">
-          <div className="workspace-start-tasks"><button className="workspace-start-entry" aria-label="打开任务" onClick={()=>openTaskTab()}><ListChecks size={18}/><span>任务</span><small>{agentStatuses[conversation.run?.status||'']||''}</small><ChevronRight size={16}/></button><button className="workspace-start-entry" aria-label="打开子任务" onClick={()=>openTaskTab(true)}><Users size={18}/><span>子任务</span><small>{agentSummary}</small><ChevronRight size={16}/></button>{startError&&<div className="inline-error" role="alert">子任务状态读取失败：{startError}<button onClick={()=>setStartRevision(value=>value+1)}>重试</button></div>}</div>
+        {loadError && <div className="inline-error" role="alert">{loadError}<button onClick={() => {setSideRetry(n=>n+1);void refresh()}}>重试</button></div>}
+        {sideTab ? <SideChat key={sideTab.id} owner={conversation} tab={sideTab} controls={props.sideControls} openFile={props.openFile} confirm={props.confirm} error={error}
+          onTask={(id,agent,callId,runId)=>change({selected:'side-detail',sideDetail:{id,section:agent?'agents':'calls',callId,runId}})}
+          onReview={id=>openSideReview(sideTab.id,id)}/>
+          : value.selected==='side-detail'&&value.sideDetail ? <SideTask key={value.sideDetail.id+value.sideDetail.section} detail={value.sideDetail} error={error} openFile={props.openFile}/>
+          : sideReview ? <ReviewWorkspace key={sideReview.cid+sideReview.id} cid={sideReview.cid} id={sideReview.id} conversation={host.get<Conversation|null>(host.sessionKey('current',sideReview.cid),null)||{id:sideReview.cid,title:'侧边聊天',meta:{},updated_at:0}} edit={value.reviewEdits?.[sideReview.id]} change={edit=>change({reviewEdits:{...value.reviewEdits,[sideReview.id]:edit}})} openReview={id=>openSideReview(sideReview.cid,id)} openFile={props.openFile} register={props.registerEditorFlush} confirm={props.confirm} saved={()=>void props.refreshFiles()}/>
+          : selectedReview ? <ReviewWorkspace key={cid + ':' + selectedReview} cid={cid} id={selectedReview} conversation={conversation} edit={value.reviewEdits?.[selectedReview]} change={edit=>change({reviewEdits:{...value.reviewEdits,[selectedReview]:edit}})} openReview={props.openReview} openFile={props.openFile} register={props.registerEditorFlush} confirm={props.confirm} saved={()=>void props.refreshFiles()}/> : value.selected === 'file-history' && value.fileHistory ? props.historyContent : value.selected === 'library'  && value.libraryOpen ? <div className="workspace-library">{props.libraryContent}</div> : showAgents ? agentContent : showTasks ? taskContent : value.selected === 'changes' && value.changesOpen ? props.changesContent : fileSelected ? props.fileContent : selectedTab?.kind === 'terminal' ? <PluginSlot kind="panel" target="terminal" scope={{conversationId:selectedTab.conversation_id||cid,tabId:selectedTab.id}}><div className="terminal-profile-bar"><button aria-expanded={shellMenu} onClick={()=>setShellMenu(!shellMenu)}>使用其他 Shell 新建</button>{shellMenu&&profiles.map(p=><button key={p.id} onClick={()=>{setShellMenu(false);void openNative('terminal',p.id)}}>{p.name}</button>)}</div><TerminalWorkspace key={selectedTab.id} cid={selectedTab.conversation_id||cid} tab={selectedTab} dark={props.dark} error={error} refresh={refresh}/></PluginSlot> : selectedTab?.kind === 'web' ? <PluginSlot kind="panel" target="browser" scope={{conversationId:selectedTab.conversation_id||cid,tabId:selectedTab.id}}><BrowserWorkspace key={selectedTab.id} cid={selectedTab.conversation_id||cid} tab={selectedTab} obscured={props.obscured || floating || tabsOpen} error={error} refresh={refresh}/></PluginSlot> : <div className="workspace-start">
+          <div className="workspace-dock">
+            <button disabled={!!conversation.meta.team_space_required} title={conversation.meta.team_space_required?'团队空间暂不支持侧边聊天':'侧边聊天'} onClick={()=>newSideTab(host,cid)}><MessageSquare/><span>侧边聊天</span></button>
+            <button aria-label="打开运行详情" onClick={()=>openTaskTab()}><ListChecks/><span>运行详情</span></button>
+            <button aria-label="打开子代理" onClick={()=>openTaskTab(true)}><Users/><span>子代理</span></button>
+            <button onClick={()=>void props.createDocument()}><FileText/><span>新建页面</span></button>
+            <button disabled={busy} onClick={()=>void openNative('terminal')}><Terminal/><span>终端</span></button>
+          </div>
           <form className="new-page-address" onSubmit={event=>{event.preventDefault();void openNative('web');}}><Globe size={17}/><input id={'address-'+cid} aria-label="新网页地址" placeholder="输入网址" value={address} onChange={event=>setAddress(event.target.value)}/><button className="icon-button" title="打开网页" disabled={!address.trim()||busy}><ChevronRight size={17}/></button></form>
-          <button className="workspace-start-entry" onClick={()=>void props.createDocument()}><FileText size={18}/><span>新增页面</span><ChevronRight size={16}/></button>
-          <section className="workspace-start-row"><div><Terminal size={18}/><span>终端</span></div><div className="workspace-terminal-choice"><select aria-label="新终端类型" value={shell} onChange={event=>setShell(event.target.value)}><option value="">默认终端</option>{profiles.map(profile=><option key={profile.id} value={profile.id}>{profile.name}</option>)}</select><button className="secondary" disabled={busy} onClick={()=>void openNative('terminal')}>打开终端</button></div></section>
+          {sideTabs.filter(t=>t.closed).map(t=>{
+            const draft=props.sideControls.drafts.get(t.id).value;
+            const status=isActive(runs[t.id]?.status)?'运行中':draft.text||draft.attachments.length?'草稿':'';
+            return <button key={t.id} className="closed-side" onClick={()=>showSideTab(host,cid,t)}><MessageSquare size={14}/>{t.title}<small>{status}</small></button>;
+          })}
         </div>}
       </div>
     </div>
   </section>;
+}
+
+function SideTask({detail,error,openFile}:{detail:NonNullable<WorkspaceView['sideDetail']>;error:(message:string)=>void;openFile:(path:string)=>Promise<void>}){
+  const [conversation,setConversation]=useState<Conversation|null>(null),[task,setTask]=useState<TaskView>(detail);
+  useEffect(()=>{let active=true;call<Conversation>('conversation.get',{conversation_id:detail.id,display_window:true}).then(c=>{if(active)setConversation(c)}).catch(e=>{if(active)error(e.message)});return()=>{active=false}},[detail.id,error]);
+  useEffect(()=>setTask(detail),[detail]);
+  return conversation?<TaskWorkspace cid={detail.id} conversation={conversation} value={task} change={p=>setTask(t=>({...t,...p}))} openFile={openFile} error={error}/>:<div className="loading">正在打开…</div>;
 }

@@ -29,7 +29,7 @@ PREFERENCE_KEYS = frozenset({"selected_model_id", "selected_skill_names", "conve
 class ConversationActions:
     methods = frozenset({"project.list", "project.save", "project.edit", "project.folder", "project.archive", "project.restore", "conversation.search",
         "conversation.pin", "conversation.restore", "conversation.delete", "conversation.preferences", "conversation.export",
-        "conversation.reference", "conversation.branch", "history.prepare", "history.edit", "history.delete", "history.undo",
+        "conversation.reference", "conversation.branch", "conversation.side_open", "conversation.side_list", "conversation.location", "history.prepare", "history.edit", "history.delete", "history.undo",
         "agent.list", "agent.get", "agent.send", "agent.stop", "agent.resume", "conversation.workspace", "task.inspect", "task.output", "task.context", "visualization.get", "visualization.state"})
 
     def __init__(self, service):
@@ -170,6 +170,86 @@ class ConversationActions:
             "messages": self.storage.get_messages(cid), "timeline": record["meta"].get("ui_timeline_v1", []),
             "running": any(run["conversation_id"] == cid for run in self.store.active_runs())}
 
+    def side_list(self, owner):
+        with self.storage._connect() as db:
+            rows = db.execute("""SELECT id,title,meta FROM conversations
+                WHERE json_extract(meta,'$.owner_conversation_id')=?
+                AND NOT COALESCE(json_extract(meta,'$.archived'),0) ORDER BY updated_at DESC""", (owner,))
+            return [{"id": row["id"], "title": row["title"]} for row in rows]
+
+    def open_side(self, owner_id, params):
+        from core.conversation_actions import clone_branch, retain_branch_text_history
+        owner = self.record(owner_id)["meta"]
+        if owner.get("team_space_required") or owner.get("archived") or owner.get("owner_conversation_id"):
+            raise ValueError("请从可用的个人主对话打开侧边聊天。")
+        draft = uuid.UUID(params["draft_id"]).hex
+        existing = self.storage.get_conversation_record(draft)
+        if existing:
+            if existing["meta"].get("owner_conversation_id") != owner_id or existing["meta"].get("archived"):
+                raise ValueError("这个侧边聊天已移动或删除。")
+            return {"id": draft}
+        source_id = params.get("source_id")
+        messages, meta = [], {}
+        if source_id:
+            source = self.record(source_id)
+            source_meta = source["meta"]
+            if (source_meta.get("team_space_required") or source_meta.get("archived")
+                    or source_meta.get("owner_conversation_id")
+                    or self.service.workspace(source_id) != self.service.workspace(owner_id)):
+                raise ValueError("请选择同一工作区内可用的来源对话。")
+            history = self.storage.get_messages(source_id)
+            latest = self.store.latest_run(source_id)
+            if latest and latest["status"] != "completed":
+                start = json.loads(latest["payload"]).get("message_id")
+                boundary = next((i for i, m in enumerate(history) if m["id"] == start), len(history))
+                history = history[:boundary]
+            answer = params.get("message_id") or next((m["id"] for m in reversed(history)
+                if m["role"] == "assistant" and m.get("content") and not m.get("tool_calls")), None)
+            if not answer:
+                raise ValueError("来源还没有完整回答。可清除来源，从空白上下文开始。")
+            messages, meta = clone_branch(history, source_meta, draft, source_id, source["title"], answer)
+            retain_branch_text_history(messages)
+            meta["side_snapshot"] = {"title": source["title"], "message_id": answer,
+                "captured_at": int(time.time()), "count": len(messages), "excerpt": str(messages[-1].get("content") or "")[:400],
+                "turn": sum(m["role"] == "user" and not (m.get("meta") or {}).get("same_turn_guidance") for m in messages)}
+        for key in ("workspace_dir", "workspace_path", "workspace_roots", "workspace_source", "selected_model_id", "selected_skill_names"):
+            if key in owner:
+                meta[key] = copy.deepcopy(owner[key])
+        meta.setdefault("workspace_dir", str(self.service.workspace(owner_id)))
+        meta.update(owner_conversation_id=owner_id, sidebar_visibility="workspace_only", desktop=True)
+        self.storage.create_branch_conversation(draft, messages, title=str(params.get("title") or "侧边聊天")[:60], meta=meta)
+        log.info("side_conversation_created owner=%s session=%s source=%s", owner_id, draft, source_id)
+        self.service.publish({"event":"conversation_changed","conversation_id":owner_id})
+        return {"id": draft}
+
+    def family_visibility(self, cid, action):
+        with self.service.lock, self.storage._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("""SELECT id,meta FROM conversations WHERE id=? OR
+                json_extract(meta,'$.owner_conversation_id')=?""", (cid, cid)).fetchall()
+            if not any(row["id"] == cid for row in rows):
+                raise ValueError("对话不存在。")
+            for row in rows:
+                meta = json.loads(row["meta"])
+                child = row["id"] != cid
+                if action == "restore":
+                    if child and meta.get("hidden_with_owner") != cid:
+                        continue
+                    meta.pop("hidden_with_owner", None)
+                    meta.update(archived=False, deleted_at=None)
+                else:
+                    if child and meta.get("archived") and not meta.get("hidden_with_owner"):
+                        continue
+                    self.idle(row["id"])
+                    meta["archived"] = True
+                    if child:
+                        meta["hidden_with_owner"] = cid
+                    if action == "delete":
+                        meta["deleted_at"] = int(time.time())
+                db.execute("UPDATE conversations SET meta=? WHERE id=?", (json.dumps(meta, ensure_ascii=False),row["id"]))
+        self.service.publish({"event":"conversation_list_changed","conversation_id":cid})
+        return {"saved":True,"meta":self.storage.get_conversation_meta(cid)}
+
     def guard(self, cid):
         self.idle(cid)
         record = self.record(cid)
@@ -298,6 +378,16 @@ class ConversationActions:
 
     def dispatch(self, method, p):
         cid = str(p.get("conversation_id") or "")
+        if method == "conversation.side_list":
+            return self.side_list(cid)
+        if method == "conversation.location":
+            meta = self.record(cid)["meta"]
+            return {"owner_conversation_id":meta.get("owner_conversation_id"), "archived":bool(meta.get("archived"))}
+        if method == "conversation.side_open":
+            with self.service.lock:
+                return self.open_side(cid,p)
+        if method in {"conversation.restore","conversation.delete"}:
+            return self.family_visibility(cid, method.split(".")[1])
         if method == "conversation.workspace":
             with self.service.lock:
                 self.idle(cid)
@@ -371,18 +461,13 @@ class ConversationActions:
             order = {cid: idx for idx, cid in enumerate(dict.fromkeys(identities))}
             records.sort(key=lambda row: (row["meta"].get("sidebar_visibility") == "schedule_only", order[row["id"]]))
             return self.store.summarize_conversations(records[:min(200, max(1, int(p.get("limit", 50))))])
-        if method in {"conversation.pin", "conversation.restore", "conversation.delete", "conversation.preferences"}:
+        if method in {"conversation.pin", "conversation.preferences"}:
             with self.service.lock:
                 record = self.record(cid)
                 if method == "conversation.pin":
                     patch = {"pinned": bool(p.get("pinned"))}
                     if patch["pinned"] and record["meta"].get("sidebar_visibility") == "schedule_only":
                         patch["sidebar_visibility"] = "visible"
-                elif method == "conversation.restore":
-                    patch = {"archived": False, "deleted_at": None}
-                elif method == "conversation.delete":
-                    self.idle(cid)
-                    patch = {"archived": True, "deleted_at": int(time.time())}
                 else:
                     patch = {key: copy.deepcopy(value) for key, value in p.get("value", {}).items() if key in PREFERENCE_KEYS}
                     if "append_knowledge_refs" in p:
@@ -732,6 +817,9 @@ class ConversationRuntime:
             if not self.storage.has_conversation(cid):
                 raise ValueError("对话不存在。")
             with self.storage._connect() as db:
+                db.execute("""UPDATE conversations SET meta=json_set(json_remove(meta,'$.owner_conversation_id'),
+                    '$.sidebar_visibility','visible') WHERE id=? AND json_extract(meta,'$.sidebar_visibility')='workspace_only'
+                    AND NOT COALESCE(json_extract(meta,'$.archived'),0)""",(cid,))
                 self.storage.include_in_sidebar(db, cid)
             self.publish({"event": "conversation_changed", "conversation_id": cid})
             return {"saved": True}
@@ -749,10 +837,7 @@ class ConversationRuntime:
             self.publish({"event": "conversation_changed", "conversation_id": cid})
             return {"saved": True}
         if method == "conversation.archive":
-            if any(r["conversation_id"] == cid for r in self.store.active_runs()):
-                raise ValueError("请先停止当前任务，再归档对话。")
-            self.storage.update_conversation_meta(cid, {"archived": True})
-            return {"saved": True}
+            return self.conversations.family_visibility(cid,"archive")
         if method in {"draft.save", "view.save"}:
             if cid:
                 self.workspace(cid)
@@ -761,10 +846,16 @@ class ConversationRuntime:
             self.workspace(cid)
             return self.store.get_state("view:" + cid, {})
         if method == "conversation.receipt":
-            run = self.store.get_run(str(p["request_id"]))
-            if run and run["conversation_id"] != cid:
-                raise ValueError("发送记录不属于当前对话。")
-            rejected = self.store.get_state("submission_rejected:" + str(p["request_id"]))
+            identity = str(p["request_id"])
+            with self.conversations.service.lock:
+                run = self.store.get_run(identity)
+                if run and run["conversation_id"] != cid:
+                    raise ValueError("发送记录不属于当前对话。")
+                key = "submission_rejected:" + identity
+                rejected = self.store.get_state(key)
+                if p.get("replace_unaccepted") and not run and not rejected:
+                    rejected = {"conversation_id": cid, "error": "这次提交已由编辑后的消息替代。"}
+                    self.store.put_state(key, rejected)
             return {"accepted": bool(run), "rejected": bool(rejected and rejected["conversation_id"] == cid), "run": self.public_run(run), "draft": self.store.versioned_state("draft:" + cid, {"text": "", "attachments": []})}
         if method == "conversation.send":
             if self.closing:
@@ -861,7 +952,13 @@ class ConversationRuntime:
                               for ref in preferences.get("knowledge_refs") or []],
             }
             draft = self.store.versioned_state("draft:" + cid, {"text": "", "attachments": []})
-            run, created = self.state.accept(payload)
+            with self.conversations.service.lock:
+                if self.storage.get_conversation_meta(cid).get("archived"):
+                    raise ValueError("请先恢复已归档的对话，再发送消息。")
+                rejected = self.store.get_state("submission_rejected:" + str(p["request_id"]))
+                if rejected:
+                    raise ValueError(rejected["error"])
+                run, created = self.state.accept(payload)
             if created and payload.get("draft_revision") is not None and draft["revision"] == payload["draft_revision"]:
                 draft = {"value": {"text": "", "attachments": []}, "revision": draft["revision"] + 1}
             log.info("message_accepted session=%s run=%s created=%s", cid, run["id"], created)

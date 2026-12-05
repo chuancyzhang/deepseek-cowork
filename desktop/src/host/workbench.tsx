@@ -6,6 +6,7 @@ import {EventSelection,MessageProjection,mergeWindowEvents,isActive,mergeEvents,
 import {Drafts,type Draft} from '../drafts';
 import {reviewId} from '../reviews';
 import {emptyWorkspace,type WorkspaceView} from '../Workspace';
+import {newSideTab,showSideTab} from '../sideChats';
 import {themeStyle} from '../theme';
 const call = <T = any,>(method: string, params?: any) => window.cowork.call<T>(method, params);
 const releaseNativePreview=(file:FileSession)=>{if(file.payload.native_snapshot)void call('file.release_preview',{url:file.payload.url}).catch(error=>console.warn('native_preview_release_failed',error.message));};
@@ -131,7 +132,8 @@ export function useWorkbenchController() {
   }
   const pendingReveal = useRef<TaskTarget | null>(null);
   const [readyToReveal, setReadyToReveal] = useState<TaskTarget | null>(null);
-  const visibleChat = !loading && route === 'chat' && (!workspaceExpanded || workspaceView.selected === 'conversation') ? current?.id || '' : '';
+  const visibleChat = loading||route!=='chat'?'':workspaceOpen&&workspaceView.selected.startsWith('side:')?workspaceView.selected.slice(5)
+    :!workspaceExpanded||workspaceView.selected==='conversation'?current?.id||'':'';
   useEffect(() => {
     void call('task.visible_chat', {conversationId:visibleChat}).catch(reason => console.warn('task_visible_chat_failed', reason.message));
   }, [visibleChat]);
@@ -148,7 +150,7 @@ export function useWorkbenchController() {
     workspaceOpen:host.get<boolean>(host.sessionKey('workspaceOpen'),false), activeFile:host.get<string>(host.sessionKey('activeFile'),''),
     selectedSkills:conversationAt(host,selectedId.current)?.meta.selected_skill_names ?? conversationAt(host,selectedId.current)?.view?.selectedSkills ?? [], workspaceView:host.get<WorkspaceView>(host.sessionKey('workspaceView'),emptyWorkspace),
   };}};
-  const pendingSteering = useRef<{ id: string; signature: string } | null>(null);
+  const pendingSteering = useRef(new Map<string,{id:string;signature:string}>());
   const closePending = useRef(false);
   const viewRevisions = useRef(new Map<string, number>());
   const viewQueue = useRef(Promise.resolve<any>(null));
@@ -346,6 +348,7 @@ export function useWorkbenchController() {
   messageActionRef.current = async (action, message) => {
     const id = selectedId.current;
     const navigationSequence = ++agentNavigationSequence.current;
+    if(action==='side'){if(stateRef.current.current?.meta.team_space_required){error('团队空间暂不支持侧边聊天。');return}newSideTab(host,id,message.id);return}
     if (action === 'tool' && reviewId(message.result_obj || message.content)) {openReview(reviewId(message.result_obj || message.content)!); return;}
     if (action === 'tool') { setWorkspaceOpen(true); changeWorkspace({selected: 'tasks', tasksPinned: true, tasksOpen: false, task: {...stateRef.current.workspaceView.task, section: 'calls', callId: message.tool_call_id, runId: message.meta?.request_id || message.meta?.turn_id || message.meta?.ui_turn_id, agentId: undefined}}); return; }
     if (action === 'agent') {
@@ -427,7 +430,11 @@ export function useWorkbenchController() {
   async function conversationAction(action: string, item: Conversation) {
     try {
       if (action === 'rename') { await switchConversation(item.id); setTitle(item.title); setRename(true); return; }
-      if (action === 'delete' && await confirm('移到回收站？', '聊天将从列表移除，可以在归档中恢复。工作目录中的文件会保留。', ['取消', '移到回收站']) !== 1) return;
+      if(action==='delete'){
+        const children=await call<{id:string}[]>('conversation.side_list',{conversation_id:item.id});
+        const detail=(children.length?'同时移除 '+children.length+' 个侧边聊天，需要保留的可以先移入左侧栏。':'')+'可在归档中恢复，工作目录文件会保留。';
+        if(await confirm('移到回收站？',detail,['取消','移到回收站'])!==1)return;
+      }
       if (action === 'pin') {
         const pinned = !item.meta.pinned;
         await call('conversation.pin', { conversation_id: item.id, pinned });
@@ -559,7 +566,22 @@ export function useWorkbenchController() {
     host.values.delete(host.sessionKey('messageProjection',id));
     pages.current=[];restoreAnchor.current=null;steadyAnchor.current=null;
   }
-  async function switchConversation(id: string, target?: TaskTarget, fromHistory = false) {
+  async function switchConversation(id: string, target?: TaskTarget, fromHistory = false, resolved=false) {
+    if(id&&!resolved){
+      try{
+        const location=await call<{owner_conversation_id?:string;archived:boolean}>('conversation.location',{conversation_id:id});
+        if(location.owner_conversation_id){
+          if(location.archived){error('请先从归档中恢复所属对话。');return}
+          const owner=location.owner_conversation_id;
+          await switchConversation(owner,undefined,fromHistory,true);
+          if(selectedId.current===owner){
+            showSideTab(host,owner,{id,title:'侧边聊天',created:true});
+            if(target?.kind==='failed')changeWorkspace({selected:'side-detail',sideDetail:{id,section:'calls',runId:target.runId}});
+          }
+          return;
+        }
+      }catch(failure){error((failure as Error).message);return}
+    }
     if (!await leaveManagement.current()) return;
     host.set('history:origin',fromHistory?id:'');
     pendingReveal.current = target || null;
@@ -716,9 +738,16 @@ export function useWorkbenchController() {
         const chats = host.get<Conversation[]>('conversations', []);
         const chat = conversationAt(host, task.conversationId) || chats.find(item => item.id === task.conversationId)
           || host.get<Conversation[]>('sidebar:conversations', []).find(item => item.id === task.conversationId);
-        void call('task.notify', {...task, title:chat?.display_title || chat?.title || 'Cowork 任务'}).catch(reason => console.warn('task_notify_failed', task.runId, reason.message));
+        void call('task.notify', {...task, owner_conversation_id:event.owner_conversation_id||chat?.meta.owner_conversation_id, title:chat?.display_title || chat?.title || 'Cowork 任务'}).catch(reason => console.warn('task_notify_failed', task.runId, reason.message));
       }
       presentOpenedBrowser(host,event,emptyWorkspace);
+      if(event.owner_conversation_id&&event.conversation_id&&event.event==='review_changed'&&event.data?.open){
+        const owner=event.owner_conversation_id,id=event.conversation_id,review=event.data.id,key=host.sessionKey('workspaceView',owner);
+        const view=host.get<WorkspaceView>(key,emptyWorkspace);
+        const show=selectedId.current===owner&&host.get('navigation:route','chat')==='chat'&&host.get(host.sessionKey('workspaceOpen',owner),false)&&view.selected==='side:'+id;
+        host.set(key,{...view,sideReviews:[...(view.sideReviews||[]).filter(r=>r.id!==review),{cid:id,id:review}],...(show?{selected:'side-review:'+review}:{})});
+        continue;
+      }
       if (event.event === 'review_changed' && event.conversation_id && event.data?.open) {
         const cid = event.conversation_id, review = event.data.id;
         host.set<WorkspaceView>(host.sessionKey('workspaceView', cid), previous => {const view = previous || emptyWorkspace(); return {...view,reviewOpen:[...new Set([...(view.reviewOpen || []),review])],reviewClosed:(view.reviewClosed || []).filter(id=>id!==review)};});
@@ -793,8 +822,7 @@ export function useWorkbenchController() {
       if (await confirm('保存未完成', '本地服务无法确认保存。输入草稿已保留在界面缓存中；建议继续工作并复制未保存的编辑。', ['继续工作', '仍然退出']) === 1) await call('app.quit');
     } finally { closePending.current = false; }
   }
-  async function send(requestedId = selectedId.current) {
-    const input = drafts.get(requestedId).value;
+  async function send(requestedId = selectedId.current, input = drafts.get(requestedId).value) {
     const sendingKey = host.sessionKey('sending', requestedId);
     if (host.get(sendingKey, false) || (!input.text.trim() && !input.attachments.length)) return;
     host.set(sendingKey, true); setNotice('');
@@ -808,12 +836,13 @@ export function useWorkbenchController() {
       targetSendingKey = host.sessionKey('sending', id);host.set(targetSendingKey, true);
       if (isActive(conversation?.run?.status)) {
         const signature = JSON.stringify([id, conversation!.run!.id, submittedText, submittedAttachments]);
-        if (pendingSteering.current?.signature !== signature) pendingSteering.current = { id: crypto.randomUUID(), signature };
-        const result = await call('conversation.steer', { conversation_id: id, run_id: conversation!.run!.id, attachments: submittedAttachments, message: { id: pendingSteering.current.id, role: 'user', content: submittedText, meta: { kind: 'user_guidance', turn_id: conversation!.run!.id } } });
+        let pending=pendingSteering.current.get(id);
+        if(pending?.signature!==signature){pending={id:crypto.randomUUID(),signature};pendingSteering.current.set(id,pending)}
+        const result = await call('conversation.steer', { conversation_id: id, run_id: conversation!.run!.id, attachments: submittedAttachments, message: { id: pending.id, role: 'user', content: submittedText, meta: { kind: 'user_guidance', turn_id: conversation!.run!.id } } });
         const accepted = result.result || result;
         if (!accepted.accepted && !accepted.message_committed) throw new Error('补充消息未被接收，内容已保留。');
         if (!accepted.accepted) error('补充内容已保存，但本轮未确认接收。请在对话中核对后继续。');
-        pendingSteering.current = null;
+        pendingSteering.current.delete(id);
         const value = drafts.get(id).value;
         drafts.change(id, { text: value.text === submittedText ? '' : value.text,
           attachments: value.attachments.filter(file => !submittedAttachments.some(sent => sent.path === file.path)) });
@@ -1112,7 +1141,7 @@ export function useWorkbenchController() {
   const filtered = conversations.filter(c => !c.meta.archived && (!query || c.title.toLocaleLowerCase().includes(query.toLocaleLowerCase())));
   useEffect(() => saves.register('conversation-work', async () => {
     for(const id of drafts.entries.keys()) await saveDraft(id);
-    for(const key of host.values.keys()) if(key.startsWith('session:')&&key.endsWith(':current')&&host.get(key)) await saveView(key.slice(8,-8));
+    for(const id of viewRevisions.current.keys()) if(conversationAt(host,id)) await saveView(id);
   }), [saves]);
   return {projectionError, projectDialog, setProjectDialog, saveProject, sidebarLayout:sidebarSnapshot?.value || null, sidebarConversations, changeSidebar, usePluginAction,creationOpen,setCreationOpen,creationTab,setCreationTab,creationScope,setCreationScope,enterCreation,exitCreation,settings, setSettings, conversations, setConversations, hasMoreConversations, setHasMoreConversations, runningConversations, current, setCurrent, events, setEvents, route, setRoute, loading, setLoading, serviceError, setServiceError, notice, setNotice, draft, attachments, drafts, sending, setSending, query, setQuery, sidebar, setSidebar, workspaceOpen, setWorkspaceOpen: (value: boolean | ((previous:boolean)=>boolean)) => {const open=typeof value==='function' ? value(host.get(host.sessionKey('workspaceOpen'),false)) : value; if (!open) changeWorkspace({browserPresentationSuppressed:true}); setWorkspaceOpen(open);}, workspaceExpanded, setWorkspaceExpanded, workspaceView, setWorkspaceView, changeWorkspace, fileTree, setFileTree, workspaceChanges, refreshChanges, editors, setEditors, activeFile, setActiveFile, fileChanged, setFileChanged, interaction, setInteraction, ask, setAsk, historyEdit, setHistoryEdit, historyUndo, setHistoryUndo, olderLoading, setOlderLoading, pluginPreview, setPluginPreview, themeCandidate, setThemeCandidate, themePreview, setThemePreview, previewText, setPreviewText, usageOpen, setUsageOpen, usageView, setUsageView, skills, setSkills, selectedSkills, showSkills, setShowSkills, modelForm, setModelForm, formBusy, setFormBusy, rename, setRename, title, setTitle, scroll, nearBottom, composer, selectedId, loadGeneration, draftRef, editorsRef, editorFlush, registerEditorFlush, stateRef, pendingSteering, closePending, viewRevisions, viewQueue, theme, leaveManagement, registerLeave, active, error, confirm, applyDraft, setDraft, setAttachments, refreshList, moreConversations, loadOlder, pageHistory, jumpHistory, returnToLatest, following, alignTail, alignReading, trackReading, messageActionRef, fileActionRef, onMessageAction, onMessageFile, addProject, conversationAction, projectAction, saveDraft, saveView, refreshFiles, loadConversation, switchConversation, newConversation, closeApp, send, stop, stopRun, recoverSend, creatingConversation, ensureConversation, preferences, attach, browseLibrary, addLibraryReference, openReview, activateFile, openFile, saveEditor, reloadFile, saveCopy, changeEditor, closeEditor, createDocument, goRoute, applyPlugin, messages, questions, editor, filtered, saves, host};
 }

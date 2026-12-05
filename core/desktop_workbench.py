@@ -84,7 +84,12 @@ class DesktopWorkbench:
             if method == "workbench.profiles":
                 return [{"id": item["id"], "name": item["name"]} for item in terminal_profiles()]
             if method == "workbench.list":
-                return self.snapshot(cid)
+                result = self.snapshot(cid)
+                if p.get("include_side_chats"):
+                    for chat in self.s.conversations.side_list(cid):
+                        for tab in self.snapshot(chat["id"])["tabs"]:
+                            result["tabs"].append({**tab, "conversation_id":chat["id"]})
+                return result
             if method == "workbench.open":
                 if p.get("kind", "terminal") != "terminal":
                     raise ValueError("请使用对应的网页或文件入口。")

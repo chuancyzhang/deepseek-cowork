@@ -124,11 +124,12 @@ export class Drafts {
     this.persist(id);
     return entry.value;
   }
-  async recoverSubmission(id: string) {
+  async recoverSubmission(id: string, replaceUnaccepted = false) {
     return this.serial(id, async () => {
       const pending = this.get(id).pending;
       if (!pending) return null;
-      const receipt = await this.rpc('conversation.receipt', { conversation_id: id, request_id: pending.params.request_id });
+      const receipt = await this.rpc('conversation.receipt', { conversation_id: id, request_id: pending.params.request_id,
+        ...(replaceUnaccepted ? {replace_unaccepted:true} : {}) });
       if (receipt.accepted) this.acknowledge(id, pending.submitted);
       else if (receipt.rejected) { this.get(id).pending = undefined; this.persist(id); }
       return receipt;

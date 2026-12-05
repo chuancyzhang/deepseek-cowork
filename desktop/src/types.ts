@@ -1,5 +1,5 @@
 import type {ReviewSummary} from './reviews';
-export type Attachment = { name: string; path: string; size: number };
+export type Attachment = { draftOwnerId?:string; name: string; path: string; size: number };
 export type ModePlugin = {id:string;mode:string;name:string;description:string;scope:'run'|'session';kind:'mode';version:string;builtin:boolean;enabled:boolean};
 export type QuickAction = {id:string;plugin:string;label:string;prompt:string;configured:boolean;page:string;tab:string};
 export type MediaTask = {id:string;conversation_id:string;run_id?:string;tool_call_id?:string;revision?:number;capability:string;status:string;message:string;created_at:number;updated_at:number;model:string;service_name:string;files:string[];progress?:number;phase?:'accepted'|'queued'|'generating'|'generated';can_resume:boolean;can_retry?:boolean;can_refresh?:boolean;can_redownload?:boolean;needs_configuration?:boolean;stop_requested?:boolean;diagnostic?:{stage:string;message:string;http_status?:number;code?:string;request_id?:string}};
@@ -32,7 +32,7 @@ export type WorkspaceChangeRead = { directory: string; data?: WorkspaceChangeLis
 export type FileSession = { id: string; path: string; name: string; fingerprint: string; payload: any; conflict?: boolean; unavailable?: boolean };
 export type Extension = {id:string; kind:'workbench'|'page'|'panel'|'editor'|'command'|'menu'|'toolbar'; target:string; entry?:string; mode?:'replace'|'append'; command?:string; title?:string; action?:'usage'; showRate?:boolean};
 export type Plugin = { id: string; name: string; version: string; description: string; capabilities: string[]; hash: string; builtin?: boolean; previous?: boolean; html?: string; url?: string; token?: string; hostApi:1|2; stateVersion?:number; entry?:string; contributes:Extension[]; enabled?:boolean };
-export type HostEvent = { event: string; schedule_only?: boolean; data?: any; conversation_id?: string; run_id?: string; run?:Run; error?: string };
+export type HostEvent = { owner_conversation_id?:string; event: string; schedule_only?: boolean; data?: any; conversation_id?: string; run_id?: string; run?:Run; error?: string };
 declare global {
   interface Window { cowork: { initialBrand?: () => import('./branding').DisplayBrand;  pathForFile: (file: File) => string; call: <T = any>(method: string, params?: any) => Promise<T>; onEvents: (callback: (events: HostEvent[]) => void) => () => void } }
 }

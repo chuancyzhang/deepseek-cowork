@@ -905,6 +905,62 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertEqual(self.client.call("conversation.get", conversation_id=cid)["draft"]["text"], "下一条消息")
         self.client.wait_run(cid)
 
+    def test_side_chat_snapshot_retry_visibility_and_restore(self):
+        call = self.client.call
+        owner = call("conversation.create")
+        cid = owner["id"]
+        self.submit(cid, "首轮放量 10%")
+        original = self.client.wait_run(cid)
+        draft = uuid.uuid4().hex
+        params = dict(conversation_id=cid, draft_id=draft, source_id=cid, title="回滚条件")
+        side = call("conversation.side_open", **params)["id"]
+        self.assertEqual(call("conversation.side_open", **params)["id"], side)
+        self.submit(cid, "改为 20%")
+        self.client.wait_run(cid)
+        snapshot = call("conversation.get", conversation_id=side, display_window=True)
+        self.assertEqual(snapshot["meta"]["workspace_dir"], owner["meta"]["workspace_dir"])
+        self.assertEqual(snapshot["meta"]["side_snapshot"]["count"], len(original["messages"]))
+        self.assertNotIn("改为 20%", str(snapshot["messages"]))
+        old_request = uuid.uuid4().hex
+        receipt = call("conversation.receipt", conversation_id=side, request_id=old_request, replace_unaccepted=True)
+        self.assertTrue(receipt["rejected"])
+        with self.assertRaisesRegex(RuntimeError, "已由编辑后的消息替代"):
+            call("conversation.send", conversation_id=side, request_id=old_request, message_id=uuid.uuid4().hex, text="旧草稿")
+        self.submit(side, "检查回滚")
+        self.client.wait_run(side)
+        call("conversation.rename", conversation_id=side, title="校对")
+        self.assertEqual(call("conversation.side_list", conversation_id=cid), [{"id": side, "title":"校对"}])
+        call("conversation.archive", conversation_id=cid)
+        self.assertTrue(call("conversation.location", conversation_id=side)["archived"])
+        call("conversation.restore", conversation_id=cid)
+        call("conversation.promote_sidebar", conversation_id=side)
+        self.assertIsNone(call("conversation.location", conversation_id=side)["owner_conversation_id"])
+        blank = call("conversation.side_open", conversation_id=cid, draft_id=uuid.uuid4().hex)["id"]
+        self.assertFalse(call("conversation.get", conversation_id=blank)["messages"])
+        call("conversation.delete", conversation_id=cid)
+        self.assertTrue(call("conversation.location", conversation_id=blank)["archived"])
+        self.assertFalse(call("conversation.location", conversation_id=side)["archived"])
+
+    def test_main_and_side_cannot_overwrite_another_editors_base_version(self):
+        call = self.client.call
+        owner = call("conversation.create")
+        cid = owner["id"]
+        side = call("conversation.side_open", conversation_id=cid, draft_id=uuid.uuid4().hex)["id"]
+        path = Path(owner["meta"]["workspace_dir"]) / "notes.txt"
+        path.write_text("共同基线", encoding="utf-8")
+        writes = {}
+        for session, text in [(cid, "主对话修改"), (side, "侧边聊天修改")]:
+            file = call("file.open", conversation_id=session, path=str(path))
+            writes[session] = {"conversation_id":session, "id":file["id"], "payload":text}
+        for session, params in writes.items():
+            self.client.proc.stdin.write(json.dumps({"id":session, "method":"file.save", "params":params})+"\n")
+        self.client.proc.stdin.flush()
+        replies = [self.client.until(lambda v: v.get("id") in writes) for _ in writes]
+        saved, = [r for r in replies if r.get("result", {}).get("saved")]
+        self.assertEqual(sum("error" in r for r in replies), 1)
+        self.assertEqual(path.read_text(encoding="utf-8-sig"), writes[saved["id"]]["payload"])
+        self.assertNotEqual(call("file.describe", conversation_id=cid, path=str(path))["fingerprint"], file["fingerprint"])
+
     def test_host_forms_restore_encrypted_without_saving_configuration(self):
         before = self.client.call("settings.get")
         value = {"form:model": {"value": {"api_key": "unsaved-test-secret", "name": "待保存"}, "saved": {"name": "原设置"}}}

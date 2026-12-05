@@ -40,7 +40,7 @@ const allowed = new Set(['app.bootstrap', 'conversation.create', 'conversation.l
 for (const method of ['project.list', 'project.save', 'project.edit', 'project.archive', 'project.restore', 'conversation.search',
   'sidebar.create_group', 'sidebar.move', 'sidebar.move_many', 'sidebar.pin_project',
   'conversation.pin', 'conversation.restore', 'conversation.delete', 'conversation.preferences', 'conversation.export',
-  'conversation.reference', 'conversation.branch', 'history.prepare', 'history.edit', 'history.delete', 'history.undo',
+  'conversation.reference', 'conversation.branch', 'conversation.side_open', 'conversation.side_list', 'conversation.location', 'history.prepare', 'history.edit', 'history.delete', 'history.undo',
   'agent.list', 'agent.get', 'agent.send', 'agent.stop', 'agent.resume', 'conversation.receipt', 'conversation.workspace']) allowed.add(method);
 for (const method of require('./management-methods.cjs')) allowed.add(method);
 allowed.add('task.inspect');

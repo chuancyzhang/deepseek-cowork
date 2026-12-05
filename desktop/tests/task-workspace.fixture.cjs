@@ -83,7 +83,7 @@ app.whenReady().then(async()=>{
   await read('document.querySelector(".child-conversation .process-tool-detail").click()');
   await until('document.querySelector(".call-detail")?.textContent.includes("完整的子任务工具结果")');
   assert.equal(await read('Boolean(document.querySelector(".child-composer"))'),false);
-  await read('document.querySelector("[title=返回子任务对话]").click()');
+  await read('document.querySelector("[title=返回子代理对话]").click()');
   await until('Boolean(document.querySelector(".child-composer"))');
   const input=async text=>{await read(`(()=>{const input=document.querySelector('.child-composer textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,${JSON.stringify(text)});input.dispatchEvent(new Event('input',{bubbles:true}));})()`);};
   await input('Runtime 的草稿');
@@ -91,18 +91,18 @@ app.whenReady().then(async()=>{
   assert.equal(await read('document.querySelector(".child-composer textarea").value'),'');
   await input('E2e 的草稿');
   await read('window.selectAgent("runtime")');await until('document.querySelector(".child-composer textarea")?.value==="Runtime 的草稿"');
-  await read('[...document.querySelectorAll("button")].find(button=>button.getAttribute("aria-label")==="关闭 子任务").click()');
-  await until('Boolean(document.querySelector("[aria-label=打开子任务]"))');
-  await read('document.querySelector("[aria-label=打开子任务]").click()');
+  await read('[...document.querySelectorAll("button")].find(button=>button.getAttribute("aria-label")==="关闭 子代理").click()');
+  await until('Boolean(document.querySelector("[aria-label=打开子代理]"))');
+  await read('document.querySelector("[aria-label=打开子代理]").click()');
   await until('document.querySelector(".child-composer textarea")?.value==="Runtime 的草稿"');
-  await read('window.failSend=true;document.querySelector("[title=发送给子任务]").click()');
+  await read('window.failSend=true;document.querySelector("[title=发送给子代理]").click()');
   await until('document.querySelector(".inline-error")?.textContent.includes("补充内容已保留")');
   const failedId=await read('window.agentCalls.at(-1).p.message_id');
   await read('document.querySelector("[title=重试原补充]").click()');
   await until('document.querySelector(".child-composer textarea")?.value===""');
   assert.equal(await read('window.agentCalls.at(-1).p.message_id'),failedId);
   await until('document.querySelector(".child-conversation")?.textContent.includes("Runtime 的草稿")');
-  await read('document.querySelector("[title=停止子任务]").click()');
+  await read('document.querySelector("[title=停止子代理]").click()');
   await until('document.querySelector(".task-detail-heading")?.textContent.includes("已停止")');
   assert.match(await read('document.querySelector(".child-conversation").textContent'),/消息按任务隔离/);
   await read('[...document.querySelectorAll(".child-composer button")].find(button=>button.textContent.includes("继续")).click()');
@@ -118,11 +118,11 @@ app.whenReady().then(async()=>{
   await new Promise(resolve=>setTimeout(resolve,100));
   assert.match(await read('document.querySelector(".task-detail-heading").textContent'),/Runtime/);
   // Closing the view during send retains the original id for a safe retry after reopen.
-  await read('window.delaySend=true;document.querySelector("[title=发送给子任务]").click()');await until('Boolean(window.releaseSend)');
+  await read('window.delaySend=true;document.querySelector("[title=发送给子代理]").click()');await until('Boolean(window.releaseSend)');
   const delayedId=await read('window.agentCalls.at(-1).p.message_id');
-  await read('[...document.querySelectorAll("button")].find(button=>button.getAttribute("aria-label")==="关闭 子任务").click()');
-  await until('Boolean(document.querySelector("[aria-label=打开子任务]"))');
-  await read('window.delaySend=false;window.releaseSend();document.querySelector("[aria-label=打开子任务]").click()');
+  await read('[...document.querySelectorAll("button")].find(button=>button.getAttribute("aria-label")==="关闭 子代理").click()');
+  await until('Boolean(document.querySelector("[aria-label=打开子代理]"))');
+  await read('window.delaySend=false;window.releaseSend();document.querySelector("[aria-label=打开子代理]").click()');
   await until('Boolean(document.querySelector("[title=重试原补充]"))');
   await read('document.querySelector("[title=重试原补充]").click()');await until('document.querySelector(".child-composer textarea")?.value===""');
   assert.equal(await read('window.agentCalls.at(-1).p.message_id'),delayedId);

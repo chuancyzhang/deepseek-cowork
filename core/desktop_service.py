@@ -41,7 +41,16 @@ class DesktopService:
         from core.runtime_coordinator import RuntimeCoordinator
         from core.daemon import DaemonServer, DaemonRequestHandler
         from core.desktop_store import DesktopChatStorage, DesktopStore
-        self.publish = publish
+        def publish_workspace_event(event):
+            cid = event.get("conversation_id")
+            kind = event.get("event")
+            notice = kind == "runtime" and event.get("data", {}).get("type") in {"turn_started", "interaction_request", "final"}
+            if cid and (notice or kind in {"workbench_changed", "browser_opened", "review_changed", "run_error"}):
+                owner = self.storage.get_conversation_meta(cid).get("owner_conversation_id")
+                if owner:
+                    event = {**event, "owner_conversation_id": owner}
+            publish(event)
+        self.publish = publish_workspace_event
         database = existing_database(get_app_data_dir())
         startup("正在恢复设置与历史…")
         # The host resolves the existing production directory before startup.

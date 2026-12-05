@@ -97,7 +97,7 @@ async function run(){
   await until('Boolean(document.querySelector("[aria-label=消息输入]"))');await read('document.querySelector(".chat-header-tools [aria-label=工作区]").click()');
   const newTab = 'document.querySelector(".workspace-tabs [role=tab][title=新标签页]")';
   await until(`Boolean(${newTab}) && document.querySelectorAll(".workspace-tabs [role=tab]").length===1`);
-  await click('新增页面');await readyEditor();
+  await click('新建页面');await readyEditor();
   assert.equal(await read(`Boolean(${newTab})`),false);
   await read('document.querySelector(".workspace-bar > button[title=新标签页]").click()');
   await until(`Boolean(${newTab}) && Boolean(document.querySelector(".workspace-start"))`);
@@ -115,7 +115,7 @@ async function run(){
   await until('!document.querySelector(".draft-file-name")');
   assert.equal(await read(`Boolean(${newTab}) && document.querySelectorAll(".workspace-tabs [role=tab]").length===1`),true);
   assert.equal((await rpc('workspace.list',{conversation_id:cid})).files.length,0);
-  await click('新增页面');await readyEditor();
+  await click('新建页面');await readyEditor();
   await input('[aria-label=文稿文件名]','工作笔记.md');
   await until('Boolean(document.querySelector(".file-toolbar [aria-label=预览文档]"))');
   await read('document.querySelector(".file-toolbar [title=更多文件操作]").click()');await click('标题');

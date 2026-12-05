@@ -375,7 +375,7 @@ export function replyParts(messages: Message[]) {
 }
 
 export function isUserStopped(run?: Pick<Run, 'status' | 'error'> | null) {
-  return run?.status === 'interrupted' && /^(?:run )?interrupted by user\.?$/i.test(run.error.trim());
+  return run?.status === 'stopped' || run?.status === 'interrupted' && /^(?:run )?interrupted by user\.?$/i.test(run.error.trim());
 }
 
 export function contextRecoveryForRun(events: RuntimeEvent[], runId: string) {

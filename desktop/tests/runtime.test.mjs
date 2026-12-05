@@ -196,6 +196,7 @@ test('only explicit user cancellation suppresses the error notice', () => {
   for (const error of ['interrupted by user', 'Run interrupted by user.']) assert.equal(isUserStopped({status:'interrupted',error}),true);
   for (const error of ['应用上次退出时任务尚未结束', '对话保存冲突', 'connection timeout', '']) assert.equal(isUserStopped({status:'interrupted',error}),false);
   assert.equal(isUserStopped({status:'failed',error:'Run interrupted by user.'}),false);
+  assert.equal(isUserStopped({status:'stopped',error:''}),true);
   assert.equal(isUserStopped(null),false);
 });
 

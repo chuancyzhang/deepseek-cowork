@@ -1,7 +1,8 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {ArrowUpRight,MessageSquare,X} from 'lucide-react';
 import {CompactComposer} from './Composer';
-import MessageBubble,{AssistantTurn} from './MessageBubble';
+import MessageBubble,{AssistantTurn,RunStatus} from './MessageBubble';
+import {useTurnPresentation} from './useTurnPresentation';
 import {useDraft} from './host/draftState';
 import {useHost,useHostField} from './host/context';
 import {receiveConversation} from './host/conversations';
@@ -51,12 +52,15 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,co
     return ()=>{off();serial.current++;host.set(host.sessionKey('sideReading',id),false)};
   },[id,refresh,tab.created,run?.status]);
   const projection=useMemo(()=>new MessageProjection(),[id]);
-  const visible=useMemo(()=>{
+  const turnEvents=useMemo(()=>mergeWindowEvents(unwrapEvents(current?.events||[]),events),[current?.events,events]);
+  const {visible,waitingFor}=useMemo(()=>{
     const base=(current?.render_messages||current?.messages||[]).filter(m=>!m.meta?.original_message_id);
-    const all=mergeWindowEvents(unwrapEvents(current?.events||[]),events);
-    const messages=projection.project(base,all,active?run?.id:undefined);
-    return messageGroups(messages,interactionRecords(all,messages));
-  },[current,events,active,run?.id,projection]);
+    const messages=projection.project(base,turnEvents,active?run?.id:undefined);
+    const questions=interactionRecords(turnEvents,messages);
+    const waitingFor=questions.findLast(q=>q.runId===run?.id&&!q.outcome)?.request.request_id;
+    return {visible:messageGroups(messages,questions),waitingFor};
+  },[current,turnEvents,active,run?.id,projection]);
+  const turns=useTurnPresentation(id,visible,turnEvents,run,waitingFor);
   const sources=[owner,...controls.sources.filter(c=>c.id!==owner.id&&!c.meta.owner_conversation_id&&!c.meta.archived&&!c.meta.team_space_required&&c.meta.workspace_dir===owner.meta.workspace_dir)];
   const snapshot=current?.meta.side_snapshot;
   async function perform(task:()=>Promise<void>){
@@ -119,9 +123,11 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,co
       {snapshot&&<details className="side-origin"><summary>{snapshot.title} · 第 {snapshot.turn} 轮</summary><small>{new Date(snapshot.captured_at*1000).toLocaleString()} · {snapshot.count} 条消息</small><p>{snapshot.excerpt}</p></details>}
       {current?.has_more&&Number(current.ledger_start)>(snapshot?.count||0)&&<button onClick={()=>setLimit(n=>n+80)}>载入较早消息</button>}
       {!visible.length&&!tab.created&&<MessageSquare className="side-empty" size={22}/>}
-      {visible.map(g=>g.assistant?<AssistantTurn key={g.id} cid={id} messages={g.messages} questions={g.questions} active={active} interactionRun={active?run?.id:undefined} readOnly onAction={action} onFile={p=>void openFile(p).catch(e=>error(e.message))}/>:<MessageBubble key={g.id} cid={id} message={g.messages[0]} active={active} readOnly onAction={action} onFile={p=>void openFile(p).catch(e=>error(e.message))}/>)}
+      {visible.map(g=>g.assistant?<AssistantTurn key={g.id} cid={id} messages={g.messages} questions={g.questions} {...turns.forGroup(g)} showProcessingLabel readOnly onAction={action} onFile={p=>void openFile(p).catch(e=>error(e.message))}/>:<MessageBubble key={g.id} cid={id} message={g.messages[0]} active={active} readOnly onAction={action} onFile={p=>void openFile(p).catch(e=>error(e.message))}/>)}
+      {active&&!turns.activeGroup&&<RunStatus label={turns.runLabel}/>}
+      {turns.userStopped&&!turns.stoppedGroup&&<RunStatus label="已停止"/>}
     </div>
-    {run&&['failed','interrupted','stopped'].includes(run.status)&&<div className="inline-error" role="status">{run.error||'上一轮已停止，已输出的内容已保留。'}{!entry.value.text&&!entry.pending&&<button onClick={()=>drafts.change(id,{...entry.value,text:'请继续上一轮未完成的任务，先核对已经完成的操作。'})}>继续任务</button>}</div>}
+    {run&&['failed','interrupted','stopped'].includes(run.status)&&<div className={turns.userStopped?'side-resume':'inline-error'}>{!turns.userStopped&&<span role="status">{run.error||'这次任务未完成。'}</span>}{!entry.value.text&&!entry.pending&&<button onClick={()=>drafts.change(id,{...entry.value,text:'请继续上一轮未完成的任务，先核对已经完成的操作。'})}>继续任务</button>}</div>}
     {failure&&<div role="alert" className="inline-error">{failure}{tab.created&&<button onClick={()=>void perform(refresh)}>刷新</button>}</div>}
     {entry.pending&&!busy&&<div className="inline-error">首句接收状态待确认。<button onClick={()=>void perform(async()=>{const r=await drafts.recoverSubmission(id);if(!r?.accepted&&!r?.rejected)setFailure('尚未找到回执，可重试原消息。');await refresh()})}>核对</button><button onClick={()=>void perform(async()=>{await drafts.submit(id,JSON.parse(entry.pending.signature));await refresh()})}>重试原消息</button></div>}
     <CompactComposer value={entry.value} change={v=>drafts.change(id,v)} active={active} stopping={run?.status==='stopping'} busy={busy} disabled={!!entry.pending&&!editedPending||!!tab.created&&!current} submit={()=>void perform(submit)} stop={()=>{if(run)void controls.stop(id,run.id).catch(reason=>setFailure(reason.message))}}

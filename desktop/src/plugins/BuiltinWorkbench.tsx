@@ -2,7 +2,8 @@ import {useEnterpriseAccount} from '../host/EnterpriseAccount';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, lazy, Suspense, useSyncExternalStore } from 'react';
 import {ArrowLeft, ChartColumn, ChevronDown, Copy, ExternalLink, FileDiff, Folder, History, LoaderCircle, PanelRight, RefreshCw, Sparkles, X} from 'lucide-react';
 import type { Conversation, TurnFile } from '../types';
-import { contextRecoveryForRun, displayMessages, messageGroups, isActive, mergeEvents, messageText, runErrorSummary, isUserStopped, EventSelection, TurnTimings } from '../runtime';
+import { contextRecoveryForRun, displayMessages, messageGroups, isActive, mergeEvents, messageText, runErrorSummary, EventSelection } from '../runtime';
+import {useTurnPresentation} from '../useTurnPresentation';
 import {parallelSubcallProgress} from '../parallelTools';
 import PluginSlot from './PluginSlot';
 import Usage, {UsageToolbarButton, type UsageView} from '../Usage';
@@ -166,21 +167,13 @@ export default function BuiltinWorkbench() {
   useSyncExternalStore(registry.subscribe,registry.snapshot);
   const usageToolbar = registry.resolve('toolbar','chat')[0]?.extension;
   const activeRunId = current?.run?.status === 'running' ? current.run.id : undefined;
-  const timingProjection = useMemo(() => new TurnTimings(), [current?.id]);
-  const timings = timingProjection.project(events);
   const parallelSelection=useMemo(()=>new EventSelection(e=>e.type==='observability' && e.data?.type==='parallel_tool_subcall'),[current?.id]);
   const parallelEvents=parallelSelection.read(events);
   const parallelProgress=useMemo(()=>parallelSubcallProgress(parallelEvents),[parallelEvents]);
   const groups = useMemo(() => messageGroups(messages, questions), [messages, questions]);
-  const lastGroupForTurn = useMemo(() => {
-    const last = new Map<string | undefined,string>();
-    for (const group of groups) if (group.assistant) {
-      const meta = group.messages[0].meta;
-      last.set(meta?.turn_id || meta?.ui_turn_id, group.id);
-    }
-    return last;
-  }, [groups]);
   const cid = current?.id || '';
+  const turns=useTurnPresentation(cid,groups,events,current?.run,interaction?.request_id);
+  const {activeGroup,stoppedGroup,userStopped,runLabel}=turns;
   const mediaKey = host.sessionKey('media_tasks', cid);
   // Video placement depends on tool identities. Appending text to a reply keeps these anchors stable.
   const mediaAnchors = JSON.stringify(groups.flatMap(group => group.messages.flatMap(message => {
@@ -200,21 +193,11 @@ export default function BuiltinWorkbench() {
     }
     host.set(host.sessionKey('videoPreview:' + owner.taskId, cid), owner.path);
   };
-  const runLabel = current?.run?.status === 'stopping' ? '正在停止，保留已完成内容…' : interaction ? '等待你的回答' : '正在处理';
   const reviewTask = activeReview(current?.reviews || [], current?.run, current?.id || '');
-  const latestGroup = groups.at(-1);
-  const questionGroup = active && interaction && groups.find(group => group.questions?.some(question =>
-    !question.outcome && question.runId === current?.run?.id && question.request.request_id === interaction.request_id));
-  const latestActiveGroup = latestGroup?.assistant && latestGroup.messages.some(message =>
-    (message.meta?.turn_id || message.meta?.ui_turn_id) === current?.run?.id) ? latestGroup.id : undefined;
-  const activeGroup = active ? questionGroup?.id || latestActiveGroup : undefined;
-  const userStopped = !active && isUserStopped(current?.run);
   const failedRun = !active && !userStopped && current?.run?.error ? current.run : undefined;
   const contextRecovery = useMemo(() => failedRun && contextRecoveryForRun(events, failedRun.id), [events, failedRun]);
   const adjustTarget = contextRecovery === 'increase_target' && settings?.context_policy.enabled
     && settings.context_policy.target_tokens < 1_000_000;
-  const stoppedGroup = userStopped ? [...groups].reverse().find(group => group.assistant && group.messages.some(message =>
-    (message.meta?.turn_id || message.meta?.ui_turn_id) === current?.run?.id)) : undefined;
   const layout = useRef<HTMLDivElement>(null);
   const [, setSettingsTab] = useHostField('management:tab:settings', () => localStorage.getItem('management:tab:settings') || 'appearance');
   const rowActions = useRef({openChatFile, finishInteraction, openFileHistory, loadConversation, goRoute, error});
@@ -390,15 +373,12 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
       setHistoryUndo(null);
       void jumpHistory();
       setHistoryEdit(null); void refreshList();
-    }}/></div> : group.assistant ? <AssistantTurn reviewTask={group.id === activeGroup ? reviewTask : undefined} stopped={group.id === stoppedGroup?.id}
-      statusLabel={runLabel} key={current!.id + ':' + group.id} timing={timings.get(message.meta?.turn_id || message.meta?.ui_turn_id)}
-      activeRun={group.id === activeGroup ? current?.run?.id : undefined} questions={group.questions} parallelProgress={group.messages.some(m => m.tool_calls?.some(call => call.function?.name === "parallel_tools" || call.name === "parallel_tools")) ? parallelProgress : undefined}
-      interactionRun={active ? current?.run?.id : undefined}
-      showDuration={lastGroupForTurn.get(message.meta?.turn_id || message.meta?.ui_turn_id) === group.id}
+    }}/></div> : group.assistant ? <AssistantTurn reviewTask={group.id === activeGroup ? reviewTask : undefined} {...turns.forGroup(group)}
+      key={cid + ':' + group.id} questions={group.questions} parallelProgress={group.messages.some(m => m.tool_calls?.some(call => call.function?.name === "parallel_tools" || call.name === "parallel_tools")) ? parallelProgress : undefined}
       onInteractionDone={rowHandlers.done}
       onHistory={rowHandlers.history}
       onHistoryRetry={rowHandlers.retry}
-      messages={group.messages} cid={current!.id} active={active} onAction={onMessageAction} onFile={rowHandlers.file}
+      messages={group.messages} cid={current!.id} onAction={onMessageAction} onFile={rowHandlers.file}
       videoFiles={videoLayout.files.size ? videoLayout.files : undefined} videoTasks={videoRows.get(group.id)}/>
       : <MessageBubble key={current!.id + ':' + message.id} cid={current!.id} message={message} active={active} onAction={onMessageAction} onFile={onMessageFile}/>}</WindowRow>;}) }
             {current?.has_newer && <button className="load-history" disabled={olderLoading} onClick={()=>void pageHistory('newer',true)}>较新的消息</button>}

@@ -303,6 +303,7 @@
 .side-composer{margin:8px 12px 12px;padding:8px 10px;border:1px solid var(--line);border-radius:10px}
 .side-composer textarea{width:100%;min-height:50px;resize:vertical;background:transparent;color:var(--text);border:0;font:inherit}
 .side-composer .send-button{margin-left:auto}
+.side-resume:not(:empty){padding:4px 12px;color:var(--muted)}
 .side-source{padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid var(--line)}
 .side-source select{background:var(--soft);color:var(--text);max-width:85%;padding:4px;border:0;border-radius:6px}
 .terminal-profile-bar{flex-wrap:wrap;justify-content:flex-end;padding:2px 8px}

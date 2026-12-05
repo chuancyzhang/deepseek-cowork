@@ -194,6 +194,8 @@ async function run(){
 
   // A local provider exercises missing configuration -> skill page -> original task.
   const http=require('node:http');let analyses=0,requests=0;
+  const sideStream=Promise.withResolvers();
+  const mainStream=Promise.withResolvers();
   const server=http.createServer((req,res)=>{if(req.method==='GET'&&req.url==='/v1/models'){
     res.setHeader('Content-Type','application/json');
     return res.end(JSON.stringify({data:['fixture','model-one','model-two','model-three'].map(id=>({id}))}));
@@ -201,6 +203,27 @@ async function run(){
     const body=JSON.parse(raw);requests++;console.log('MEDIA_FIXTURE_REQUEST',body.model,requests);
     const lastUser=body.messages.filter(message=>message.role==='user').at(-1);
     const prompt=JSON.stringify(lastUser?.content||'');
+    if(prompt.includes('主对话独立核对')){
+      res.writeHead(200,{'Content-Type':'text/event-stream'});
+      res.flushHeaders();
+      mainStream.resolve(()=>res.end('data: '+JSON.stringify({choices:[{index:0,delta:{content:'主对话独立完成。'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n'));
+      return;
+    }
+    if(prompt.includes('核对指标口径')){
+      res.writeHead(200,{'Content-Type':'text/event-stream'});
+      res.flushHeaders();
+      const chunk=(delta,finish_reason=null)=>res.write('data: '+JSON.stringify({choices:[{index:0,delta,finish_reason}]})+'\n\n');
+      const end=reason=>{chunk({},reason);res.end('data: [DONE]\n\n')};
+      const tool=(id,name,args)=>{chunk({tool_calls:[{index:0,id,type:'function',function:{name,arguments:JSON.stringify(args)}}]});end('tool_calls')};
+      if(body.messages.some(m=>m.tool_call_id==='side-scope-question')){chunk({content:'统计范围已核对。'});end('stop')}
+      else if(body.messages.some(m=>m.tool_call_id==='side-tool-search')){
+        tool('side-scope-question','request_user_input',{message:'选择统计范围',questions:[{id:'scope',header:'范围',question:'使用哪个统计范围？',options:[{label:'全部',description:'统计所有项目'},{label:'当前项目',description:'仅统计当前项目'}]}]});
+      }else sideStream.resolve({
+        think(){chunk({reasoning_content:'核对统计范围和排除项。'})},
+        ask(){tool('side-tool-search','tool_search',{query:'request_user_input'})}
+      });
+      return;
+    }
     if(prompt.includes('持续核对')){
       res.writeHead(200,{'Content-Type':'text/event-stream'});
       const stream=setInterval(()=>res.write('data: '+JSON.stringify({choices:[{index:0,delta:{content:'核对中。'},finish_reason:null}]})+'\n\n'),150);
@@ -250,13 +273,46 @@ async function run(){
     assert.equal((await rpc('conversation.get',{conversation_id:cid})).messages.filter(m=>m.role==='user').length,2);
     await snapshot('side-chat-live','.main-shell');
     const editSide=text=>read(`(()=>{const el=document.querySelector(".side-composer textarea");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(el,${JSON.stringify(text)});el.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+    await until('document.querySelector(".side-feed .process-duration")?.textContent.includes("用时")');
+    assert.equal(await read('document.querySelectorAll(".side-feed .reply-process").length'),0);
+    await editSide('核对指标口径');
+    await until('document.querySelector(".side-composer .send-button[title=发送]:enabled")');
+    await read('document.querySelector(".side-composer .send-button").click()');
+    await until('document.querySelector(".side-feed .run-state")?.textContent.includes("正在处理")');
+    const stream=await sideStream.promise;
+    stream.think();
+    await until('document.querySelector(".side-feed .process-summary[aria-expanded=true]")?.innerText.includes("正在处理")');
+    assert.equal(await read('document.querySelectorAll(".side-feed .run-state").length'),0);
+    await read('document.querySelector(".side-feed .thinking summary").click()');
+    await until('document.querySelector(".side-feed .thinking")?.innerText.includes("核对统计范围和排除项")');
+    await snapshot('side-chat-process','.main-shell');
+    await read('document.querySelector("[aria-label=\'关闭 确认回滚条件\']").click()');
+    await until('[...document.querySelectorAll(".closed-side")].some(el=>el.textContent.includes("确认回滚条件"))');
+    await read('[...document.querySelectorAll(".closed-side")].find(el=>el.textContent.includes("确认回滚条件")).click()');
+    await until('document.querySelector(".side-feed .thinking")?.innerText.includes("核对统计范围和排除项")');
+    stream.ask();
+    await until('document.querySelector(".side-feed .process-summary")?.innerText.includes("等待你的回答") && document.querySelector(".side-feed .interaction")',30000);
+    assert.equal(await read('document.querySelector(".message-scroll .interaction")'),null);
+    await click('提交回答');
+    await until('document.querySelector(".side-feed .process-summary[aria-expanded=false]")?.textContent.includes("用时") && document.querySelector(".side-feed")?.innerText.includes("统计范围已核对。")');
+    assert.equal(await read('document.querySelectorAll(".side-feed .process-duration").length'),2);
+    assert.equal(await read('document.querySelector(".message-scroll")?.innerText.includes("统计范围已核对。")'),false);
+    await input('主对话独立核对');
+    await until('document.querySelector(".composer-right .send-button[title=发送消息]:enabled")');
+    await read('document.querySelector(".composer-right .send-button").click()');
+    const finishMain=await mainStream.promise;
     await editSide('持续核对');
+    await until('document.querySelector(".side-composer .send-button[title=发送]:enabled")');
     await read('document.querySelector(".side-composer .send-button").click()');
     await until('document.querySelector(".workspace-tabs [aria-label=运行中]") && document.querySelector(".side-composer .send-button[title=停止当前回答]:enabled")');
     assert.equal(typeof releaseReceipt,'function');
     await editSide('持续核对补充');
     await read('document.querySelector(".side-composer .send-button[title=停止当前回答]").click()');
     await until('!document.querySelector(".workspace-tabs [aria-label=运行中]")');
+    await until('document.querySelector(".side-feed")?.innerText.includes("已停止")');
+    assert.ok(await read('document.querySelector(".message-scroll .run-state")?.textContent.includes("正在处理")'));
+    finishMain();
+    await until('document.querySelector(".message-scroll")?.innerText.includes("主对话独立完成。")');
     releaseReceipt();
     await until('document.querySelector(".side-composer .send-button[title=发送]:enabled")');
     assert.equal(await read('document.querySelector(".side-composer textarea").value'),'持续核对补充');

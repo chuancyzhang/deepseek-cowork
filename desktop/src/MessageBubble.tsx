@@ -278,7 +278,7 @@ class ProcessScrollAnchor extends Component<{open: boolean; runId?:string; child
   private section = createRef<HTMLElement>();
   getSnapshotBeforeUpdate(previous: Readonly<{open: boolean; children: ReactNode}>): ProcessScrollSnapshot {
     if (!previous.open || this.props.open) return null;
-    const section = this.section.current, viewport = section?.closest<HTMLElement>('.message-scroll');
+    const section = this.section.current, viewport = section?.closest<HTMLElement>('.message-scroll, .side-feed');
     if (!section || !viewport || !viewport.clientHeight) return null;
     const bounds = viewport.getBoundingClientRect(), top = section.getBoundingClientRect().top;
     if (top >= bounds.bottom) return null;
@@ -294,8 +294,8 @@ class ProcessScrollAnchor extends Component<{open: boolean; runId?:string; child
   render() {return <section className="assistant-turn" data-notice-run={this.props.runId} ref={this.section}>{this.props.children}</section>;}
 }
 
-export const AssistantTurn = memo(function AssistantTurn({messages, cid, active, onAction, onFile, timing, activeRun, interactionRun = activeRun, showDuration = true, stopped = false, statusLabel = '正在处理', questions = [], onInteractionDone = () => {}, reviewTask, onHistory, onHistoryRetry, readOnly = false, videoFiles, videoTasks, parallelProgress}: {
-  messages: Message[]; cid: string; active: boolean; onAction: (action: string, message: Message) => void; onFile: (path: string) => void; timing?: TurnTiming; activeRun?: string; interactionRun?: string; showDuration?: boolean; stopped?: boolean; statusLabel?: string; questions?: QuestionRecord[]; onInteractionDone?: (requestId: string) => void; reviewTask?: ReviewSummary; onHistory?: (files: TurnFile[], selected?: string) => void; onHistoryRetry?: () => void; readOnly?: boolean;
+export const AssistantTurn = memo(function AssistantTurn({messages, cid, active, onAction, onFile, timing, activeRun, interactionRun = activeRun, showDuration = true, showProcessingLabel = false, stopped = false, statusLabel = '正在处理', questions = [], onInteractionDone = () => {}, reviewTask, onHistory, onHistoryRetry, readOnly = false, videoFiles, videoTasks, parallelProgress}: {
+  messages: Message[]; cid: string; active: boolean; onAction: (action: string, message: Message) => void; onFile: (path: string) => void; timing?: TurnTiming; activeRun?: string; interactionRun?: string; showDuration?: boolean; showProcessingLabel?: boolean; stopped?: boolean; statusLabel?: string; questions?: QuestionRecord[]; onInteractionDone?: (requestId: string) => void; reviewTask?: ReviewSummary; onHistory?: (files: TurnFile[], selected?: string) => void; onHistoryRetry?: () => void; readOnly?: boolean;
   videoFiles?: ReadonlyMap<string, unknown>; videoTasks?: ReactNode; parallelProgress?:ParallelProgress;
 }) {
   const {answer, results, hasProcess: messageProcess} = replyParts(messages);
@@ -330,7 +330,7 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
   const summary = <>
     {running ? status === '等待你的回答' ? <CircleHelp size={14} aria-hidden="true"/>
       : <LoaderCircle className="spin" size={14} aria-hidden="true"/> : !stopped && <Sparkles size={14} aria-hidden="true"/>}
-    {status && <span role={pending && running ? 'status' : undefined} className={running && status === '正在处理' ? 'sr-only' : undefined}>{status}</span>}
+    {status && <span role={pending && running ? 'status' : undefined} className={running && !showProcessingLabel && status === '正在处理' ? 'sr-only' : undefined}>{status}</span>}
     {durationLabel && <small className="process-duration">{durationLabel}</small>}
   </>;
   const expert = messages.find(message => message.meta?.conversation_agent?.name || message.meta?.ui_conversation_agent?.name);

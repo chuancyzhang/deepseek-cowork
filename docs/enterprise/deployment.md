@@ -1,6 +1,6 @@
 # DeepSeek Cowork 企业管理后台 · Linux 部署指南
 
-文档适用版本：**5.4.3**
+文档适用版本：**5.4.4**
 
 本指南帮助运维人员在一台 Linux 服务器上通过 Docker Compose（或原生 Python 进程）部署 DeepSeek Cowork 企业管理后台、PostgreSQL 数据库与持久化业务文件卷。部署完成后，把企业地址下的 `/app` 交给平台管理员完成初始化即可。
 
@@ -61,7 +61,7 @@ chmod 600 .env
   COWORK_ALLOW_PLATFORM_HTTP=1
   ```
 
-> **可选容量与并发调优**：首次部署保持 `.env.example` 默认值即可；新部署的登录有效期默认 30 天，可通过 `COWORK_SESSION_SECONDS` 指定初始秒数。管理员在「认证与系统设置」保存的期限优先生效。后续可按需调整 `COWORK_MAX_MODEL_CONCURRENCY`（模型代理并发上限）、`COWORK_CLEANUP_SECONDS`（过期审计清理周期），以及团队空间单文件与总容量上限 `COWORK_MAX_SPACE_FILE_BYTES`、`COWORK_MAX_SPACE_BYTES`。
+> **可选容量与并发调优**：首次部署保持 `.env.example` 默认值即可；新部署的登录有效期默认 30 天，可通过 `COWORK_SESSION_SECONDS` 指定初始秒数，管理员后续在“认证与系统设置”保存的期限优先生效。后续可按需调整 `COWORK_MAX_MODEL_CONCURRENCY`（模型代理并发上限）、`COWORK_CLEANUP_SECONDS`（过期审计清理周期），以及团队空间单文件与总容量上限 `COWORK_MAX_SPACE_FILE_BYTES`、`COWORK_MAX_SPACE_BYTES`。
 
 ## 3. 准备容器镜像
 
@@ -179,9 +179,8 @@ docker compose up -d --no-build --pull never --wait
 
 ## 数据存储与迁移说明
 
-品牌设置和标准化 PNG 随平台数据库备份。品牌修订独立于企业连接配置版本；更换名称或 Logo 通过后台「品牌标识」发布。
-
 - **数据库迁移记录**：`platform.schema_version` 记录当前已完成的数据库结构版本（版本 4 切换为纯 Electron 客户端分发，版本 5 新增企业能力与聊天审计表，版本 6 新增部门树与资源分级授权，版本 7 新增品牌与图片存储及客户端封装品牌快照）。手动执行迁移命令为 `docker compose run --rm platform python -m server migrate`。
+- **企业品牌与图片存储**：品牌配置与标准化 PNG 图片存于平台数据库中，随数据库一并备份；品牌修订号独立于企业连接配置版本，后续直接在后台“品牌标识”发布更新即可。
 - **业务文件卷**：团队空间的共享文件存放在 `COWORK_DATA_DIR/team-space-files`，客户端发布包存放在 `releases` 目录，均位于持久化数据卷中（员工桌面协作方式见[员工指南](employee-guide.md#共同完成任务)）。
 
 ## 日常运维

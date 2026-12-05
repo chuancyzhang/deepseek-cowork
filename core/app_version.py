@@ -1,6 +1,6 @@
 import re
 
-APP_VERSION = "5.4.3"
+APP_VERSION = "5.4.4"
 
 
 def normalize_version(value):

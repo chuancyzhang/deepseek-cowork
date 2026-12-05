@@ -6,22 +6,22 @@ DeepSeek Cowork is a local Windows desktop agent workspace that brings conversat
 
 This is an independent personal project, unaffiliated with DeepSeek.
 
-Documented version: **5.4.3** · [Version notes](docs/releases/5.4.3.md) · [Release history](docs/releases/index.md)
+Documented version: **5.4.4** · [Version notes](docs/releases/5.4.4.md) · [Release history](docs/releases/index.md)
 
 ## Key capabilities
 
-- **Conversations and multitasking**: bind chats to local project folders or run standalone sessions, steer running tasks at any time, inspect live code and command output, and track delegated subtasks in a dedicated tab.
-- **File reading, editing, and change tracking**: read Word/PPT/PDF documents continuously with AI layout checks, inspect wide Excel sheets in region-reading mode, edit code, spreadsheets, HTML, and Markdown in place, and review either per-turn file changes or live Git working-tree diffs.
+- **Conversations and multitasking**: bind a project to one or multiple local folders or run standalone chats, scroll back through long conversations even while output is streaming, steer running tasks at any time, inspect parallel tool progress and delegated subtasks in dedicated tabs, and get notified via sidebar completion dots and native Windows notifications.
+- **File reading, editing, and change tracking**: preview Word and PPT files natively offline without launching Office software (or switch to Print Layout when checking page breaks) alongside PDF reading and AI layout checks, edit spreadsheets, code, HTML, and Markdown in place, inspect wide Excel sheets in region-reading mode, and review either per-turn file changes or live Git working-tree diffs.
 - **Data analysis, charts, and media**: run data analysis and Jupyter notebooks with bundled Python libraries, render Mermaid diagrams, interactive Visualize views, and sandboxed HTML/JavaScript previews, and configure dedicated models for image and video generation or video understanding.
-- **Knowledge libraries and extensibility**: organize public and project files locally, connect WeKnora, Tencent Docs, and Lexiang, install Skills from SkillHub or local packages, connect MCP servers, switch conversation experts, and automate either the built-in browser or an external Chrome / Edge browser.
-- **Schedules and enterprise collaboration**: save recurring tasks with schedules, connect Feishu, DingTalk, WeCom, QQ, or WeChat for remote triggers and result delivery, and use the enterprise edition for department-based access control, shared Skills/MCP/experts, team spaces, and chat-request compliance auditing.
-- **Personalization and experience**: customize themes and reading typography, design and test workspace changes safely in Creation Mode or via the [UI SDK](desktop/sdk/README.md), and accumulate long-term memory and reusable experience across sessions.
+- **Knowledge libraries and extensibility**: organize public and project files locally, connect WeKnora (with LDAP single-login integration in the enterprise edition), Tencent Docs, and Lexiang, install Skills from SkillHub or local packages, connect MCP servers, switch conversation experts, and automate either the built-in browser or an external Chrome / Edge browser.
+- **Schedules and enterprise collaboration**: save recurring tasks with schedules and review execution results in centralized Run History, connect Feishu, DingTalk, WeCom, QQ, or WeChat for remote triggers and result delivery, and use the enterprise edition for department-based access control, shared Skills/MCP/experts, custom enterprise branding (name and logo), configurable login lifetimes, team spaces, and chat-request compliance auditing.
+- **Personalization and experience**: customize themes, instant reading typography, and field-level settings search, design and test workspace changes safely in Creation Mode or via the [UI SDK](desktop/sdk/README.md), and accumulate long-term memory and reusable experience across sessions.
 
 ## Get started
 
 1. Extract the complete `cowork-desktop-vVERSION-windows-x64.zip` archive and launch `deepseek-cowork.exe` inside the extracted `Cowork` folder.
-2. Add a model service under **Settings → Models & Services**, or sign in under **Account & Settings → Enterprise Account**. Upgrades reuse your existing local configuration, chat database, attachments, and workspaces automatically.
-3. Start a new chat. Pick a project folder below the composer when working on an existing codebase or folder, attach your reference files, and describe what you want produced.
+2. Click **Account & Settings** in the bottom-left corner, open **Settings → Models & Services** to add an API Key or provider account, or select **Enterprise Account** to sign in and use organization-assigned resources. Upgrades reuse your existing local configuration, chat database, attachments, and workspaces automatically.
+3. Start a new chat. Pick a project below the composer when working on existing local folders (single or multi-folder), attach your reference files, and describe what you want produced.
 4. Follow the execution timeline, add follow-up instructions if needed, and click any generated file to inspect, edit, and save it in the right-hand workspace.
 
 See the [user guide](docs/user-guide.md) (in Chinese) for step-by-step instructions and troubleshooting.

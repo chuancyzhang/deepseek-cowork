@@ -152,6 +152,13 @@ app.whenReady().then(async()=>{
   await snapshot('task-context');
   await read('document.querySelector(".task-scope button").click()');
   await until('!document.querySelector(".task-scope") && !document.querySelector(".execution-context .error-text")');
+  await read('[...document.querySelectorAll(".context-heading button")].find(button=>button.textContent==="查看完整请求").click()');
+  await until('[...document.querySelectorAll(".context-heading")].at(-1)?.textContent.includes("刷新")');
+  assert.equal(await read('[...document.querySelectorAll(".context-heading")].at(-1).querySelectorAll("button").length'),1);
+  await read('[...document.querySelectorAll(".execution-context summary")].at(-1).click()');
+  await read('[...document.querySelectorAll(".execution-context summary")].at(-1).querySelector("button").click()');
+  await until('window.copied?.includes("核对请求原文")');
+  assert.equal(await read('[...document.querySelectorAll(".execution-context details")].at(-1).open'),false);
   await read('window.collapsePreview(true)');
   const collapseSummary='document.querySelector(".collapse-fixture .process-summary")';
   await until(collapseSummary+'?.getAttribute("aria-expanded")==="true"');

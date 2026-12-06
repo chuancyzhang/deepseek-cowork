@@ -89,6 +89,8 @@
 }
 .process-path{display:block;max-width:100%;font-size:calc(12px * var(--font-scale,1));font-weight:500;overflow-wrap:anywhere;text-align:start}
 .user-text{user-select:text;cursor:text}
+.user-text-folded {max-height: 8lh; overflow: hidden}
+.user-text-toggle {display: inline-flex; align-items: center; gap: 3px; margin-top: 4px}
 .message-more{position:relative}
 .message-more-menu{position:absolute;bottom:100%;left:0;min-width:155px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:5px;z-index:8;box-shadow:0 4px 18px #0001}
 .message-more-menu>button{width:100%;padding:9px 10px;text-align:left;justify-content:flex-start;font-size:12px;white-space:nowrap;color:var(--text)}

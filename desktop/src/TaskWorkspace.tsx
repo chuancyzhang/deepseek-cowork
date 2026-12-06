@@ -180,7 +180,7 @@ export default function TaskWorkspace({ openReview, openFile = () => {}, cid, co
         {disclosure('selected-references', '引用与资料', {conversations: snapshot?.current_context?.conversation_refs || [], knowledge: snapshot?.current_context?.knowledge_refs || []})}
         <div className="context-heading"><strong>{historical ? '该轮任务提交' : '本轮任务提交'}</strong>{snapshot?.submitted_context && copyButton('submitted-context', stringify(snapshot.submitted_context))}</div>
         {snapshot?.submitted_context ? <>{disclosure('submitted-context', '查看完整提交上下文', snapshot.submitted_context)}<p className="muted">来自{historical ? '该轮' : '本轮'}已接收的提交记录，当前选择将在下次任务生效。</p></> : <p className="muted">还没有提交任务。</p>}
-        <div className="context-heading"><strong>{historical ? '该轮最近模型请求' : '最近模型请求'}</strong>{request && copyButton('request-context', stringify(request))}<button className="text-link" disabled={requestBusy} onClick={() => void readRequest()}>{requestBusy ? '读取中…' : request ? '刷新' : '查看完整请求'}</button></div>
+        <div className="context-heading"><strong>{historical ? '该轮最近模型请求' : '最近模型请求'}</strong><button className="text-link" disabled={requestBusy} onClick={() => void readRequest()}>{requestBusy ? '读取中…' : request ? '刷新' : '查看完整请求'}</button></div>
         {requestError && <p className="error-text" role="alert">{requestError}</p>}{request && <>{disclosure('request-context', '请求原文', request, true)}<p className="muted">{request.scope}</p></>}
       </div>}
     </div>

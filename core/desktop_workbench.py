@@ -196,7 +196,7 @@ class DesktopWorkbench:
 
 
 class DesktopFiles:
-    methods = frozenset(['workspace.list', 'workspace.changes', 'workspace.diff', 'workspace.file_history', 'workspace.attach', 'workspace.attach_data', 'workspace.create', 'file.describe', 'file.open', 'file.save', 'file.save_copy',
+    methods = frozenset(['workspace.list', 'workspace.changes', 'workspace.diff', 'workspace.file_history', 'workspace.attach', 'workspace.attach_data', 'workspace.read_pasted_text', 'workspace.create', 'file.describe', 'file.open', 'file.save', 'file.save_copy',
                          'file.render', 'file.render_result', 'file.renderers', 'file.review_records', 'file.review_batch', 'file.review_image', 'file.install_renderer', 'file.preview', 'file.release_native'])
 
     def __init__(self, storage, config, jobs=None):
@@ -316,6 +316,11 @@ class DesktopFiles:
                 if len(result) >= 500:
                     break
             return {"root": str(root), "folder": str(folder), "files": result}
+        if method == "workspace.read_pasted_text":
+            target = Path(p["path"]).resolve()
+            if target.parent != self.attachment_root(cid) or target.suffix.lower() != ".txt":
+                raise ValueError("请选择当前对话的文本附件。")
+            return target.read_bytes().decode("utf-8")
         if method == "workspace.attach_data":
             root = self.attachment_root(cid)
             name = str(p.get("name") or "粘贴图片.png")

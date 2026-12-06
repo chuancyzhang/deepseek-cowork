@@ -442,7 +442,7 @@ export default function Sidebar(props: Props) {
         </section>
         <section aria-label="最近">
           <div className="sidebar-section spaced"><span>最近</span>{(selection || model.recent.length>0) &&
-            <button className="batch-toggle" disabled={!props.layout || saving} onClick={()=>selection?leaveSelection():setSelection([])}>{selection?'完成':'多选'}</button>}</div>
+            <button className={'batch-toggle' + (selection ? '' : ' sidebar-section-actions')} disabled={!props.layout || saving} onClick={()=>selection?leaveSelection():setSelection([])}>{selection?'完成':'多选'}</button>}</div>
           {model.recent.slice(0, limit).map(chat=>selection ? <label key={chat.id} className="batch-chat">
             <input type="checkbox" checked={selection.includes(chat.id)} disabled={saving} onChange={e=>{
               const checked=e.target.checked;setSelection(prev=>checked?[...(prev||[]),chat.id]:(prev||[]).filter(id=>id!==chat.id));

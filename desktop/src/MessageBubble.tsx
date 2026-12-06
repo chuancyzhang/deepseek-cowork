@@ -3,7 +3,7 @@ import {WindowRow, LongText} from './HistoryWindow';
 import {MarkdownBlocks,plainFence} from './markdownBlocks';
 import ReactMarkdown, {type Components, type UrlTransform} from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { BookOpen, Check, ChevronDown, ChevronRight, CircleHelp, Copy, ExternalLink, FileText, GitBranch, PanelRightOpen, Image as ImageIcon, Link, LoaderCircle, MessageSquare, MoreHorizontal, Pencil, Puzzle, RefreshCw, Sparkles, Trash2, Users, Wrench } from 'lucide-react';
+import { BookOpen, Check, ChevronDown, ChevronUp, ChevronRight, CircleHelp, Copy, ExternalLink, FileText, GitBranch, PanelRightOpen, Image as ImageIcon, Link, LoaderCircle, MessageSquare, MoreHorizontal, Pencil, Puzzle, RefreshCw, Sparkles, Trash2, Users, Wrench } from 'lucide-react';
 import {agentRecords, agentTools} from './subagents';
 import type { FileReference, Message, TurnFile } from './types';
 import {FileSummary} from './WorkspaceChanges';
@@ -166,6 +166,35 @@ function Disclosure({ title, children, stateKey, kind = 'tool-entry' }: { title:
   return <details className={kind} open={open} onToggle={event => {if (open !== event.currentTarget.open) setOpen(event.currentTarget.open);}}><summary>{title}<Chevron size={13} aria-hidden="true"/></summary>{open && children}</details>;
 }
 
+function UserText({text, scope}: {text: string; scope: string}) {
+  const content = useRef<HTMLDivElement>(null);
+  const [long, setLong] = useState(false);
+  const [expanded, setExpanded] = useDisclosure<boolean>('user-text:' + scope, false);
+  useLayoutEffect(() => {
+    const node = content.current!;
+    const measure = () => setLong(node.offsetHeight > parseFloat(getComputedStyle(node).lineHeight) * 11 + 0.5);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [text]);
+  function toggle() {
+    const node = content.current!;
+    const scroll = node.closest('.message-scroll, .snippet-source, .side-feed');
+    const bubble = node.closest('article');
+    if (expanded && scroll && bubble) {
+      const offset = bubble.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+      if (offset < 0) scroll.scrollTop += offset;
+    }
+    setExpanded(!expanded);
+  }
+  return <><div className={'user-text' + (long && !expanded ? ' user-text-folded' : '')}>
+    <div ref={content}><LongText text={text}/></div>
+  </div>{long && <button type="button" className="text-link user-text-toggle" aria-expanded={expanded} onClick={toggle}>
+    {expanded ? '收起' : '展开全文'}{expanded ? <ChevronUp size={13}/> : <ChevronDown size={13}/>}
+  </button>}</>;
+}
+
 function MessageTimestamp({createdAt}: {createdAt?: number}) {
   const time = messageTime(createdAt);
   return time ? <time className="message-time" dateTime={time.iso} title={time.full} aria-label={time.full}>{time.label}</time> : null;
@@ -213,8 +242,8 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, a
     </div>}
     {!answerOnly && !!message.reasoning_content && <Disclosure stateKey={cid + ':' + message.id} kind="thinking" title={<><Sparkles size={13}/>深度思考</>}><div className="markdown"><Markdown text={message.reasoning_content} streaming={message.live} onFile={onFile} cid={cid}/></div></Disclosure>}
     {!answerOnly && !!message.tool_calls?.length && <div className="message-tool-calls">{message.tool_calls.map((tool, index) => <button className="message-tool-link" key={tool.id || index} onClick={() => onAction('tool', {...message, tool_call_id: tool.id})}><Wrench size={14}/><span>{tool.function?.name || tool.name || '工具调用'}</span><ChevronDown size={13}/></button>)}</div>}
-    {!!otherFiles.length && <div className="message-files">{otherFiles.map(file => <button key={file.path} title={file.path} onClick={() => onFile(file.path)}><FileText size={14}/>{file.name}</button>)}</div>}
-    {text && <div className="markdown">{message.role === 'user' ? <div className="user-text"><LongText text={text}/></div> : text.split(/^::cowork-inline-vis\{file="([a-z0-9][a-z0-9.-]*\.html)"\}\s*$/m).map((part, index) => index % 2 ? <InlineVisualization key={part} cid={cid} file={part}/> : <Markdown key={index} text={part} streaming={message.live} onFile={onFile} files={referencedFiles} previewScope={cid+':'+message.id+':'+index} cid={cid}/>)}</div>}
+    {!!otherFiles.length && <div className="message-files">{otherFiles.map(file => <button key={file.path} title={file.path} onClick={() => onFile(file.path)}><FileText size={14}/>{file.pastedTextLabel || file.name}</button>)}</div>}
+    {text && <div className="markdown">{message.role === 'user' ? <UserText text={text} scope={cid + ':' + message.id}/> : text.split(/^::cowork-inline-vis\{file="([a-z0-9][a-z0-9.-]*\.html)"\}\s*$/m).map((part, index) => index % 2 ? <InlineVisualization key={part} cid={cid} file={part}/> : <Markdown key={index} text={part} streaming={message.live} onFile={onFile} files={referencedFiles} previewScope={cid+':'+message.id+':'+index} cid={cid}/>)}</div>}
     {message.role === 'user' && imageFiles.length > 0 && <ImageAttachments cid={cid} files={imageFiles} onOpen={onFile}/>}
     {changeSummary || <FileSummary references={documents} openFile={onFile}/>}
     </div>

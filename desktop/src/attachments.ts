@@ -16,7 +16,7 @@ export function markdownFilePath(url: string): string {
   return value.replace(/^\/([a-z]:[\\/])/i, '$1');
 }
 
-type MessageFile = Pick<Attachment, 'path' | 'name'>;
+type MessageFile = Pick<Attachment, 'path' | 'name' | 'pastedTextLabel'>;
 
 export function messageAttachments(message: Message): MessageFile[] {
   return message.meta?.desktop_attachments || (message.meta?.user_added_files || [])
@@ -63,6 +63,19 @@ export function remarkFileReferences(files: FileReference[] = []) {
     };
     visit(tree);
   };
+}
+
+export function isLongPaste(text: string) {
+  return text.length >= 4000 || text.split('\n').length > 80;
+}
+
+export async function receivePastedText(conversationId: string, text: string): Promise<Attachment[]> {
+  const name = '粘贴文本-' + Date.now() + '.txt';
+  const [file] = await receiveAttachments(conversationId, [new File([text], name, {type: 'text/plain'})]);
+  const firstLine = text.match(/[^\s][^\r\n]*/)?.[0].trim() || '粘贴文本';
+  const chars = Array.from(firstLine.slice(0, 40));
+  const pastedTextLabel = chars.slice(0, 18).join('') + (chars.length > 18 ? '…' : '');
+  return [{...file, pastedTextLabel}];
 }
 
 export async function receiveAttachments(conversationId: string, files: File[]): Promise<Attachment[]> {

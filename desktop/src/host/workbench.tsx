@@ -628,7 +628,7 @@ export function useWorkbenchController() {
         conversation_id:value.id, paths:input.attachments.map(file => file.path),
       }) : [];
       if (!fromSameHome()) throw new Error('聊天已切换，原草稿仍保留。');
-      return {...input, attachments:copied.map((file,index) => ({...file, name:input.attachments[index].name}))};
+      return {...input, attachments:copied.map((file,index) => ({...input.attachments[index], ...file, name:input.attachments[index].name}))};
     });
     if (!fromSameHome()) return;
     releaseWindow(sourceId);

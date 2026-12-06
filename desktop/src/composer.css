@@ -101,3 +101,4 @@
 .model-menu .model-media-link{border-top:1px solid var(--line);border-radius:0;margin-top:2px;padding-top:12px;padding-bottom:12px;flex-shrink:0}
 .composer-menu.model-menu {position:fixed; bottom:auto; max-width:none}
 .model-menu .picker-list {scrollbar-gutter:stable}
+.context-chip > .convert-pasted-text {color: var(--link); flex-shrink: 0; white-space: nowrap}

@@ -60,7 +60,10 @@ const parentMessages=[{id:'parent-stage',role:'assistant',content:'我会把运�
 const originalCall=window.cowork.call;window.agentCalls=[];
 window.cowork.call=async(method,p={})=>{
   if(method==='task.inspect' && window.contextMode)return {run:{id:p.run_id || 'r',status:'completed'},calls:[],agents:[],current_context:{workspace:'D:/projects/research',model:'DeepSeek',mode:'普通任务'},submitted_context:{workspace:'D:/projects/research',model:'DeepSeek',skills:['资料核对']}};
-  if(method==='task.context' && window.contextMode)throw Error('该轮的模型请求快照已被后续请求替换。请返回当前任务后查看最新请求。');
+  if(method==='task.context' && window.contextMode){
+    if(p.run_id==='historical')throw Error('该轮的模型请求快照已被后续请求替换。请返回当前任务后查看最新请求。');
+    return {scope:'当前任务',request:{messages:[{role:'user',content:'核对请求原文'}]}};
+  }
   if(method==='conversation.side_list')return [];if(method==='workbench.list')return {tabs:[]};if(method==='workbench.profiles')return [];
   if(method==='agent.list')return p.conversation_id==='c'?structuredClone(agents):[];
   if(method==='agent.get'){const value=structuredClone(childData[p.agent_id]);if(window.delayAgent===p.agent_id){window.delayAgent=null;await new Promise(resolve=>window.releaseAgent=resolve);}return value;}

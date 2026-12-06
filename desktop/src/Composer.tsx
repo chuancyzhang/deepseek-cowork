@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { ArrowLeft, ArrowUp, BookOpen, Check, ChevronDown, ChevronRight, FileText, Folder, Link, LoaderCircle, MessageCircleQuestion, MessageSquare, Paperclip, Play, Plus, Puzzle, Search, ShieldCheck, SlidersHorizontal, Square, UserRound, X } from 'lucide-react';
 import type { Attachment, Conversation, Settings, ModePlugin } from './types';
+import type {Drafts} from './drafts';
 import {folderLabel} from './projects';
-import { receiveAttachments } from './attachments';
+import { isLongPaste, receiveAttachments, receivePastedText } from './attachments';
+import DraftAttachmentChip from './DraftAttachmentChip';
 import ImageAttachments, {isImageAttachment} from './ImageAttachment';
 import {enterpriseExpertModel, enterpriseSource, useEnterpriseCapabilities, type EnterpriseCapabilityKind} from './enterpriseCapabilities';
 
@@ -32,7 +34,7 @@ type Props = {
   send: () => Promise<void>; stop: () => Promise<void>; attach: () => Promise<void>; permission: (enabled: boolean) => Promise<void>;
   selectModel: (id: string) => Promise<void>; route: (name: string) => Promise<void>; error: (message: string) => void;
   browseLibrary: () => Promise<void>;
-  openFile?: (path: string) => void;
+  openFile: (path: string) => void; drafts: Drafts;
   home?: boolean;
   modes?: ModePlugin[]; creation?: boolean; enterCreation?: () => Promise<void>; exitCreation?: () => Promise<void>;
 };
@@ -195,10 +197,20 @@ export default function Composer(props: Props) {
       close(); textarea.current?.focus();
     } catch (failure) { setFailure((failure as Error).message); } finally { setBusy(false); }
   }
-  async function importFiles(files: File[]) {
-    const cid = await props.ensureConversation();
-    const added = await receiveAttachments(cid, files);
-    if (latest.current.conversation?.id === cid) latest.current.setAttachments([...latest.current.attachments, ...added.filter(item => !latest.current.attachments.some(old => old.path === item.path))]);
+  async function importFiles(files: File[] | string, start = 0, end = start) {
+    let cid = conversation?.id || '';
+    let added: Attachment[];
+    try {
+      cid = await props.ensureConversation();
+      added = typeof files === 'string' ? await receivePastedText(cid, files) : await receiveAttachments(cid, files);
+    } catch (failure) {
+      if (typeof files !== 'string') throw failure;
+      const draft = props.drafts.get(cid).value;
+      props.drafts.change(cid, {...draft, text: draft.text.slice(0, start) + files + draft.text.slice(draft.text === text ? end : start)});
+      throw new Error('文字附件未保存，原文已保留在草稿。' + (failure as Error).message);
+    }
+    const draft = props.drafts.get(cid).value;
+    props.drafts.change(cid, {...draft, attachments: [...draft.attachments, ...added.filter(item => !draft.attachments.some(old => old.path === item.path))]});
   }
   const personal = section === 'conversations' ? conversations.filter(item => item.id !== conversation?.id && !item.meta.archived && item.has_messages)
     : section === 'experts' ? [{id: '', name: '默认助手', description: ''}, ...items.filter(item => item.enabled !== false)]
@@ -228,9 +240,10 @@ export default function Composer(props: Props) {
           return <div className="context-chip skill-chip" key={name}>{connector ? <Link size={13}/> : <Puzzle size={13}/>}<button disabled={busy} title={'选择' + label + '：' + display} aria-label={'选择' + label + ' ' + display} aria-haspopup="dialog" aria-expanded={menu === 'add' && section === category} onClick={() => open('add', category)}><span>{label} {display}</span></button><button disabled={busy} aria-label={'移除能力 ' + display} onClick={() => void applyPreference({selected_skill_names: skills.filter(item => item !== name)})}><X size={12}/></button></div>;
         })}
         {knowledge.map((ref, index) => <div className="context-chip knowledge-chip" key={JSON.stringify(ref)}><BookOpen size={13}/><button title={ref.title || ref.name} onClick={() => void props.browseLibrary().catch(failure => error(failure.message))}><span>资料 {ref.title || ref.name}</span></button><button aria-label={'移除资料 ' + (ref.title || ref.name)} onClick={() => void applyPreference({knowledge_refs: knowledge.filter((_, i) => i !== index)})}><X size={12}/></button></div>)}
-        {attachments.filter(file => !isImageAttachment(file)).map(file => <div className="context-chip" key={file.path}><Paperclip size={13}/><span title={file.path}>{file.name}</span><button aria-label={'移除附件 ' + file.name} onClick={() => setAttachments(attachments.filter(item => item.path !== file.path))}><X size={12}/></button></div>)}
+        {attachments.filter(file => !isImageAttachment(file)).map(file => <DraftAttachmentChip key={file.path} file={file} cid={conversation?.id || ''} draft={{text, attachments}} input={textarea}
+          change={value => props.drafts.change(conversation?.id || '', value)} open={props.openFile} disabled={sending} error={error} remove={() => setAttachments(attachments.filter(item => item.path !== file.path))}/>)}
       </div>}
-      <textarea ref={textarea} aria-label="消息输入" placeholder={active ? '补充要求，或留下下一步想法…' : props.home ? '描述任务…' : '描述任务，输入 @ 引用会话或选择专家'} value={text} onFocus={() => {if (menu && menu !== 'mention') close();}} onPointerDown={() => {if (menu && menu !== 'mention') close();}} onChange={event => {
+      <textarea ref={textarea} aria-label="消息输入" placeholder={active ? '补充要求，或留下下一步想法…' : props.home ? '描述任务…' : '描述任务，输入 @ 引用会话或选择专家'} value={text} onFocus={event => {event.currentTarget.dataset.cursorOwner = conversation?.id || ''; if (menu && menu !== 'mention') close();}} onPointerDown={() => {if (menu && menu !== 'mention') close();}} onChange={event => {
         if (menu && menu !== 'mention') close();
         setText(event.target.value);
         if (event.target.value[event.target.selectionStart - 1] === '@') { setMentionStart(event.target.selectionStart - 1); setPending({skills: [...skills], expert: prefs.conversation_agent || {}, references: refs.map(ref => ref.session_id)}); open('mention', 'experts'); }
@@ -238,7 +251,10 @@ export default function Composer(props: Props) {
         const files = [...event.clipboardData.files];
         if (files.length) {event.preventDefault(); void importFiles(files).catch(failure => error(failure.message)); return;}
         const value = event.clipboardData.getData('text/plain');
-        if (value.length >= 4000 || value.split('\n').length > 80) {event.preventDefault(); const start = event.currentTarget.selectionStart, end = event.currentTarget.selectionEnd; void importFiles([new File([value], '粘贴文本-' + Date.now() + '.txt', {type: 'text/plain'})]).catch(failure => {latest.current.setText(latest.current.text.slice(0,start) + value + latest.current.text.slice(end)); error('文字附件未保存，原文已保留在输入框。' + failure.message);});}
+        if (isLongPaste(value)) {
+          event.preventDefault();
+          void importFiles(value, event.currentTarget.selectionStart, event.currentTarget.selectionEnd).catch(failure => error(failure.message));
+        }
       }}/>
       <div className="composer-toolbar"><div className="composer-left">
         <button className="icon-button" title="添加上下文" aria-label="添加上下文" aria-expanded={menu === 'add'} onClick={() => menu === 'add' ? close() : open('add')}><Plus size={18}/></button>

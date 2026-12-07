@@ -7,6 +7,7 @@ export function brandedModel(model: Model, brandName?: string): Model {
 }
 
 export type EnterpriseStatus = {
+  generation?: string;
   connection?: {platform_name:string; platform_url:string};
   connection_source?: string;
   previous_connection?: {platform_name:string; platform_url:string};

@@ -1,7 +1,7 @@
 """Identity-scoped adapters for connected libraries and enterprise spaces."""
 from pathlib import Path
 
-from core.enterprise_client import EnterpriseClient, EnterpriseStore
+from core.enterprise_client import EnterpriseClient, EnterpriseLoginExpired, EnterpriseStore
 from core.knowledge_library import KnowledgeStore, service_url
 from core.knowledge_sources import MultiSourceKnowledgeService
 from core.team_spaces import TeamSpaceClient
@@ -13,7 +13,7 @@ class Connections:
         "library.upload", "library.uploads", "library.check_upload", "library.tenant", "library.import", "library.mkdir", "library.folder",
         "library.rename", "library.trash", "library.trash_list", "library.restore", "library.locate",
         "library.create_file", "library.paste", "library.edit_open", "library.edit_save", "library.create_manual",
-        "enterprise.status", "enterprise.capabilities", "enterprise.capabilityCredential", "enterprise.bind", "enterprise.providers", "enterprise.login", "enterprise.refresh", "enterprise.logout",
+        "enterprise.status", "enterprise.capabilities", "enterprise.capabilityCredential", "enterprise.bind", "enterprise.providers", "enterprise.login", "enterprise.refresh", "enterprise.sync_models", "enterprise.logout",
         "team.list", "team.detail", "team.collection", "team.object", "team.execute", "team.upload", "team.download", "team.conversation"})
 
     def __init__(self, service):
@@ -181,6 +181,18 @@ class Connections:
             label = "上传资料" if action == "upload" else "保存资料" if action in {"create_manual", "edit_save"} else "读取资料"
             return self.s.jobs.submit(label, operation)
         if method.startswith("enterprise."):
+            def authorization_changed(models, member):
+                if models:
+                    self.s.publish({"event": "settings_changed"})
+                if member:
+                    self.s.publish({"event": "enterprise_changed"})
+
+            if action == "sync_models":
+                try:
+                    state = self.enterprise.refresh(menu_generation=p.get("generation") or "", on_change=authorization_changed)
+                except EnterpriseLoginExpired:
+                    return {"status": "login_required"}
+                return {"status": "ready", "count": len(state["models"])} if state else {"status": "inactive"}
             if action == "status":
                 from core.enterprise_chat_audit import pending_status
                 state = self.enterprise.store.connection_status()
@@ -205,14 +217,17 @@ class Connections:
                     self.enterprise.login(p.get("provider"), cancelled,
                         lambda url: progress("请在浏览器完成登录", url=url), username=p.get("username", ""), password=p.get("password", ""))
                 elif action == "refresh":
-                    self.enterprise.refresh()
+                    # Manual refresh also reloads the enterprise capability catalog.
+                    self.enterprise.refresh(on_change=lambda models, member: authorization_changed(models, False))
+                    self.branding.start()
+                    self.s.publish({"event": "enterprise_changed"})
                 elif action == "logout":
                     try:
                         self.enterprise.logout()
                     finally:
                         self.s.publish({"event": "enterprise_changed"})
                         self.s.publish({"event": "settings_changed"})
-                if action in {"bind", "login", "refresh"}:
+                if action in {"bind", "login"}:
                     self.branding.start()
                     self.s.publish({"event": "enterprise_changed"})
                     self.s.publish({"event": "settings_changed"})

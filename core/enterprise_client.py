@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import Future
 from contextlib import contextmanager
 from functools import cached_property
 import hashlib
@@ -10,6 +11,7 @@ import logging
 from pathlib import Path
 import secrets
 import sqlite3
+import threading
 import time
 import uuid
 from urllib.parse import quote, urlsplit
@@ -36,6 +38,10 @@ def _effective_connection(current, package):
 
 
 class EnterpriseError(RuntimeError):
+    pass
+
+
+class EnterpriseLoginExpired(EnterpriseError):
     pass
 
 
@@ -141,6 +147,19 @@ class EnterpriseStore:
             return {**state["weknora_account"], "generation": state["generation"]}
         return {}
 
+    def update_authorization(self, session, me):
+        """Merge only the fields owned by /me, keeping the current protected credential."""
+        with self.db() as db:
+            row = db.execute("SELECT public FROM connection WHERE id=1").fetchone()
+            current = json.loads(row[0]) if row else {}
+            if current.get("generation") != session["generation"]:
+                raise EnterpriseError("企业连接已改变，请重新操作。")
+            updated = {**current, "connection": session["connection"], "member": me["member"],
+                       "models": me["models"], "chat_audit_version": me.get("chat_audit_version", 0)}
+            if updated != current:
+                db.execute("UPDATE connection SET public=? WHERE id=1", (json.dumps(updated, ensure_ascii=False),))
+            return updated, current.get("models", []) != updated["models"], current.get("member") != updated["member"]
+
     def connection(self):
         status = self.connection_status()
         if status.get("connection_error"):
@@ -193,6 +212,8 @@ class EnterpriseClient:
     def __init__(self, store=None, *, transport=None):
         self.store = store or EnterpriseStore()
         self.transport = transport
+        self._refresh_lock = threading.Lock()
+        self._refreshes = {}
 
     def request(self, connection, method, path, *, token="", payload=None):
         loopback = urlsplit(connection["platform_url"]).hostname in {"localhost", "127.0.0.1", "::1"}
@@ -201,6 +222,8 @@ class EnterpriseClient:
                               trust_env=not loopback) as client:
                 response = client.request(method, connection["platform_url"].rstrip("/") + path, json=payload,
                                           headers={"Authorization": "Bearer " + token} if token else {})
+            if response.status_code == 401 and path == "/api/v1/me":
+                raise EnterpriseLoginExpired("企业登录已失效，请重新登录。")
             data = response.json()
         except (httpx.HTTPError, ValueError) as exc:
             log.warning("enterprise.request_failed method=%s loopback=%s reason=%s", method, loopback, type(exc).__name__)
@@ -329,15 +352,41 @@ class EnterpriseClient:
         log.info("enterprise.login_completed platform=%s member=%s", connection["platform_id"], me["member"]["id"])
         return state
 
-    def refresh(self):
-        state = self.store.read(secret=True)
-        token = state.get("access_token", "")
-        if not token:
-            raise EnterpriseError("请先登录企业账号。")
-        me = self.request(state["connection"], "GET", "/api/v1/me", token=token)
-        state.update(member=me["member"], models=me["models"], chat_audit_version=me.get("chat_audit_version", 0))
-        self.store.write(state, token, expected_generation=state["generation"])
-        return state
+    def refresh(self, *, menu_generation=None, on_change=None):
+        with self._refresh_lock:
+            state = self.store.read(secret=True)
+            generation = state.get("generation")
+            if menu_generation is not None and (
+                    generation != menu_generation or not state.get("member") or state.get("expires_at", 0) <= time.time()):
+                return None
+            token = state.get("access_token")
+            if not token:
+                if menu_generation is not None:
+                    return None
+                raise EnterpriseError("请先登录企业账号。")
+            pending = self._refreshes.get(generation)
+            if pending is None:
+                self._refreshes[generation] = future = Future()
+        if pending is not None:
+            return pending.result()
+        source = "picker" if menu_generation is not None else "manual"
+        try:
+            log.info("enterprise.refresh_started source=%s", source)
+            me = self.request(state["connection"], "GET", "/api/v1/me", token=token)
+            updated, models_changed, member_changed = self.store.update_authorization(state, me)
+            if on_change:
+                on_change(models_changed, member_changed)
+            log.info("enterprise.refresh_completed source=%s models=%d changed=%s",
+                     source, len(updated["models"]), models_changed)
+            future.set_result(updated)
+            return updated
+        except Exception as exc:
+            log.warning("enterprise.refresh_failed source=%s reason=%s", source, type(exc).__name__)
+            future.set_exception(exc)
+            raise
+        finally:
+            with self._refresh_lock:
+                del self._refreshes[generation]
 
     def logout(self):
         state = self.store.read(secret=True)

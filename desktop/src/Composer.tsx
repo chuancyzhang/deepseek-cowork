@@ -43,9 +43,17 @@ type Props = {
 const categories = [['mode', '模式', SlidersHorizontal], ['experts', '专家', UserRound], ['skills', '技能', Puzzle], ['connectors', '连接器', Link], ['conversations', '对话', MessageSquare], ['variables', '插入变量', FileText]] as const;
 const enterpriseKinds: Partial<Record<string, EnterpriseCapabilityKind>> = {skills: 'skill', connectors: 'mcp', experts: 'expert'};
 const enterpriseSelection = (key: string) => key.startsWith('enterprise.') || key.startsWith('mcp-server-enterprise_');
+function restoreRemovedModelFocus(row: HTMLButtonElement | null) {
+  if (!row) return;
+  return () => {
+    if (document.activeElement === row)
+      row.closest('.model-menu')?.querySelector('input')?.focus({preventScroll:true});
+  };
+}
+type ModelSync = {status:'ready'; count:number} | {status:'inactive'|'login_required'|'loading'} | {status:'error'; message:string};
 
 export default function Composer(props: Props) {
-  const {packageBrandName} = useEnterpriseAccount();
+  const {packageBrandName, signedIn, state: account} = useEnterpriseAccount();
   const { conversation, conversations, settings, text, setText, attachments, setAttachments, skills, active, sending, textarea, error } = props;
   const [menu, setMenu] = useState(''), [section, setSection] = useState(''), [query, setQuery] = useState(''), [items, setItems] = useState<any[]>([]), [busy, setBusy] = useState(false), [failure, setFailure] = useState('');
   const [pending, setPending] = useState<{skills: string[]; expert: any; references: string[]; defaultModel?: string} | null>(null), [mentionStart, setMentionStart] = useState(-1), [dragging, setDragging] = useState(false);
@@ -54,6 +62,23 @@ export default function Composer(props: Props) {
   const [placement, setPlacement] = useState({above:true, height:420});
   const root = useRef<HTMLDivElement>(null), latest = useRef(props); latest.current = props;
   const modelTrigger = useRef<HTMLButtonElement>(null), modelPanel = useRef<HTMLDivElement>(null);
+  const [syncAttempt, retrySync] = useState(0);
+  const [modelSync, setModelSync] = useState<ModelSync>({status:'inactive'});
+  const generation = signedIn ? account?.generation : undefined;
+  useLayoutEffect(() => {
+    if (menu !== 'model' || !generation) {
+      setModelSync({status:'inactive'});
+      return;
+    }
+    let current = true;
+    setModelSync({status:'loading'});
+    call<ModelSync>('enterprise.sync_models', {generation}).then(result => {
+      if (current) setModelSync(result);
+    }).catch((error:Error) => {
+      if (current) setModelSync({status:'error', message:error.message});
+    });
+    return () => {current = false;};
+  }, [menu, generation, syncAttempt]);
   const folders = useRef<HTMLDetailsElement>(null);
   const previousId = useRef(conversation?.id), hover = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lists = useRef(new Map<string, Promise<any[]>>());
@@ -65,6 +90,8 @@ export default function Composer(props: Props) {
   const models = useMemo(() => settings?.models.map(item => brandedModel(item, packageBrandName)) || [], [settings?.models, packageBrandName]);
   const chatModels = models.filter(item => item.chat_supported !== false);
   const model = models.find(model => model.id === (prefs.selected_model_id || settings?.selected_model_id));
+  const selectedId = prefs.selected_model_id || settings?.selected_model_id;
+  const modelLabel = model?.label || (selectedId?.startsWith('enterprise:') ? '请重新选择对话模型' : '选择对话模型');
   const modes = [{mode:'execution',name:'直接推进',description:'讨论、执行并完成任务',scope:'run'},...(props.modes || []).filter(item=>item.enabled)];
   function close() { clearTimeout(hover.current); lists.current.clear(); setMenu(''); setSection(''); setQuery(''); setPending(null); setExpanded([]); }
   function open(target: string, part = '') { clearTimeout(hover.current); lists.current.clear(); setMenu(target); setSection(part); setQuery(''); setFailure(''); }
@@ -266,7 +293,7 @@ export default function Composer(props: Props) {
         <button className="text-tool" title={enterpriseSelection(prefs.conversation_agent?.id || '') ? '选择专家 · 当前为企业专家' : '选择专家'} onClick={() => open('add','experts')}><UserRound size={14}/><span>{prefs.conversation_agent?.name || '专家'}</span></button>
         {prefs.mode === 'grilling' && <div className="mode-chip">{!active && <button aria-label="取消拷问模式" onClick={() => void applyPreference({mode: 'execution', grill_execution_confirmed: false})}><X size={12}/></button>}<button onClick={() => open('add','mode')}>拷问模式</button></div>}
         {props.creation && <div className="mode-chip"><button onClick={()=>open('add','mode')}>创造模式</button></div>}
-      </div><div className="composer-right"><button ref={modelTrigger} className="model-trigger" aria-expanded={menu === 'model'} aria-haspopup="dialog" title={model?.label || '选择对话模型'} onClick={() => menu === 'model' ? close() : open('model')}><span>{model?.label || '选择对话模型'}{prefs.reasoning_effort ? ' · ' + prefs.reasoning_effort : ''}</span><ChevronDown size={12}/></button><button className="send-button" title={active && !text.trim() && !attachments.length ? '停止任务' : '发送消息'} disabled={sending || conversation?.run?.status === 'stopping' || !active && !text.trim() && !attachments.length} onClick={() => void (active && !text.trim() && !attachments.length ? props.stop() : props.send())}>{sending ? <LoaderCircle className="spin" size={18}/> : active && !text.trim() && !attachments.length ? <Square size={15} fill="currentColor"/> : <ArrowUp size={20}/>}</button></div></div>
+      </div><div className="composer-right"><button ref={modelTrigger} className="model-trigger" aria-expanded={menu === 'model'} aria-haspopup="dialog" title={modelLabel} onClick={() => menu === 'model' ? close() : open('model')}><span>{modelLabel}{prefs.reasoning_effort ? ' · ' + prefs.reasoning_effort : ''}</span><ChevronDown size={12}/></button><button className="send-button" title={active && !text.trim() && !attachments.length ? '停止任务' : '发送消息'} disabled={sending || conversation?.run?.status === 'stopping' || !active && !text.trim() && !attachments.length} onClick={() => void (active && !text.trim() && !attachments.length ? props.stop() : props.send())}>{sending ? <LoaderCircle className="spin" size={18}/> : active && !text.trim() && !attachments.length ? <Square size={15} fill="currentColor"/> : <ArrowUp size={20}/>}</button></div></div>
     </div>
     {model?.chat_supported === false && <p className="composer-model-warning" role="alert">当前模型用于{model.purpose_label}。<button className="text-link" onClick={()=>open('model')}>请选择对话模型</button>，输入与附件会保留。</p>}
     {!props.home && <div className="composer-footer">{roots.length > 1 ? <details ref={folders} className="composer-folders" key={conversation?.id}>
@@ -297,8 +324,16 @@ export default function Composer(props: Props) {
         {pending && <div className="mention-actions"><button className="secondary" onClick={close}>取消</button><button className="primary" disabled={busy} onClick={() => void applyMention()}>应用选择</button></div>}
       </> : menu === 'permission' ? <section className="single-menu">{[[false, '请求批准', '需要授权的操作先询问你'], [true, '完全访问', '在当前用户权限范围内直接执行']].map(([enabled, label, detail]) => <button key={String(enabled)} className="picker-row" disabled={busy} aria-pressed={Boolean(settings?.god_mode) === enabled} onClick={async () => {setBusy(true); try {await props.permission(Boolean(enabled)); close();} catch (failure) {setFailure((failure as Error).message);} finally {setBusy(false);}}}><ShieldCheck size={16}/><span>{label}<small>{detail}</small></span>{Boolean(settings?.god_mode) === enabled && <Check size={14}/>}</button>)}{failure && <p className="error-text">{failure}</p>}</section> : <section className="single-menu"><label className="picker-search"><Search size={14}/><input aria-label="搜索对话模型" placeholder="搜索对话模型" value={query} onChange={event => setQuery(event.target.value)}/></label><div className="picker-list">{[...new Set(chatModels.map(item => item.channel_id))].map(channel => {
         const models = chatModels.filter(item => item.channel_id === channel && [item.label, item.model_name].some(text => text.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) || [];
-        return models.length > 0 && <div key={channel}><div className="model-group">{models[0].channel_display_name}</div>{models.map(item => <button className="picker-row" key={item.id} disabled={busy} aria-pressed={item.id === model?.id} onClick={async () => {setBusy(true); try {await props.selectModel(item.id); close();} catch (failure) {setFailure((failure as Error).message);} finally {setBusy(false);}}}><span>{item.display_name || item.model_name}{!item.configured && <small>未配置</small>}</span>{item.id === model?.id && <Check size={14}/>}</button>)}</div>;
-      })}{!chatModels.some(item => [item.label, item.model_name].some(text => text.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) && <p className="muted">{query ? '没有匹配的对话模型' : '尚未配置对话模型'}</p>}</div><label className="reasoning-select">推理深度<select disabled={busy} value={prefs.reasoning_effort || ''} onChange={event => void applyPreference({reasoning_effort: event.target.value})}>{['', ...new Set([...(model?.reasoning_efforts || ['none','low','medium','high','xhigh','max']), ...(prefs.reasoning_effort ? [prefs.reasoning_effort] : [])])].map(level => <option key={level} value={level}>{({none:'关闭',low:'低',medium:'中',high:'高',xhigh:'更高',max:'最高'} as Record<string,string>)[level] || level || '服务默认'}</option>)}</select></label>{failure && <p className="error-text">{failure}</p>}<button className="picker-row" onClick={() => {close(); void props.route('settings');}}>管理对话模型<ChevronRight size={14}/></button></section>}
+        return models.length > 0 && <div key={channel}><div className="model-group">{models[0].channel_display_name}</div>{models.map(item => <button className="picker-row" key={item.id} ref={restoreRemovedModelFocus} disabled={busy} aria-pressed={item.id === model?.id} onClick={async () => {setBusy(true); try {await props.selectModel(item.id); close();} catch (failure) {setFailure((failure as Error).message);} finally {setBusy(false);}}}><span>{item.display_name || item.model_name}{!item.configured && <small>未配置</small>}</span>{item.id === model?.id && <Check size={14}/>}</button>)}</div>;
+      })}
+        {modelSync.status === 'loading' && <p className="muted" role="status">正在同步企业模型…</p>}
+        {modelSync.status === 'error' && <p className="error-text" role="alert">企业模型同步失败。{modelSync.message} <button className="text-link" onClick={() => retrySync(value => value + 1)}>重试</button></p>}
+        {modelSync.status === 'login_required' && <p role="status">企业登录已失效，请退出后重新登录。 <button className="text-link" onClick={() => {close(); void props.route('enterprise');}}>前往企业账号</button></p>}
+        {modelSync.status === 'ready' && !modelSync.count && !query && <p className="muted">当前账号暂无已授权的企业模型</p>}
+        {!chatModels.some(item => [item.label, item.model_name].some(text => text.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) &&
+          (modelSync.status === 'inactive' || (modelSync.status === 'ready' && query)) &&
+          <p className="muted">{query ? '没有匹配的对话模型' : '尚未配置对话模型'}</p>}
+      </div><label className="reasoning-select">推理深度<select disabled={busy} value={prefs.reasoning_effort || ''} onChange={event => void applyPreference({reasoning_effort: event.target.value})}>{['', ...new Set([...(model?.reasoning_efforts || ['none','low','medium','high','xhigh','max']), ...(prefs.reasoning_effort ? [prefs.reasoning_effort] : [])])].map(level => <option key={level} value={level}>{({none:'关闭',low:'低',medium:'中',high:'高',xhigh:'更高',max:'最高'} as Record<string,string>)[level] || level || '服务默认'}</option>)}</select></label>{failure && <p className="error-text">{failure}</p>}<button className="picker-row" onClick={() => {close(); void props.route('settings');}}>管理对话模型<ChevronRight size={14}/></button></section>}
     </div>}
   </div>;
 }

@@ -3,6 +3,9 @@ import json
 import os
 import time
 from unittest.mock import patch
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -41,6 +44,87 @@ def test_guest_discovery_is_local_and_does_not_create_state(tmp_path):
         assert read_connection(tmp_path) is None
         assert EnterpriseCapabilities(EnterpriseClient(store)).inventory()["status"] == "signed_out"
     assert list(tmp_path.iterdir()) == []
+
+
+def test_picker_sync_publishes_only_committed_changes(tmp_path):
+    from core.desktop_connections import Connections
+    store = ready_store(tmp_path)
+    state = store.read()
+    model, = state["models"]
+    store.write({**state, "models": []}, "token")
+    me = {"member": state["member"], "models": [model]}
+    calls, events = [], []
+    status = 200
+
+    def endpoint(request):
+        calls.append(request.url.path)
+        return httpx.Response(status, json=me)
+
+    adapter = Connections.__new__(Connections)
+    adapter.enterprise = EnterpriseClient(store, transport=httpx.MockTransport(endpoint))
+    adapter.s = SimpleNamespace(publish=lambda event: events.append(event["event"]))
+
+    def sync():
+        return adapter.dispatch("enterprise.sync_models", {"generation": state["generation"]})
+
+    assert sync() == {"status": "ready", "count": 1}
+    assert sync()["count"] == 1 and events == ["settings_changed"]
+    for key, value in [("revision", 2), ("options", {"temperature": 0.7}), ("id", "replacement")]:
+        me["models"] = [{**me["models"][0], key: value}]
+        assert sync()["count"] == 1
+    me["models"] = []
+    assert sync()["count"] == 0 and events == ["settings_changed"] * 5
+    me["member"] = {**me["member"], "name": "新名字"}
+    sync()
+    assert events[-1] == "enterprise_changed"
+    status = 401
+    assert sync()["status"] == "login_required" and len(events) == 6
+    status = 500
+    with pytest.raises(EnterpriseError):
+        sync()
+    assert store.read()["models"] == []
+    store.write({**store.read(), "expires_at": 0}, "token")
+    before = len(calls)
+    assert sync()["status"] == "inactive" and len(calls) == before
+
+
+def test_picker_and_manual_refresh_share_only_the_same_login(tmp_path):
+    from concurrent.futures import Future
+    store = ready_store(tmp_path)
+    old = store.read()
+    entered, joined, release = Event(), Event(), Event()
+    calls = []
+
+    def endpoint(request):
+        token = request.headers["Authorization"]
+        calls.append(token)
+        if token.endswith("platform-session-token"):
+            entered.set()
+            assert release.wait(5)
+            return httpx.Response(200, json={"member": old["member"], "models": []})
+        return httpx.Response(200, json={"member": {"id": "B"}, "models": old["models"]})
+
+    class ObservedFuture(Future):
+        def result(self, timeout=None):
+            joined.set()
+            return super().result(timeout)
+
+    client = EnterpriseClient(store, transport=httpx.MockTransport(endpoint))
+    with ThreadPoolExecutor(2) as pool, patch("core.enterprise_client.Future", ObservedFuture):
+        first = pool.submit(client.refresh, menu_generation=old["generation"])
+        try:
+            assert entered.wait(5)
+            manual = pool.submit(client.refresh)
+            assert joined.wait(5)
+            store.write({**old, "generation": "B", "member": {"id": "B"}, "models": []}, "B-token")
+            assert client.refresh(menu_generation="B")["models"] == old["models"]
+        finally:
+            release.set()
+        for request in (first, manual):
+            with pytest.raises(EnterpriseError, match="连接已改变"):
+                request.result(timeout=5)
+    assert len(calls) == 2 and store.read()["member"]["id"] == "B"
+    assert store.read()["models"] == old["models"]
 
 
 def test_same_platform_package_upgrade_preserves_session_and_newest_connection(tmp_path):

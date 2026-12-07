@@ -19,6 +19,7 @@ module.exports = [
   "enterprise.logout",
   "enterprise.providers",
   "enterprise.refresh",
+  "enterprise.sync_models",
   "enterprise.status",
   "experts.delete",
   "experts.list",

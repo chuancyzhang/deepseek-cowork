@@ -39,12 +39,14 @@ const businessCapabilities=[
 ];
 let historyRows,displayReads=0,submitHistory;
 let settingsProbe;
+let modelSyncProbe;
 const preparedTerms=[];
 const errors=[],runs=new Map(),stops=[],snapshots=new Map();
 const {BrowserHost}=require('../electron/browser.cjs'),originalShow=BrowserHost.prototype.show;
 BrowserHost.prototype.show=function(params){browserHost=this;return originalShow.call(this,params);};
 Backend.prototype.call=async function(method,p={}){
   backend=this;
+  if(modelSyncProbe && method==='enterprise.sync_models')return modelSyncProbe.sync(p.generation);
   if(method==='conversation.get' && p.display_window)displayReads++;
   if(historyRows && method==='favorites.history')return historyRows.filter(r=>(!p.task_id || r.favorite_id===p.task_id) && (p.result_filter!=='issue'||r.issue));
   if(method==='conversation.send' && submitHistory)return submitHistory(p);
@@ -98,6 +100,7 @@ Backend.prototype.call=async function(method,p={}){
     return {stopped:true,released:true};
   }
   const value=await originalCall.call(this,method,p);
+  if(modelSyncProbe && method==='settings.get')return {...value,models:modelSyncProbe.models,selected_model_id:'enterprise:company:test'};
   if(method==='conversation.get'){
     if(process.env.COWORK_TEST_LONG_HISTORY && p.before && value.messages.some(m=>m.id==='a2923')) {
       value.media_tasks=[{id:'older-video',conversation_id:p.conversation_id,capability:'video_generate',status:'completed',
@@ -503,6 +506,59 @@ async function openAccountMenu(route) {
   const selector='.account-menu button[data-route="'+route+'"]';
   await until('!!document.querySelector('+JSON.stringify(selector)+')');
   await read('document.querySelector('+JSON.stringify(selector)+').click()');
+}
+async function checkEnterpriseModelSync() {
+  let respond, fail;
+  modelSyncProbe={models:[],sync:generation=>{
+    assert.equal(generation,'picker');
+    return new Promise((resolve,reject)=>{respond=resolve;fail=reject;});
+  }};
+  const notify=event=>window.webContents.send('cowork:events',[{event}]);
+  enterpriseLoginStatus={generation:'picker',connection:{platform_name:'示例企业'},member:{name:'测试成员'},expires_at:Date.now()/1000+600};
+  notify('enterprise_changed');
+  notify('settings_changed');
+  await until('!!document.querySelector(".account-avatar.authorized")');
+  const toggle=()=>read('document.querySelector(".model-trigger").click()');
+  const open=async()=>{
+    respond=null;
+    await toggle();
+    await wait(()=>Boolean(respond));
+    await until('document.querySelector(".model-menu")?.textContent.includes("正在同步企业模型")');
+  };
+  try {
+    await open();
+    assert.equal(await read('document.querySelector(".model-menu").textContent.includes("尚未配置对话模型")'),false);
+    await fill('.model-menu input','示例');
+    modelSyncProbe.models=[{id:'enterprise:company:test',channel_id:'enterprise:company',channel_display_name:'示例企业',
+      label:'示例对话模型',display_name:'示例对话模型',model_name:'demo',configured:true}];
+    notify('settings_changed');
+    respond({status:'ready',count:1});
+    await until('document.querySelector(".model-menu .picker-row[aria-pressed=true]")?.textContent.includes("示例对话模型")');
+    assert.equal(await read('document.activeElement.value'),'示例');
+    await snap('enterprise-model-picker','.model-menu',8);
+    await toggle();
+    await open();
+    await read('document.querySelector(".model-menu .picker-row[aria-pressed=true]").focus()');
+    modelSyncProbe.models=[];
+    notify('settings_changed');
+    respond({status:'ready',count:0});
+    await until('document.querySelector(".model-menu")?.textContent.includes("当前账号暂无已授权的企业模型") && document.activeElement===document.querySelector(".model-menu input")');
+    assert.ok(await read('document.querySelector(".model-trigger").textContent.includes("请重新选择")'));
+    await toggle();
+    await open();
+    fail(new Error('企业平台暂不可用'));
+    await until('document.querySelector(".model-menu [role=alert]")?.textContent.includes("重试")');
+    respond=null;
+    await clickText('.model-menu button','重试');
+    await wait(()=>Boolean(respond));
+    respond({status:'login_required'});
+    await until('document.querySelector(".model-menu")?.textContent.includes("前往企业账号")');
+    await toggle();
+  } finally {
+    modelSyncProbe=null;
+    enterpriseLoginStatus=null;
+    notify('settings_changed');
+  }
 }
 async function checkEnterpriseLogin() {
   const personalForm='document.querySelector(".management-content .detail-form input[type=url]")';
@@ -1408,6 +1464,7 @@ async function run(){
   if(process.env.COWORK_TEST_TASK_NOTICES){await checkTaskNotifications();console.log('TASK_NOTICES_OK');return;}
   if(process.env.COWORK_NAVIGATION_PROJECT_FOLDERS_ONLY){await checkWorkspaceFolders();assert.deepEqual(errors,[]);console.log('PROJECT_FOLDERS_OK');return;}
   if(process.env.COWORK_NAVIGATION_ENTERPRISE_LOGIN_ONLY){
+    await checkEnterpriseModelSync();
     await checkEnterpriseLogin();
     assert.deepEqual(errors,[]);
     console.log('ENTERPRISE_LOGIN_OK');

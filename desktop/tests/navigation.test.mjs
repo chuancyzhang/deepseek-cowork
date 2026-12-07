@@ -30,7 +30,7 @@ test('scheduled history opens without taking over the sidebar and batch moves un
 test('task notifications keep independent unread marks and reveal their own reply',{skip:!process.env.COWORK_PYTHON || process.platform!=='win32',timeout:90000},()=>runFixture({taskNoticesOnly:true}));
 test('navigation keeps native menus, fences search replies and targets background runs without moving drafts',{skip:!process.env.COWORK_PYTHON,timeout:90000},()=>runFixture());
 test('project folders recover inline and open same-name files independently',{skip:!process.env.COWORK_PYTHON,timeout:90000},()=>runFixture({projectFoldersOnly:true}));
-test('packaged enterprise opens the centrally configured browser login and the personal package supports manual binding',{skip:!process.env.COWORK_PYTHON,timeout:30000},()=>runFixture({enterpriseLoginOnly:true}));
+test('packaged enterprise login, personal binding and in-place enterprise model sync',{skip:!process.env.COWORK_PYTHON,timeout:30000},()=>runFixture({enterpriseLoginOnly:true}));
 test('settings routes preserve drafts, field targets and the visible diagnostic result',{skip:!process.env.COWORK_PYTHON,timeout:90000},()=>runFixture({settingsOnly:true}));
 
 test('long history scrolls in both directions, jumps to a question and copies a complete large answer',{skip:!process.env.COWORK_PYTHON,timeout:90000},()=>runFixture({longHistory:true}));

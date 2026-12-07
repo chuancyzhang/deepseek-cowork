@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import {brandedModel} from './host/enterpriseIdentity';
+import {useEnterpriseAccount} from './host/EnterpriseAccount';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { ArrowLeft, ArrowUp, BookOpen, Check, ChevronDown, ChevronRight, FileText, Folder, Link, LoaderCircle, MessageCircleQuestion, MessageSquare, Paperclip, Play, Plus, Puzzle, Search, ShieldCheck, SlidersHorizontal, Square, UserRound, X } from 'lucide-react';
 import type { Attachment, Conversation, Settings, ModePlugin } from './types';
 import type {Drafts} from './drafts';
@@ -43,6 +45,7 @@ const enterpriseKinds: Partial<Record<string, EnterpriseCapabilityKind>> = {skil
 const enterpriseSelection = (key: string) => key.startsWith('enterprise.') || key.startsWith('mcp-server-enterprise_');
 
 export default function Composer(props: Props) {
+  const {packageBrandName} = useEnterpriseAccount();
   const { conversation, conversations, settings, text, setText, attachments, setAttachments, skills, active, sending, textarea, error } = props;
   const [menu, setMenu] = useState(''), [section, setSection] = useState(''), [query, setQuery] = useState(''), [items, setItems] = useState<any[]>([]), [busy, setBusy] = useState(false), [failure, setFailure] = useState('');
   const [pending, setPending] = useState<{skills: string[]; expert: any; references: string[]; defaultModel?: string} | null>(null), [mentionStart, setMentionStart] = useState(-1), [dragging, setDragging] = useState(false);
@@ -59,8 +62,9 @@ export default function Composer(props: Props) {
   const enterpriseKind = enterpriseKinds[section];
   const enterprise = useEnterpriseCapabilities(Boolean(menu && enterpriseKind) || skills.some(enterpriseSelection));
   const enterpriseItems = enterprise.catalog?.items || [];
-  const chatModels = settings?.models.filter(item => item.chat_supported !== false) || [];
-  const model = settings?.models.find(model => model.id === (prefs.selected_model_id || settings.selected_model_id));
+  const models = useMemo(() => settings?.models.map(item => brandedModel(item, packageBrandName)) || [], [settings?.models, packageBrandName]);
+  const chatModels = models.filter(item => item.chat_supported !== false);
+  const model = models.find(model => model.id === (prefs.selected_model_id || settings?.selected_model_id));
   const modes = [{mode:'execution',name:'直接推进',description:'讨论、执行并完成任务',scope:'run'},...(props.modes || []).filter(item=>item.enabled)];
   function close() { clearTimeout(hover.current); lists.current.clear(); setMenu(''); setSection(''); setQuery(''); setPending(null); setExpanded([]); }
   function open(target: string, part = '') { clearTimeout(hover.current); lists.current.clear(); setMenu(target); setSection(part); setQuery(''); setFailure(''); }
@@ -281,7 +285,7 @@ export default function Composer(props: Props) {
               return <div className={'context-option ' + (selected(item) ? 'checked' : '')} key={key}>
                 <button className="picker-row" aria-pressed={selectable ? selected(item) : undefined} disabled={busy || item.enterprise?.available === false} onClick={() => void select(item)}>
                   {selectable && <span className={'context-check ' + (section === 'experts' ? 'single' : '')}>{selected(item) && <Check size={12}/>}</span>}
-                  <span>{label}{item.enterprise && <small>{enterpriseSource(enterprise.catalog?.platform_name, item.enterprise)}{item.enterprise.available === false && (' · ' + (item.enterprise.reason || '不可用'))}</small>}</span>
+                  <span>{label}{item.enterprise && <small>{enterpriseSource(packageBrandName ?? enterprise.catalog?.platform_name, item.enterprise)}{item.enterprise.available === false && (' · ' + (item.enterprise.reason || '不可用'))}</small>}</span>
                 </button>
                 {description && <div className="context-description"><p className={isExpanded ? 'expanded' : ''}>{description}</p><button aria-expanded={isExpanded} aria-label={(isExpanded ? '收起' : '展开') + label + '说明'} onClick={() => setExpanded(previous => isExpanded ? previous.filter(id => id !== key) : [...previous, key])}>{isExpanded ? '收起说明' : '展开说明'}</button></div>}
               </div>;

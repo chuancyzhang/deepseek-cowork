@@ -28,6 +28,13 @@ def _same_platform(left, right):
             and left["platform_url"].rstrip("/") == right["platform_url"].rstrip("/"))
 
 
+def _effective_connection(current, package):
+    # A saved connection can be newer than the installed package.
+    if current and current["config_version"] > package["config_version"]:
+        return current
+    return package
+
+
 class EnterpriseError(RuntimeError):
     pass
 
@@ -86,7 +93,7 @@ class EnterpriseStore:
         current = saved.get("connection")
         if current and not _same_platform(current, package):
             return {"connection": package, "connection_source": "package", "previous_connection": current}
-        return {**saved, "connection": package, "connection_source": "package"}
+        return {**saved, "connection": _effective_connection(current, package), "connection_source": "package"}
 
     def read(self, *, secret=False):
         package, error = self.package_connection
@@ -94,8 +101,10 @@ class EnterpriseStore:
             return {}
         value, encrypted = self._saved()
         current = value.get("connection")
-        if package and current and not _same_platform(current, package):
-            return {}
+        if package and current:
+            if not _same_platform(current, package):
+                return {}
+            value["connection"] = _effective_connection(current, package)
         if secret and encrypted:
             try:
                 value["access_token"] = self.crypt().unprotect(encrypted).decode("utf-8")

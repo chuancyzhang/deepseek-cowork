@@ -43,6 +43,24 @@ def test_guest_discovery_is_local_and_does_not_create_state(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_same_platform_package_upgrade_preserves_session_and_newest_connection(tmp_path):
+    store = ready_store(tmp_path)
+    old_binding = store.profiles()[0]["enterprise"]
+    upgraded = {**CONNECTION, "platform_name": "企业新简称", "config_version": 2}
+    store.package_connection = upgraded, ""
+
+    assert store.read()["connection"] == store.connection_status()["connection"] == upgraded
+    assert store.profiles()[0]["provider_display_name"] == upgraded["platform_name"]
+    session = store.bound_session(old_binding)
+    assert session["access_token"] == "platform-session-token"
+
+    endpoint = httpx.MockTransport(lambda _: httpx.Response(200, json={
+        "member": session["member"], "models": session["models"]}))
+    EnterpriseClient(store, transport=endpoint).refresh()
+    store.package_connection = CONNECTION, ""
+    assert store.read()["connection"] == store.connection_status()["connection"] == upgraded
+
+
 def test_conflicting_package_does_not_use_or_overwrite_saved_identity_without_confirmation(tmp_path, monkeypatch):
     from threading import Event
 

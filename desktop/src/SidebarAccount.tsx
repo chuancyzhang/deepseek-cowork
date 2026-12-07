@@ -3,12 +3,12 @@ import {enterpriseIdentity} from './host/enterpriseIdentity';
 import SidebarMenu, {type MenuAnchor} from './SidebarMenu';
 import type {useEnterpriseAccount} from './host/EnterpriseAccount';
 
-export type SidebarIdentity = Pick<ReturnType<typeof useEnterpriseAccount>, 'state'|'statusFailure'|'signedIn'|'busy'|'loggingOut'|'logout'>;
+export type SidebarIdentity = Pick<ReturnType<typeof useEnterpriseAccount>, 'state'|'statusFailure'|'signedIn'|'busy'|'loggingOut'|'logout'> & {packageBrandName?:string};
 type Props = {account:SidebarIdentity; route:string; onRoute:(route:string)=>void; anchor:MenuAnchor|null; setAnchor:(anchor:MenuAnchor|null)=>void};
 
 export default function SidebarAccount({account,route,onRoute,anchor,setAnchor}:Props) {
   const {state,statusFailure,signedIn,busy,loggingOut,logout}=account;
-  const identity=enterpriseIdentity(state,statusFailure,signedIn);
+  const identity=enterpriseIdentity(state,statusFailure,signedIn,account.packageBrandName);
   const {title,heading,subtitle,action,initial,switching,warning,authorized,showLogout,unconnected}=identity;
   const detail=loggingOut?'正在退出…':identity.detail;
   const avatar=<span aria-hidden="true" className={'account-avatar'+(warning?' warning':authorized?' authorized':'')}>

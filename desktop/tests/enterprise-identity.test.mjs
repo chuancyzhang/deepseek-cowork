@@ -1,9 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {enterpriseIdentity} from '../src/host/enterpriseIdentity.ts';
+import {brandedModel,enterpriseIdentity} from '../src/host/enterpriseIdentity.ts';
 
 const connection={platform_name:'星河科技',platform_url:'https://example.test'};
 const member={name:'林远'};
+test('企业包的模型来源与选择器使用同一品牌名',()=>{
+  const model={id:'enterprise:demo:chat',display_name:'分析模型',label:'旧平台 / 分析模型'};
+  const branded=brandedModel(model,'星河科技');
+  assert.equal(branded.channel_display_name,'星河科技 · 企业');
+  assert.equal(branded.label,'星河科技 · 企业 / 分析模型');
+  assert.equal(brandedModel(model),model);
+  const personal={...model,id:'local-model'};
+  assert.equal(brandedModel(personal,'星河科技'),personal);
+});
 const cases=[
   ['读取中',null,'',false,{heading:'正在读取企业账号',unconnected:false}],
   ['读取失败',null,'读取失败',false,{heading:'账号状态暂不可用',unconnected:false}],

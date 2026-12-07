@@ -1,3 +1,4 @@
+import {useEnterpriseAccount} from '../host/EnterpriseAccount';
 import { lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, ChevronRight, Download, ExternalLink, FileCode2, FolderOpen, LoaderCircle, MoreHorizontal, Pencil, Play, Plus, Search, Sparkles, Trash2, Upload } from 'lucide-react';
 import { Empty, ErrorState, Field, JobProgress, PageHead, PageToolbar, useFormDraft } from '../Management';
@@ -101,6 +102,7 @@ export default function Capabilities(props: Props) {
 }
 
 function EnterpriseCapabilityList({title, kind, openAccount, useCapability}: {title: string; kind: EnterpriseCapabilityKind; openAccount: () => void; useCapability: (item: EnterpriseCapability) => Promise<void>}) {
+  const {packageBrandName} = useEnterpriseAccount();
   const {catalog, failure, loading, reload} = useEnterpriseCapabilities(true);
   const [query, setQuery] = useState(''), [using, setUsing] = useState(false), [useFailure, setUseFailure] = useState('');
   if (loading) return <div className="loading" role="status"><LoaderCircle className="spin"/>正在读取企业{title}…</div>;
@@ -120,7 +122,7 @@ function EnterpriseCapabilityList({title, kind, openAccount, useCapability}: {ti
         <div className="resource-symbol"><Icon size={20}/></div>
         <div className="resource-body"><div className="resource-title">{item.name}</div>
           {item.description && <p title={item.description}>{item.description}</p>}
-          <small>{enterpriseSource(catalog?.platform_name, item)} · {usable ? '可用' : '不可用'}</small>
+          <small>{enterpriseSource(packageBrandName ?? catalog?.platform_name, item)} · {usable ? '可用' : '不可用'}</small>
           {!usable && item.reason && <p>{item.reason}</p>}
         </div>
         <div className="resource-actions"><button className="secondary" disabled={using || !usable} aria-label={'在聊天中使用 ' + item.name} onClick={async () => {

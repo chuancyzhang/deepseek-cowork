@@ -1,5 +1,6 @@
 import {createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode} from 'react';
 import {operation, rpc} from '../managementApi';
+import {useBrand} from '../branding';
 import {useHost} from './context';
 import type {EnterpriseStatus} from './enterpriseIdentity';
 
@@ -7,6 +8,7 @@ type Controls = {confirm:(title:string, detail:string, choices:string[])=>Promis
 
 function useAccountController({confirm,onError}:Controls) {
   const host=useHost();
+  const brand=useBrand();
   const [state,setState]=useState<EnterpriseStatus|null>(null);
   const [loggingOut,setLoggingOut]=useState(false);
   const [statusFailure,setStatusFailure]=useState(''), [failure,setFailure]=useState('');
@@ -102,7 +104,8 @@ function useAccountController({confirm,onError}:Controls) {
       finally {setLoggingOut(false);}
     },onError);
   }
-  return {state,statusFailure,failure,busy,job,signedIn,loggingOut,load,act,switchEnterprise,logout};
+  const packageBrandName = state?.connection_source === 'package' ? brand.name : undefined;
+  return {state,packageBrandName,statusFailure,failure,busy,job,signedIn,loggingOut,load,act,switchEnterprise,logout};
 }
 const Context=createContext<ReturnType<typeof useAccountController>|null>(null);
 export function EnterpriseAccountProvider({children,...controls}:Controls & {children:ReactNode}) {

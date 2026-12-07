@@ -1,3 +1,5 @@
+import {brandedModel} from '../host/enterpriseIdentity';
+import {useEnterpriseAccount} from '../host/EnterpriseAccount';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ChevronRight, Copy, Download, Ellipsis, KeyRound, LoaderCircle, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { Empty, ErrorState, Field, JobProgress, PageHead, useFormDraft } from '../Management';
@@ -25,6 +27,7 @@ export default function Preferences(props: Props) {
 }
 
 function Models(props: Props) {
+  const {packageBrandName} = useEnterpriseAccount();
   const { settings, updateSettings, onError, confirm } = props;
   const [channels, setChannels] = useState<any[]>([]), [edit, setEdit] = useState<any>(null), [failure, setFailure] = useState('');
   const [accountSetup, setAccountSetup] = useState(false), [loading, setLoading] = useState(true);
@@ -103,9 +106,9 @@ function Models(props: Props) {
         })}</div>
       </section>;
     })}</div>
-    {settings?.models.filter(model => model.id.startsWith('enterprise:')).map(model => <div className="model-row" key={model.id}><div><strong>{model.display_name}</strong><small>{model.channel_display_name}</small></div><button className="secondary" onClick={async () => updateSettings(await rpc('settings.select_model', { model_id: model.id }))}>使用</button></div>)}
+    {settings?.models.filter(model => model.id.startsWith('enterprise:')).map(model => <div className="model-row" key={model.id}><div><strong>{model.display_name}</strong><small>{brandedModel(model, packageBrandName).channel_display_name}</small></div><button className="secondary" onClick={async () => updateSettings(await rpc('settings.select_model', { model_id: model.id }))}>使用</button></div>)}
     <button className="secondary" onClick={async () => { try { const value = await rpc('dialog.import_settings'); if (value) { updateSettings(value); await reload(); } } catch (error) { onError((error as Error).message); } }}><Download size={15}/>导入模型设置</button>
-    {deletion && <DeleteChannel preview={deletion} close={closeDeletion} saved={async (settings) => {updateSettings(settings);setDeletion(null);await reload();}}/>}
+    {deletion && <DeleteChannel preview={deletion} models={byId} brandName={packageBrandName} close={closeDeletion} saved={async (settings) => {updateSettings(settings);setDeletion(null);await reload();}}/>}
   </div>;
 }
 
@@ -114,7 +117,7 @@ type ChannelDeletion = {
   removes_default: boolean; replacements: {id: string; label: string}[]; revision: string;
 };
 
-function DeleteChannel({preview, close, saved}: {preview: ChannelDeletion; close: () => void; saved: (settings: Settings) => Promise<void>}) {
+function DeleteChannel({preview, models, brandName, close, saved}: {preview: ChannelDeletion; models: Map<string, Settings['models'][number]>; brandName?:string; close: () => void; saved: (settings: Settings) => Promise<void>}) {
   const [impact, setImpact] = useState(preview), [replacement, setReplacement] = useState('');
   const [busy, setBusy] = useState(false), [failure, setFailure] = useState('');
   async function remove() {
@@ -135,7 +138,11 @@ function DeleteChannel({preview, close, saved}: {preview: ChannelDeletion; close
     {impact.media.length > 0 && <p>{impact.disable_media ? '该服务的多媒体配置会移除，多媒体将停用。' : impact.media.join('、') + '将变为未配置。'} 未完成的多媒体任务可能无法继续查询。</p>}
     {impact.removes_default && (impact.replacements.length ? <Field label="新的默认模型">
       <select value={replacement} disabled={busy} onChange={event => setReplacement(event.target.value)}>
-        <option value="" disabled>选择模型</option>{impact.replacements.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
+        <option value="" disabled>选择模型</option>{impact.replacements.map(option => {
+          const model = models.get(option.id);
+          const label = brandName && model?.id.startsWith('enterprise:') ? brandedModel(model, brandName).label : option.label;
+          return <option key={option.id} value={option.id}>{label}</option>;
+        })}
       </select>
     </Field> : <p>删除后将没有默认模型。</p>)}
     {failure && <><ErrorState message={failure}/><button type="button" className="text-link" disabled={busy} onClick={() => void refresh()}>重新核对</button></>}

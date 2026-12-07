@@ -53,7 +53,7 @@ Backend.prototype.call=async function(method,p={}){
     throw Error('测试：字号写入失败');
   if(method==='enterprise.status' && enterpriseLoginStatus!==null) return enterpriseLoginStatus;
   if(method==='team.list' && enterpriseLoginStatus!==null) return {items:[]};
-  if(method==='enterprise.logout' && enterpriseLoginStatus!==null){enterpriseLoginStatus={connection:enterpriseLoginStatus.connection};return enterpriseLoginStatus;}
+  if(method==='enterprise.logout' && enterpriseLoginStatus!==null){enterpriseLoginStatus={connection_source:enterpriseLoginStatus.connection_source,connection:enterpriseLoginStatus.connection};return enterpriseLoginStatus;}
   if(method==='enterprise.bind' && enterpriseLoginStatus!==null) {
     if(p.use_package){
       assert.equal(p.confirm_switch,true);
@@ -508,9 +508,11 @@ async function checkEnterpriseLogin() {
   const personalForm='document.querySelector(".management-content .detail-form input[type=url]")';
   enterpriseLoginStatus={connection_source:'package',connection:{platform_name:'示例企业',platform_url:'https://enterprise.example.test'}};
   window.webContents.send('cowork:events',[{event:'enterprise_changed'}]);
-  await until('document.querySelector(".sidebar-utilities")?.textContent.includes("未登录 · 示例企业")');
+  await until('document.querySelector(".sidebar-utilities")?.textContent.includes("未登录 · DeepSeek Cowork")');
+  window.webContents.send('cowork:events',[{event:'branding_applied',data:{name:'星河科技',light:'',dark:'',revision:2}}]);
+  await until('document.querySelector(".sidebar-utilities")?.textContent.includes("未登录 · 星河科技")');
   await openAccountMenu('enterprise');
-  await until('document.querySelector(".connection-form")?.textContent.includes("示例企业")');
+  await until('document.querySelector(".connection-form")?.textContent.includes("星河科技")');
   assert.equal(await read(`Boolean(${personalForm})`),false);
   assert.equal(await read('!!document.querySelector(".connection-form select")'),false);
   await snap('enterprise-package-login');
@@ -534,6 +536,7 @@ async function checkEnterpriseLogin() {
   await until('!!document.querySelector(".settings-content textarea")');
   await fill('.settings-content textarea','保留未保存的回答偏好');
   await read('document.querySelector(".sidebar-utilities > button").click()');
+  await until('document.querySelector(".account-summary")?.textContent.includes("星河科技 · 已登录")');
   await snap('enterprise-account-menu');
   await read('document.querySelector(".account-logout").click()');
   await clickText('dialog button','取消');
@@ -541,7 +544,7 @@ async function checkEnterpriseLogin() {
   await read('document.querySelector(".sidebar-utilities > button").click()');
   await read('document.querySelector(".account-logout").click()');
   await clickText('dialog button','退出');
-  await until('document.querySelector(".sidebar-utilities")?.textContent.includes("未登录 · 示例企业")');
+  await until('document.querySelector(".sidebar-utilities")?.textContent.includes("未登录 · 星河科技")');
   assert.equal(await read('document.querySelector(".settings-content textarea").value'),'保留未保存的回答偏好');
   await fill('.settings-search input','企业登录');
   await until('!!document.querySelector(".settings-results [role=option]")');
@@ -894,6 +897,43 @@ async function checkTaskNotifications(){
     assert.equal(taskBanners.length,count);
   } finally {window.isDestroyed=isDestroyed;window.isVisible=isVisible;window.isMinimized=isMinimized;}
 }
+async function checkModelListScroll() {
+  for (let index = 0; index < 16; index++) {
+    await rpc('settings.save_model', {channel_id:'scroll-service-' + index, name:'服务 ' + index,
+      model_id:'scroll-model-' + index, model_name:'model-' + index, base_url:'http://127.0.0.1:1/v1'});
+  }
+  await rpc('settings.select_model', {model_id:'scroll-model-15'});
+  await clickText('.settings-nav button','模型与服务');
+  await until('document.querySelector(".model-row[aria-current=true]")?.textContent.includes("model-15")');
+  const positions = () => read(`['.sidebar-utilities > button','.settings-toolstrip','.settings-nav'].map(
+    selector => document.querySelector(selector).getBoundingClientRect().bottom)`);
+  const fixed = await positions();
+  const range = await read(`(() => {
+    const pane = document.querySelector('.settings-content');
+    pane.scrollTop = pane.scrollHeight;
+    return pane.scrollTop;
+  })()`);
+  assert.ok(range > 0);
+  await snap('settings-model-list-bottom');
+  const documentHeight = await read('({content:document.scrollingElement.scrollHeight, viewport:document.documentElement.clientHeight, top:document.scrollingElement.scrollTop})');
+  assert.equal(documentHeight.content,documentHeight.viewport,JSON.stringify(documentHeight));
+  assert.equal(documentHeight.top,0);
+  assert.deepEqual(await positions(),fixed);
+  assert.ok(fixed[0] > 0 && fixed[0] <= documentHeight.viewport);
+  const menu = await read(`(() => {
+    const button = [...document.querySelectorAll('.model-service-menu > button')].at(-1);
+    const box = button.getBoundingClientRect();
+    return {x:Math.floor(box.x+box.width/2),y:Math.floor(box.y+box.height/2)};
+  })()`);
+  for (const type of ['mousePressed','mouseReleased'])
+    await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type,...menu,button:'left',clickCount:1});
+  await until('!!document.querySelector(".model-service-menu-items button")');
+  assert.ok(await read(`(() => {
+    const button = document.querySelector('.model-service-menu-items button'), box = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+  })()`));
+  await clickText('.settings-nav button','外观与阅读');
+}
 async function checkSettings() {
   // A hidden offscreen window otherwise updates activeElement without dispatching focusin.
   window.webContents.debugger.attach('1.3');
@@ -903,6 +943,7 @@ async function checkSettings() {
   await until('document.querySelector(".appearance-design") && document.querySelector(".settings-nav").offsetWidth>0');
   assert.equal(await read('document.querySelectorAll(".settings-nav button").length'),10);
   await snap('settings-overview');
+  await checkModelListScroll();
   for(const width of [799,800]) {
     await read('document.querySelector(".settings-shell").style.width='+JSON.stringify(width+'px'));
     assert.equal(await read('document.querySelector(".settings-shell").clientWidth'),width);

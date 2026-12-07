@@ -258,7 +258,10 @@ async function run(){
   await click('断开','dialog[open]');
   await until('document.querySelector(".library-connection input[type=text]")?.value==="employee"');
   assert.equal(await read('document.querySelector(".library-connection input[type=url]").value'),'https://library.example');
+  assert.equal(await read('document.querySelector(".library-connection [aria-pressed=true]").textContent'),'LDAP 账号');
   await snapshot('library-ldap-reconnect');
+  await click('邮箱账号','.library-connection');
+  await until('document.querySelector(".library-connection input[type=email]")?.value==="employee"');
   await source('tencent-docs','个人文件');
   await click('个人文件');
   await until('Boolean('+fileButton('培训说明.pdf')+')');

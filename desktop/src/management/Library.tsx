@@ -85,7 +85,7 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
   const [recycle, setRecycle] = useState<RecycleBatch[] | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false), [failure, setFailure] = useState(''), [job, setJob] = useState<any>(null);
-  const [form, setForm] = useState({url:'', email:'', password:'', company:'', token:''}), [authUrl, setAuthUrl] = useState('');
+  const [form, setForm] = useState({url:'', login_method:'email', email:'', password:'', company:'', token:''}), [authUrl, setAuthUrl] = useState('');
   const [preview, setPreview] = useState<any>(null), [notice, setNotice] = useState<Notice | null>(null);
   const [editor, setEditor] = useHostField<DocumentDraft | null>(scope + ':editor:' + source, null);
   const editorFlush = useRef<(() => Promise<string>) | undefined>(undefined);
@@ -179,7 +179,7 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
         const key = linked ? JSON.stringify([linked.url, linked.username, linked.generation]) : '';
         if (key !== formAccount.current) {
           formAccount.current = key;
-          setForm(previous => ({...previous, url:linked?.url || '', email:linked?.username || '', password:''}));
+          setForm(previous => ({...previous, url:linked?.url || '', login_method:linked ? 'ldap' : 'email', email:linked?.username || '', password:''}));
         }
       }
     } catch (error) { if (alive.current) setFailure(errorText(error)); }
@@ -902,7 +902,14 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
           event.preventDefault();
           if (await execute('library.login', form)) {setForm({...form, password:'', token:''}); await loadStatus();}
         }}>
-          <div className="form-grid">{(source === 'weknora' ? [['url', '服务地址', 'url'], ['email', '用户名或邮箱', 'text'], ['password', '密码', 'password']]
+          {source === 'weknora' && <div className="segmented" role="group" aria-label="登录方式">
+            {[['email','邮箱账号'], ['ldap','LDAP 账号']].map(([method, label]) =>
+              <button key={method} type="button" aria-pressed={form.login_method === method}
+                className={form.login_method === method ? 'selected' : ''} disabled={busy}
+                onClick={() => setForm({...form, login_method:method})}>{label}</button>)}
+          </div>}
+          <div className="form-grid">{(source === 'weknora' ? [['url', '服务地址', 'url'],
+            ['email', form.login_method === 'ldap' ? '用户名' : '邮箱地址', form.login_method === 'ldap' ? 'text' : 'email'], ['password', '密码', 'password']]
             : [['company', '企业标识', 'text'], ['token', '访问令牌', 'password']]).map(([key, label, type]) =>
             <Field key={key} label={label} wide><input required type={type} autoComplete="off" value={form[key as keyof typeof form]} onChange={event => setForm({...form, [key]:event.target.value})}/></Field>)}</div>
           <button className="primary" disabled={busy}><Link2 size={16}/>连接</button>

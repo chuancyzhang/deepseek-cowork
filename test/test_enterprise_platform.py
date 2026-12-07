@@ -35,7 +35,7 @@ class PlatformTests(unittest.TestCase):
         self.token_requests = []
 
         def upstream(request):
-            if request.url.path == "/api/v1/auth/login":
+            if request.url.path == "/api/v1/auth/ldap/login":
                 self.requests.append((request, json.loads(request.content)))
                 if self.upstream_failure:
                     return httpx.Response(401)
@@ -813,7 +813,7 @@ class PlatformTests(unittest.TestCase):
         self.assertNotIn("weknora", status)
         code = status["handoff_code"]
         session = self.client.post(status_path + "/exchange", json={"verifier": verifier, "handoff_code": code}).json()
-        self.assertEqual(self.requests[-1][1], {"email": "employee", "password": "typed-in-browser"})
+        self.assertEqual(self.requests[-1][1], {"identifier": "employee", "password": "typed-in-browser"})
         self.assertEqual(session["weknora"]["username"], "employee")
         self.assertEqual(session["weknora"]["tenant"]["id"], 17)
         self.assertEqual(session["weknora"]["token"], "library-access")

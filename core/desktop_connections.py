@@ -96,7 +96,8 @@ class Connections:
                     elif source == "weknora":
                         account = self.enterprise.store.weknora_account()
                         bound = service_url(p["url"]) == account.get("url")
-                        provider.login(p["url"], p["email"].strip(), p["password"], cancelled=cancelled.is_set,
+                        provider.login(p["url"], p["email"].strip(), p["password"],
+                                       login_method=p.get("login_method", "email"), cancelled=cancelled.is_set,
                                        enterprise_generation=account["generation"] if bound else None)
                     elif source == "lexiang":
                         provider.connect(p["company"], p["token"], cancelled=cancelled.is_set)

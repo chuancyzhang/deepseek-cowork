@@ -99,6 +99,9 @@ def test_ldap_login_installs_scoped_library_session_and_logout_removes_it(tmp_pa
         if request.url.path.endswith("/providers"):
             return httpx.Response(200, json={"items": [provider]})
         if request.url.path.endswith("/ldap"):
+            body = json.loads(request.content)
+            assert body["username"] == link["username"]
+            assert body["password"] == ("typed-once" if body["username"] == "employee" else "other-password")
             return httpx.Response(200, json={"access_token": "enterprise-access", "expires_at": time.time()+300, "weknora": link})
         if request.url.path.endswith("/me"):
             return httpx.Response(200, json={"platform_id": "company", "member": {"id":"1", "name":"employee"}, "models":[]})

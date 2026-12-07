@@ -564,8 +564,7 @@ class Authentication:
         result = {"url": base, "username": username}
         log.info("weknora.ldap_login started source=%s", snapshot["id"])
         try:
-            # The deployed v0.9.1 accepts an LDAP username in its existing email field.
-            response = await self.client.post(base + "/api/v1/auth/login", json={"email": username, "password": password},
+            response = await self.client.post(base + "/api/v1/auth/ldap/login", json={"identifier": username, "password": password},
                                               follow_redirects=False, timeout=8)
             response.raise_for_status()
             data = response.json()

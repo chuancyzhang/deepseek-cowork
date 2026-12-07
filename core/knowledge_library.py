@@ -350,8 +350,9 @@ class KnowledgeService:
                 code = response.status_code
                 message = {401: "WeKnora 登录已失效，请重新登录。", 403: "当前用户无权执行此操作。",
                            404: "资料不存在、已移除或当前服务不支持此接口。", 409: "资料已存在或操作发生冲突，请核对远端记录。"}.get(code, f"WeKnora 请求失败（HTTP {code}）。")
-                if code == 401 and path == "/api/v1/auth/login":
-                    message = "WeKnora 登录失败，请检查用户名或邮箱及密码。"
+                if code in (400, 401) and path in ("/api/v1/auth/ldap/login", "/api/v1/auth/login"):
+                    account_type = "LDAP 账号" if path == "/api/v1/auth/ldap/login" else "邮箱账号"
+                    message = f"WeKnora 登录失败，请检查{account_type}和密码。"
                 error = KnowledgeError("unauthenticated" if code == 401 else "forbidden" if code == 403 else "not_found" if code == 404 else "http_error", message, code)
                 if code not in (408, 429, 500, 502, 503, 504):
                     log.warning("knowledge_request error id=%s status=%s", request_id, code)
@@ -366,12 +367,18 @@ class KnowledgeService:
                 time.sleep(0.1)
 
     @library_operation("auth")
-    def login(self, base, email, password, *, cancelled=None, enterprise_generation=None):
+    def login(self, base, email, password, *, login_method="email", cancelled=None, enterprise_generation=None):
         base = service_url(base)
         if cancelled and cancelled():
             raise KnowledgeError("cancelled", "本次登录已取消。")
         attempt = self.store.begin_login("weknora")
-        result = self._http(base, "POST", "/api/v1/auth/login", json={"email": email, "password": password}, cancelled=cancelled)
+        if login_method == "ldap":
+            path, field = "/api/v1/auth/ldap/login", "identifier"
+        elif login_method == "email":
+            path, field = "/api/v1/auth/login", "email"
+        else:
+            raise KnowledgeError("invalid_login", "请选择 LDAP 账号或邮箱账号。")
+        result = self._http(base, "POST", path, json={field: email, "password": password}, cancelled=cancelled)
         return self.save_login(base, email, result, attempt, cancelled, enterprise_generation)
 
     def save_login(self, base, email, result, attempt, cancelled=None, enterprise_generation=None):
@@ -385,7 +392,7 @@ class KnowledgeService:
             raise KnowledgeError("invalid_login", "登录响应缺少用户或令牌，请检查 WeKnora 版本。")
         public = {"base_url": base, "connection_id": hashlib.sha256(base.encode()).hexdigest()[:24],
                   "user_id": str(user["id"]), "email": user.get("email", email),
-                  "generation": uuid.uuid4().hex, "tenant_id": str((result.get("tenant") or result.get("active_tenant") or {}).get("id") or "")}
+                  "generation": uuid.uuid4().hex, "tenant_id": str((result.get("active_tenant") or result.get("tenant") or {}).get("id") or "")}
         if enterprise_generation:
             public["enterprise_generation"] = enterprise_generation
         self.store.save_connection(public, {"token": result["token"], "refresh_token": result["refresh_token"]}, attempt=attempt, cancelled=cancelled)

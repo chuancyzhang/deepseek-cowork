@@ -44,9 +44,11 @@ class WeKnoraFixture:
     def request(self, method, url, **kwargs):
         path = url.split("/api/v1/")[1]
         self.calls.append((method, path, copy.deepcopy({k: v for k, v in kwargs.items() if k != "files"})))
-        if path == "auth/login":
+        if path in ("auth/login", "auth/ldap/login"):
+            if kwargs["json"]["password"] == "wrong":
+                return Response({"success": False}, 401)
             return Response({"success": True, "token": "secret-token", "refresh_token": "secret-refresh",
-                             "user": {"id": "user-a", "email": "reader@example.test"}, "tenant": {"id": 1}})
+                             "user": {"id": "user-a", "email": "reader@example.test"}, "active_tenant": {"id": 1}})
         if path == "auth/switch-tenant":
             return Response({"success": True, "token": "workspace-token", "refresh_token": "workspace-refresh",
                              "user": {"id": "user-a"}, "active_tenant": {"id": kwargs["json"]["tenant_id"]}})
@@ -107,6 +109,21 @@ class KnowledgeLibraryTests(unittest.TestCase):
         self.service.login("http://localhost", "reader@example.test", "password")
         self.scope = self.service.snapshot(session_id="conversation-a")
         self.ref = self.service.reference(self.scope, "kb-a", "权限设计", "doc-a")
+
+    def test_login_routes_and_authorized_library(self):
+        self.assertEqual(self.transport.calls[0][:2], ("POST", "auth/login"))
+        self.assertEqual(self.transport.calls[0][2]["json"], {"email": "reader@example.test", "password": "password"})
+        for username in ("employee", "employee@example.test"):
+            scope = self.service.login("http://localhost", username, "password", login_method="ldap")
+            method, path, request = self.transport.calls[-1]
+            self.assertEqual((method, path, request["json"]), ("POST", "auth/ldap/login", {"identifier": username, "password": "password"}))
+            self.assertEqual(scope["tenant_id"], "1")
+            self.assertEqual([kb["id"] for kb in self.service.catalog(scope)["mine"]], ["kb-a"])
+        for method, label in (("ldap", "LDAP 账号"), ("email", "邮箱账号")):
+            count = len(self.transport.calls)
+            with self.assertRaisesRegex(KnowledgeError, label):
+                self.service.login("http://localhost", "employee@example.test", "wrong", login_method=method)
+            self.assertEqual(len(self.transport.calls), count + 1)
 
     def selected(self, refs=None):
         return {**self.scope, "refs": refs if refs is not None else [self.ref]}

@@ -1,43 +1,68 @@
 import {BrandLabel} from '../branding';
 import {useState} from 'react';
-import {LoaderCircle, RefreshCw, X} from 'lucide-react';
+import {LoaderCircle, X} from 'lucide-react';
 import {useHost, useHostField} from '../host/context';
-import {receiveUpdate, type UpdateState} from '../host/updates';
+import {receiveUpdate, type FooterUpdate, type UpdateState} from '../host/updates';
 import {rpc} from '../managementApi';
 
 const sources:Record<string,string>={github:'GitHub',public:'公共更新源',enterprise:'企业中心',local:'本地安装包'};
 const installLabel=(state:UpdateState)=>state.reinstall?'重启并重新安装':'重启并更新';
 const install=()=>rpc('settings.action',{page:'update',action:'update.install'});
 
-export function UpdateNotice() {
-  const host=useHost(),[state]=useHostField<UpdateState|null>('updates',null);
-  const [failure,setFailure]=useState(''),[busy,setBusy]=useState(false);
-  const preparing=state?.install&&['preparing','ready','cancelling','committing','cleanup_failed'].includes(state.install.phase);
-  if(state&&preparing)return <section className="update-notice" aria-label="更新安装进度">
-    <p role="status">{state.install?.error||(state.install?.phase==='committing'?'正在保存并退出应用…':'正在准备安装更新…')}</p>
-    {(state.can_cancel_install||state.install?.phase==='cleanup_failed')&&<button className="secondary" disabled={busy} onClick={async()=>{
-      setBusy(true);setFailure('');try{receiveUpdate(host,await rpc<UpdateState>('updates.cancel'));}catch(error){setFailure((error as Error).message);}finally{setBusy(false);}
-    }}>取消准备</button>}
+export const updateLabels:Record<FooterUpdate,string> = {
+  ready:'更新已就绪', download:'正在下载更新', validate:'正在校验更新包', preparing:'正在准备安装',
+  cancelling:'正在取消准备', committing:'正在保存并退出应用', failed:'更新准备失败',
+  installFailed:'安装准备失败', cleanupFailed:'取消准备失败', recovery:'上次更新尚未完成',
+};
+
+function useUpdateActions() {
+  const host=useHost();
+  const [failure,setFailure]=useState(''),[requesting,setRequesting]=useState(false);
+  async function action(method:string,params?:Record<string,unknown>) {
+    setRequesting(true);setFailure('');
+    if(method==='updates.check')host.set('updates:manualCheck',true);
+    try {
+      if(method==='update.install') await install();
+      else receiveUpdate(host,await rpc<UpdateState>(method,params));
+    } catch(error) {
+      if(method==='updates.check')host.set('updates:manualCheck',false);
+      setFailure((error as Error).message);
+    } finally {setRequesting(false);}
+  }
+  return {action,failure,requesting,setFailure};
+}
+
+export function UpdateMenuContent({state,kind,onDetails}:{
+  state:UpdateState;kind:FooterUpdate;onDetails:()=>void;
+}) {
+  const {action,failure,requesting}=useUpdateActions();
+  const progress=kind==='download'||kind==='validate';
+  const title=kind==='ready'?state.version+' 已就绪':updateLabels[kind];
+  const reason=kind==='recovery'?state.recovery_message:kind==='failed'?(state.error || state.message):
+    kind==='installFailed'||kind==='cleanupFailed'?state.install?.error:'';
+  const button=(label:string,method:string,primary=false)=><button role="menuitem" className={primary?'primary':undefined}
+    disabled={requesting} onClick={()=>void action(method)}>{label}</button>;
+  return <>
+    <div className="update-menu-heading"><strong role="status">{title}</strong>
+      {kind==='ready'&&<button role="menuitem" className="icon-button" aria-label="本次运行隐藏此版本提醒" title="本次运行隐藏此版本提醒"
+        disabled={requesting} onClick={()=>void action('updates.dismiss',{identity:state.identity})}><X size={14}/></button>}</div>
+    {progress&&<>{(state.version||state.percent>=0)&&<p>{[state.version,state.percent>=0?state.percent+'%':''].filter(Boolean).join(' · ')}</p>}
+      <progress aria-label={title} max={100} value={state.percent>=0?state.percent:undefined}/>
+      {button(kind==='download'?'取消下载':'取消校验','updates.cancel')}</>}
+    {reason&&<p>{reason}</p>}
+    {kind==='ready'&&button(installLabel(state),'update.install',true)}
+    {kind==='preparing'&&state.can_cancel_install&&button('取消准备','updates.cancel')}
+    {kind==='cleanupFailed'&&button('重试取消','updates.cancel')}
+    {kind==='installFailed'&&state.can_install&&button('重试安装','update.install',true)}
+    {kind==='failed'&&state.source!=='local'&&button('重新检查更新','updates.check')}
+    <button role="menuitem" onClick={onDetails}>{kind==='recovery'?'查看恢复步骤':'更新详情'}</button>
     {failure&&<p role="alert">{failure}</p>}
-  </section>;
-  if(!state?.notice)return null;
-  return <section className="update-notice" aria-label="可安装的更新">
-    <div className="update-notice-heading"><span role="status">{state.install?.phase==='failed'?state.install.error:state.version+' 已准备好'}</span>
-      <button className="icon-button" title="暂时关闭更新提示" aria-label="暂时关闭更新提示" onClick={()=>void rpc<UpdateState>('updates.dismiss',{identity:state.identity}).then(value=>receiveUpdate(host,value)).catch(error=>setFailure(error.message))}><X size={14}/></button></div>
-    <button className="primary" disabled={busy||!state.can_install} onClick={async()=>{setBusy(true);setFailure('');try{await install();}catch(error){setFailure((error as Error).message);}finally{setBusy(false);}}}><RefreshCw size={14}/>{state.install?.phase==='failed'?'重试更新':installLabel(state)}</button>
-    {failure&&<p role="alert">{failure}</p>}
-  </section>;
+  </>;
 }
 
 export default function Updates() {
-  const host=useHost(),[state]=useHostField<UpdateState|null>('updates',null);
-  const [failure,setFailure]=useState(''),[requesting,setRequesting]=useState(false);
-  async function action(method:string,params?:any) {
-    setRequesting(true);setFailure('');
-    try {receiveUpdate(host,await rpc<UpdateState>(method,params));}
-    catch(error){setFailure((error as Error).message);}
-    finally{setRequesting(false);}
-  }
+  const [state]=useHostField<UpdateState|null>('updates',null);
+  const {action,failure,requesting,setFailure}=useUpdateActions();
   if(!state)return <div className="loading"><LoaderCircle className="spin"/>正在读取更新状态…<button onClick={()=>void action('updates.get')}>重试</button>{failure&&<p role="alert">{failure}</p>}</div>;
   if(state.recovery_message)return <div className="update-settings"><section className="settings-section">
     <h3>上次更新尚未完成</h3><p role="status">{state.recovery_message}</p>
@@ -61,7 +86,7 @@ export default function Updates() {
       {(state.busy||preparing)&&<progress aria-label="更新准备进度" max={100} value={state.percent>=0?state.percent:undefined}/>}
       {state.last_install_result?.error&&<div className="inline-error" role="alert"><p>{state.last_install_result.error}</p></div>}
       {state.notes&&<div className="update-notes">{state.notes}</div>}
-      {state.ready&&<><button className="primary" disabled={!state.can_install||requesting} onClick={async()=>{setRequesting(true);setFailure('');try{await install();}catch(error){setFailure((error as Error).message);}finally{setRequesting(false);}}}>{installLabel(state)}</button>
+      {state.ready&&<><button className="primary" disabled={!state.can_install||requesting} onClick={()=>void action('update.install')}>{installLabel(state)}</button>
         {state.source==='local'&&<p className="muted">{state.local_manifest_verified?'已核对配套清单，并校验本次需要安装的文件。':'已校验本次需要安装的文件。此包未附配套清单，未验证发布者身份。'}</p>}</>}
       {(failure||state.error)&&<div className="inline-error" role="alert"><p>{failure||'可重新检查更新或选择本地安装包，原有内容已保留。'}</p>
         {state.error&&<details><summary>错误详情</summary><pre>{state.error}</pre></details>}</div>}

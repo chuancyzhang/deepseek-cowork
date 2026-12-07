@@ -29,11 +29,6 @@ export default function AppNavigation() {
   useEffect(() => {c.host.set('navigation:overlay',Boolean(panel || menu));return () => {c.host.set('navigation:overlay',false);};},[c.host,panel,menu]);
   useEffect(() => {void call('app.menu_state',{canExport:Boolean(c.current?.has_messages || c.current?.messages?.length)}).catch(reason=>c.error(reason.message));},[c.current?.id,c.current?.has_messages,c.current?.messages?.length]);
 
-  async function settings(tab?:string) {
-    if (c.route === 'settings' && tab && !await c.leaveManagement.current()) return;
-    await c.goRoute('settings');
-    if (tab && c.host.get('navigation:route') === 'settings') c.host.set('management:tab:settings',tab);
-  }
   async function command(action:string) {
     if (document.querySelector('dialog[open]') && !panel) return;
     if (['search','tasks','shortcuts'].includes(action)) {setPanel(previous=>previous===action?'':action as typeof panel);return;}
@@ -46,7 +41,7 @@ export default function AppNavigation() {
       await call('settings.theme', {theme});
       c.setSettings(previous => previous ? {...previous, theme} : null);
     }
-    else if (action === 'settings' || action === 'updates') await settings(action === 'updates' ? 'update' : undefined);
+    else if (action === 'settings' || action === 'updates') await c.openSettings(action === 'updates' ? 'update' : undefined);
     else if (action === 'workspace') {
       await c.goRoute('chat');
       if (c.host.get('navigation:route') !== 'chat') return;
@@ -97,7 +92,7 @@ export default function AppNavigation() {
     </header>
     {toolsTarget && createPortal(tools, toolsTarget)}
     {panel==='search'&&<GlobalSearch conversations={c.conversations} projects={c.settings?.projects || []} close={close} onChat={async id=>{close();await c.switchConversation(id);}} onProject={async path=>{close();await c.newConversation(path);}} onAction={command} error={c.error}/>}
-    {panel==='tasks'&&<RunningTasks runs={activeRuns} trigger={tasksTrigger} placement={toolsTarget} close={close} open={openRun} background={async()=>{close();await settings('jobs');}}/>}
+    {panel==='tasks'&&<RunningTasks runs={activeRuns} trigger={tasksTrigger} placement={toolsTarget} close={close} open={openRun} background={async()=>{close();await c.openSettings('jobs');}}/>}
     {panel==='shortcuts'&&<Dialog title="键盘快捷键" onClose={close} className="navigation-shortcuts"><dl>{shortcuts.map(([label,key])=><div key={key}><dt>{label}</dt><dd><kbd>{key}</kbd></dd></div>)}</dl></Dialog>}
   </>;
 }

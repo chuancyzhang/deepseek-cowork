@@ -1,37 +1,47 @@
 import {brandedModel} from '../host/enterpriseIdentity';
 import {useEnterpriseAccount} from '../host/EnterpriseAccount';
 import { useEffect, useState } from 'react';
-import { Building2, Check, ChevronRight, FileText, LoaderCircle, LogOut, Plus, RefreshCw, Users } from 'lucide-react';
+import { ArrowUpRight, Building2, Check, ChevronRight, FileText, LoaderCircle, LogOut, Plus, RefreshCw, Users } from 'lucide-react';
 import { Empty, ErrorState, Field, JobProgress, PageHead, PageToolbar, useFormDraft } from '../Management';
 import { operation, rpc } from '../managementApi';
 type Props = { kind: string; onError: (message: string) => void; onDirty: (value: boolean) => void; openConversation: (id: string) => void;
   confirm: (title: string, detail: string, choices: string[]) => Promise<number> };
 export default function Enterprise(props: Props) {
-  const {state,packageBrandName,statusFailure,failure,busy,job,signedIn,load,act,switchEnterprise,logout}=useEnterpriseAccount();
-  const company = packageBrandName ?? state?.connection?.platform_name;
+  const account=useEnterpriseAccount();
+  const {state,packageBrandName,statusFailure,failure,busy,job,signedIn,load,act,switchEnterprise,logout}=account;
+  const company=packageBrandName || state?.connection?.platform_name || '企业账号';
+  const member=state?.member;
+  const login=account.activeAction==='login';
+  const previous=state?.previous_connection;
   if (props.kind === 'team' && signedIn) return <TeamSpaces {...props}/>;
-  return <><PageHead title={props.kind === 'team' ? '连接团队空间' : '企业账号'} detail="使用企业提供的账号与模型，个人资料继续保存在本机。"/>
-    <JobProgress job={job}/>{failure && <ErrorState message={failure}/>}
+  return <div className="enterprise-page"><PageHead title={props.kind === 'team' ? '连接团队空间' : '企业账号'}/>
+    {failure && <ErrorState message={failure}/>}
     {statusFailure && <ErrorState message={statusFailure} retry={() => void load()}/>}
-    {state?.connection && !state.previous_connection && <p className="muted">支持聊天审计的企业中心会按聊天保留最近一次符合规则的模型请求 30 天。请求可能包含此前的对话文字。使用自配模型的企业任务按企业设置记录。</p>}
-    {!!state?.chat_audit_sync?.pending && <p className="muted">{state.chat_audit_sync.pending} 个聊天请求等待同步。</p>}
-    {!!state?.chat_audit_sync?.failed && <p className="muted">{state.chat_audit_sync.failed} 个聊天请求未能同步。后续符合条件的新请求可替换这些记录。</p>}
     {!state && !statusFailure ? <div className="loading" role="status"><LoaderCircle className="spin"/>正在读取企业账号…</div>
       : state?.connection_error ? <ErrorState message={state.connection_error + ' 请向管理员获取正确的企业安装包。'}/>
-      : state?.previous_connection ? <section className="connection-form"><Building2 size={32}/><h3>{company}</h3>
-        <p>此安装包连接 {state.connection?.platform_url}。本机原来连接 {state.previous_connection.platform_name}（{state.previous_connection.platform_url}）。</p>
-        <button className="primary" disabled={busy} onClick={()=>void switchEnterprise()}>切换到安装包企业</button>
-      </section>
-      : state && signedIn ? <section className="enterprise-account"><Building2 size={36}/><h3>{state.member?.name || state.member?.display_name || state.member?.username}</h3><p>{company}</p><div className="button-row"><button className="secondary" disabled={busy} onClick={() => void act('enterprise.refresh')}><RefreshCw size={15}/>刷新授权</button><button className="secondary" disabled={busy} onClick={event => void logout(event.currentTarget)}><LogOut size={15}/>退出登录</button></div></section>
-      : state?.connection ? <section className="connection-form"><Building2 size={32}/><h3>{company}</h3>
-        <p className="muted">{state.member ? '企业登录已过期，请在浏览器重新登录。' : '使用企业账号在浏览器完成登录。'}</p>
+      : state?.connection ? <section className={'enterprise-identity-row '+(signedIn&&!previous?'enterprise-account':'connection-form')}>
+        <Building2 size={28}/>
+        <div className="enterprise-identity-text"><h3>{previous?previous.platform_name+' → '+company:member&&!login?(member.name || member.display_name || member.username || '企业成员'):company}</h3>
+          {previous?<p>{previous.platform_name===company||previous.platform_name===state.connection.platform_name
+            ?previous.platform_url+' → '+state.connection.platform_url:'切换后需重新登录，已有对话、草稿和文件会保留。'}</p>
+            :<p>{login?'登录中…':signedIn?company:member?company+' · 已过期':'未登录'}</p>}</div>
         <div className="button-row">
-          <button className="primary" disabled={busy} onClick={() => void act('enterprise.login')}>{state.member ? '重新登录企业账号' : '登录企业账号'}</button>
-          {state.member && <button className="secondary" disabled={busy} onClick={event=>void logout(event.currentTarget)}><LogOut size={15}/>退出登录</button>}
+          {login?<>{job?.url&&<button className="secondary" onClick={()=>void account.reopenLogin()}>重新打开登录页 ↗</button>}
+            {job?.id&&<button className="secondary" onClick={()=>void account.cancelLogin()}>取消登录</button>}</>
+            :previous?<button className="primary" disabled={busy} onClick={()=>void switchEnterprise()}>切换到安装包企业</button>
+            :signedIn?<button className="secondary" disabled={busy} onClick={()=>void act('enterprise.refresh')}><RefreshCw size={15}/>刷新授权</button>
+            :<button className="primary" disabled={busy} onClick={()=>void act('enterprise.login')}>{member?'重新登录企业账号':'登录企业账号'} <ArrowUpRight size={14}/></button>}
+          {member&&!previous&&!login&&<button className="secondary" disabled={busy} onClick={event=>void logout(event.currentTarget)}><LogOut size={15}/>退出登录</button>}
         </div>
       </section>
       : state && <ConnectionForm {...props} submit={async value => Boolean(await act('enterprise.bind', { connection: value }))} busy={busy}/>}
-  </>;
+    {state?.connection && !previous && !state.connection_error && <div className="enterprise-audit">
+      <p>个人资料保存在本机。支持聊天审计的企业中心按聊天保留最近一次符合规则的模型请求 30 天。</p>
+      <details><summary>审计范围</summary>请求可能包含此前的对话文字。使用自配模型的企业任务按企业设置记录。</details>
+      {!!state.chat_audit_sync?.pending && <p>{state.chat_audit_sync.pending} 个聊天请求等待同步。</p>}
+      {!!state.chat_audit_sync?.failed && <p>{state.chat_audit_sync.failed} 个聊天请求未能同步。后续符合条件的新请求可替换这些记录。</p>}
+    </div>}
+  </div>;
 }
 function ConnectionForm({ onDirty, submit, busy }: Props & { submit: (value: any) => Promise<boolean>; busy: boolean }) {
   const form = useFormDraft('enterprise-connection', { schema_version: 1, config_version: 1, distribution_channel: 'enterprise', platform_id: '', platform_name: '', platform_url: '' }, onDirty);

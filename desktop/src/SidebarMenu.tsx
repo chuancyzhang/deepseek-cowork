@@ -2,7 +2,7 @@ import {useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type R
 import {Check, ChevronRight, FolderPlus, List} from 'lucide-react';
 import type {SidebarGroup} from './types';
 
-export type MenuAnchor = {x: number; below: number; above: number; trigger: HTMLButtonElement | null};
+export type MenuAnchor = {x: number; below: number; above: number; trigger: HTMLButtonElement | null; width?:number; triggerGroup?:HTMLElement};
 
 export default function SidebarMenu({anchor, first, last, groups, currentGroup, onMove, onNew, onClose, label = '条目操作', className = '', matchTriggerWidth = false, preferAbove = false}: {
   anchor: MenuAnchor;
@@ -28,15 +28,21 @@ export default function SidebarMenu({anchor, first, last, groups, currentGroup, 
   useLayoutEffect(() => {
     const primary = main.current;
     if (!primary) return;
-    if (matchTriggerWidth && anchor.trigger) primary.style.width = anchor.trigger.getBoundingClientRect().width + 'px';
-    const left = Math.max(6, Math.min(anchor.x, innerWidth - primary.offsetWidth - 6));
-    const belowFits = anchor.below + primary.offsetHeight < innerHeight - 8;
-    const above = anchor.above - primary.offsetHeight;
-    primary.style.left = left + 'px';
-    const placeAbove = above >= 6 && (preferAbove || !belowFits);
-    const top = placeAbove ? above : belowFits ? anchor.below : innerHeight - primary.offsetHeight - 6;
-    primary.style.top = Math.max(6, top) + 'px';
+    if (matchTriggerWidth && anchor.trigger) primary.style.width = (anchor.width ?? anchor.trigger.getBoundingClientRect().width) + 'px';
+    const position=() => {
+      const left = Math.max(6, Math.min(anchor.x, innerWidth - primary.offsetWidth - 6));
+      const belowFits = anchor.below + primary.offsetHeight < innerHeight - 8;
+      const above = anchor.above - primary.offsetHeight;
+      primary.style.left = left + 'px';
+      const placeAbove = above >= 6 && (preferAbove || !belowFits);
+      const top = placeAbove ? above : belowFits ? anchor.below : innerHeight - primary.offsetHeight - 6;
+      primary.style.top = Math.max(6, top) + 'px';
+    };
+    position();
+    const observer=new ResizeObserver(position);
+    observer.observe(primary);
     (primary.querySelector<HTMLButtonElement>('[aria-checked="true"]') || primary.querySelector<HTMLButtonElement>('button'))?.focus({preventScroll: true});
+    return ()=>observer.disconnect();
   }, [anchor, matchTriggerWidth, preferAbove]);
 
   useLayoutEffect(() => {
@@ -54,7 +60,7 @@ export default function SidebarMenu({anchor, first, last, groups, currentGroup, 
   useEffect(() => {
     const dismiss = (event: PointerEvent) => {
       const target = event.target as Node;
-      if (!root.current?.contains(target) && !anchor.trigger?.contains(target)) onClose();
+      if (!root.current?.contains(target) && !(anchor.triggerGroup ?? anchor.trigger)?.contains(target)) onClose();
     };
     document.addEventListener('pointerdown', dismiss);
     window.addEventListener('blur', onClose);

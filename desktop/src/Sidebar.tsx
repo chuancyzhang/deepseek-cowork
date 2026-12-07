@@ -3,11 +3,10 @@ import {Archive, BookOpen, Check, ChevronDown, ChevronRight, Folder, FolderOpen,
 import type {Conversation, ProjectAction, ProjectRecord, SidebarGroup, SidebarEntry, SidebarLayout, SidebarMethod} from './types';
 import {useHost, useHostField} from './host/context';
 import type {UpdateState} from './host/updates';
-import {UpdateNotice} from './management/Updates';
 import {chatWorkspace, pathKey, projectLayoutPath, projectPaths} from './projects';
 import {conversationTime} from './runtime';
 import SidebarMenu, {type MenuAnchor} from './SidebarMenu';
-import SidebarAccount, {type SidebarIdentity} from './SidebarAccount';
+import SidebarAccount, {type SidebarIdentity, type FooterMenu} from './SidebarAccount';
 import {useSidebarDrag} from './sidebarDrag';
 import './sidebar.css';
 
@@ -25,6 +24,7 @@ type Props = {
   toolsRef: Ref<HTMLDivElement>;
   onSelect: (id: string) => void;
   onNew: (workspace?: string) => void | Promise<void>;
+  onUpdateDetails: () => void;
   onRoute: (route: string) => void;
   onProject: () => void;
   onAction: (action: string, conversation: Conversation) => void;
@@ -123,7 +123,7 @@ export default function Sidebar(props: Props) {
   const [limit, setLimit] = useState(40);
   const [projectLimit, setProjectLimit] = useState(5);
   const [menu, setMenu] = useState<{item: Item; anchor: MenuAnchor} | null>(null);
-  const [accountAnchor,setAccountAnchor]=useState<MenuAnchor|null>(null);
+  const [footerMenu,setFooterMenu]=useState<FooterMenu|null>(null);
   const [selection, setSelection] = useState<string[]|null>(null);
   const [batchMenu, setBatchMenu] = useState<MenuAnchor|null>(null);
   const [undoMove, setUndoMove] = useState<{ids:string[]; group:string; name:string}|null>(null);
@@ -209,9 +209,9 @@ export default function Sidebar(props: Props) {
   }, [saveWidth, setPreferredWidth, widthLimit]);
 
   useLayoutEffect(() => {
-    host.set('sidebar:overlay', Boolean(menu || batchMenu || drag.dragging || accountAnchor));
+    host.set('sidebar:overlay', Boolean(menu || batchMenu || drag.dragging || footerMenu));
     return () => {host.set('sidebar:overlay', false);};
-  }, [host, Boolean(menu || batchMenu || drag.dragging || accountAnchor)]);
+  }, [host, Boolean(menu || batchMenu || drag.dragging || footerMenu)]);
   useEffect(() => {if (draft) groupInput.current?.focus();}, [draft?.id]);
 
   function setOpen(key: string, value: boolean) {
@@ -292,7 +292,7 @@ export default function Sidebar(props: Props) {
     if (!context && menu?.anchor.trigger === trigger) {setMenu(null); return;}
     const rect = trigger?.getBoundingClientRect() || event.currentTarget.getBoundingClientRect();
     const point = context && (event.clientX || event.clientY);
-    setAccountAnchor(null);
+    setFooterMenu(null);
     setMenu({item, anchor: {trigger, x: point ? event.clientX : rect.left, below: point ? event.clientY : rect.bottom + 4, above: point ? event.clientY : rect.top - 4}});
   }
   function closeAction(run: () => void) {
@@ -458,8 +458,7 @@ export default function Sidebar(props: Props) {
         const trigger=e.currentTarget,r=trigger.getBoundingClientRect();setBatchMenu({trigger,x:r.left,below:r.bottom+4,above:r.top-4});
       }}>移到分组{selection.length?'（'+selection.length+'）':''}</button><button disabled={saving} onClick={leaveSelection}>取消</button></div>}
       <div className="sidebar-destinations">{destinations.map(([route, label, Icon]) => <button key={route} className={props.route === route || route === 'capabilities' && props.route === 'plugins' ? 'selected' : ''} onClick={() => props.onRoute(route)}><Icon size={17}/><span>{label}</span></button>)}</div>
-      <UpdateNotice/>
-      <SidebarAccount account={props.account} route={props.route} onRoute={props.onRoute} anchor={accountAnchor} setAnchor={value=>{setMenu(null);setAccountAnchor(value);}}/>
+      <SidebarAccount account={props.account} route={props.route} onRoute={props.onRoute} update={update} onUpdateDetails={props.onUpdateDetails} menu={footerMenu} setMenu={value=>{setMenu(null);setFooterMenu(value);}}/>
     </div>
     <div className="sidebar-resizer" role="separator" tabIndex={0} aria-label="调整侧栏宽度" aria-orientation="vertical"
       aria-controls={listId} aria-valuemin={sidebarMinimum} aria-valuemax={widthLimit} aria-valuenow={width}

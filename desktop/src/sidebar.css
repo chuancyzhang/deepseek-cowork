@@ -122,8 +122,8 @@
   .sidebar :is(.row-more, .project-new-chat) {opacity: 1}
 }
 
-.sidebar-utilities {border-top:1px solid var(--line);padding-top:8px}
-.sidebar-utilities > button {width:100%;min-height:44px;padding:6px 9px;gap:9px;text-align:left;border-radius:8px}
+.sidebar-utilities {border-top:1px solid var(--line);padding-top:8px;display:flex;align-items:center;flex:none}
+.sidebar-utilities > .identity-trigger {flex:1;min-width:0;height:44px;padding:6px 9px;gap:9px;text-align:left;border-radius:8px}
 .account-avatar {width:26px;height:26px;border-radius:50%;border:1px solid var(--line);background:var(--soft);display:inline-grid;place-items:center;position:relative;flex-shrink:0;font-size:13px}
 .account-avatar.authorized::after,.account-avatar.warning::after {content:"";position:absolute;right:-1px;bottom:-1px;width:7px;height:7px;border-radius:50%;background:var(--success);border:1px solid var(--sidebar)}
 .account-avatar.warning::after {background:var(--warning)}
@@ -132,6 +132,20 @@
 .account-label small,.account-menu small {font-size:11px;color:var(--muted)}
 .account-label .account-warning {color:var(--warning)}
 .account-summary {display:flex;align-items:center;gap:9px;padding:7px 8px 10px;border-bottom:1px solid var(--line);margin-bottom:4px}
+.sidebar-utilities:has(.update-trigger){background:var(--soft);background-clip:content-box;border-radius:8px}
+.sidebar .sidebar-utilities > .update-trigger{width:44px;height:44px;justify-content:center;padding:0;flex:none}
+.update-mark{position:relative;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;color:var(--text);background:var(--soft)}
+.update-mark.ready{background:var(--success);color:var(--on-primary)}
+.sidebar .update-mark svg{color:inherit}
+.update-mark.warning{color:var(--warning)}
+.update-ring{position:absolute;inset:0;border-radius:50%;background:conic-gradient(var(--success) var(--progress),var(--line) 0);mask:radial-gradient(closest-side,transparent 78%,black 82%)}
+@media(prefers-reduced-motion:reduce){.sidebar-utilities .spin{animation:none}}
+.account-menu [aria-current="page"]{background:var(--hover)}
+.footer-update-menu .update-menu-heading{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:5px 8px}
+.footer-update-menu .update-menu-heading button{width:26px;min-height:26px;padding:4px;justify-content:center}
+.footer-update-menu p,.account-menu .inline-error{white-space:normal;overflow-wrap:anywhere;margin:4px 8px;font-size:12px}
+.footer-update-menu progress{width:100%;accent-color:var(--primary)}
+.sidebar .footer-update-menu button.primary{justify-content:center;color:var(--on-primary);background:var(--primary)}
 .account-menu .account-logout {color:var(--error)}
 
 .sidebar .batch-toggle{width:auto;padding:0 7px;font-size:12px}

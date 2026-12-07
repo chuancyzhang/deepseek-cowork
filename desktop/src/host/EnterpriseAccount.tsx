@@ -4,13 +4,17 @@ import {useBrand} from '../branding';
 import {useHost} from './context';
 import type {EnterpriseStatus} from './enterpriseIdentity';
 
+type AccountAction = 'login'|'refresh'|'bind'|'switch'|'logout';
+const actionMethods = {'enterprise.login':'login','enterprise.refresh':'refresh','enterprise.bind':'bind'} as const;
+
 type Controls = {confirm:(title:string, detail:string, choices:string[])=>Promise<number>; onError:(message:string)=>void};
 
 function useAccountController({confirm,onError}:Controls) {
   const host=useHost();
   const brand=useBrand();
   const [state,setState]=useState<EnterpriseStatus|null>(null);
-  const [loggingOut,setLoggingOut]=useState(false);
+  const [activeAction,setActiveAction]=useState<AccountAction|null>(null);
+  const loggingOut=activeAction==='logout';
   const [statusFailure,setStatusFailure]=useState(''), [failure,setFailure]=useState('');
   const [busy,setBusy]=useState(false), [job,setJob]=useState<any>(null);
   const lock=useRef(false), reading=useRef(0);
@@ -63,17 +67,19 @@ function useAccountController({confirm,onError}:Controls) {
     setBusy(true);
     try {return await task();}
     catch(reason){report((reason as Error).message);}
-    finally {lock.current=false;setBusy(false);setJob(null);}
+    finally {lock.current=false;setBusy(false);setJob(null);setActiveAction(null);}
   }
 
-  async function run(method:string,params:Record<string,unknown>={}) {
+  async function run(method:keyof typeof actionMethods,params:Record<string,unknown>={},action:AccountAction=actionMethods[method]) {
+    setActiveAction(action);
+    setJob(null);
     let browserStarted=false;
     setFailure('');
     const result=await operation(method,params,value=>{
       setJob(value);
       if(method==='enterprise.login' && value.url && value.status==='running' && !browserStarted){
         browserStarted=true;
-        void rpc('external.open',{url:value.url}).catch(()=>reportFailure('暂时无法打开浏览器，请在企业账号页点击“打开登录页”重试。'));
+        void rpc('external.open',{url:value.url}).catch(()=>reportFailure('浏览器未能打开，可点击“重新打开登录页”重试。'));
       }
     });
     setFailure('');
@@ -81,13 +87,14 @@ function useAccountController({confirm,onError}:Controls) {
     return result;
   }
 
-  const act=(method:string,params?:Record<string,unknown>)=>exclusive(()=>run(method,params));
+  const act=(method:keyof typeof actionMethods,params?:Record<string,unknown>)=>exclusive(()=>run(method,params));
 
   async function switchEnterprise() {
     await exclusive(async()=>{
+      setActiveAction('switch');
       const choice=await confirm('切换企业连接？','切换后需要重新登录。已有对话、草稿和文件会保留。',['取消','切换']);
       if(choice!==1)return;
-      await run('enterprise.bind',{use_package:true,confirm_switch:true});
+      await run('enterprise.bind',{use_package:true,confirm_switch:true},'switch');
       await run('enterprise.login');
     });
   }
@@ -99,13 +106,22 @@ function useAccountController({confirm,onError}:Controls) {
         return;
       }
       setFailure('');
-      setLoggingOut(true);
-      try {await operation('enterprise.logout').finally(load);}
-      finally {setLoggingOut(false);}
+      setActiveAction('logout');
+      await operation('enterprise.logout').finally(load);
     },onError);
   }
+  async function reopenLogin() {
+    if (activeAction !== 'login' || !job?.url) return;
+    try {await rpc('external.open',{url:job.url});setFailure('');}
+    catch {reportFailure('浏览器未能打开，可点击“重新打开登录页”重试。');}
+  }
+  async function cancelLogin() {
+    if (activeAction !== 'login' || !job?.id) return;
+    try {await rpc('jobs.cancel',{id:job.id});}
+    catch(reason){reportFailure((reason as Error).message);}
+  }
   const packageBrandName = state?.connection_source === 'package' ? brand.name : undefined;
-  return {state,packageBrandName,statusFailure,failure,busy,job,signedIn,loggingOut,load,act,switchEnterprise,logout};
+  return {activeAction,reopenLogin,cancelLogin,state,packageBrandName,statusFailure,failure,busy,job,signedIn,loggingOut,load,act,switchEnterprise,logout};
 }
 const Context=createContext<ReturnType<typeof useAccountController>|null>(null);
 export function EnterpriseAccountProvider({children,...controls}:Controls & {children:ReactNode}) {

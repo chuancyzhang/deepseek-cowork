@@ -1,6 +1,6 @@
 # DeepSeek Cowork 企业管理后台 · Linux 部署指南
 
-文档适用版本：**5.4.4**
+文档适用版本：**5.4.5**
 
 本指南帮助运维人员在一台 Linux 服务器上通过 Docker Compose（或原生 Python 进程）部署 DeepSeek Cowork 企业管理后台、PostgreSQL 数据库与持久化业务文件卷。部署完成后，把企业地址下的 `/app` 交给平台管理员完成初始化即可。
 

@@ -1,6 +1,6 @@
 # DeepSeek Cowork 企业版管理员指南
 
-文档适用版本：**5.4.4**
+文档适用版本：**5.4.5**
 
 服务部署完成后，向运维人员获取企业后台地址（例如 `https://cowork.example.internal/app`；Linux `x86_64` 与 `ARM64` 服务器的管理界面完全一致）。服务器环境、证书与迁移运维见[管理后台部署指南](deployment.md)。
 

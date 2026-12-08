@@ -6,7 +6,7 @@ DeepSeek Cowork is a local Windows desktop agent workspace that brings conversat
 
 This is an independent personal project, unaffiliated with DeepSeek.
 
-Documented version: **5.4.4** · [Version notes](docs/releases/5.4.4.md) · [Release history](docs/releases/index.md)
+Documented version: **5.4.5** · [Version notes](docs/releases/5.4.5.md) · [Release history](docs/releases/index.md)
 
 ## Key capabilities
 

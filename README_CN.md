@@ -6,7 +6,7 @@ DeepSeek Cowork 是面向 Windows 的本地桌面 Agent 工作台，把对话提
 
 本项目为个人独立开发项目，与 DeepSeek 官方无隶属关系。
 
-文档适用版本：**5.4.4** · [本版说明](docs/releases/5.4.4.md) · [发布记录](docs/releases/index.md)
+文档适用版本：**5.4.5** · [本版说明](docs/releases/5.4.5.md) · [发布记录](docs/releases/index.md)
 
 ## 核心能力
 

@@ -1,6 +1,6 @@
 # DeepSeek Cowork 技术文档
 
-文档适用版本：**5.4.4**
+文档适用版本：**5.4.5**
 
 本文面向核心开发者与扩展维护者，从全局视角说明 DeepSeek Cowork 如何接收任务、构造模型请求、调度工具、持久化运行事实并在桌面与企业端交付成果。日常桌面操作见[用户手册](user-guide.md)，界面插件开发见 [UI SDK](../desktop/sdk/README.md)，企业服务端安装见[企业部署指南](enterprise/deployment.md)，历次版本演进见[发布记录](releases/index.md)。
 

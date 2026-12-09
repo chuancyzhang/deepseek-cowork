@@ -30,7 +30,7 @@ def validate_release(value):
 
 
 class DesktopUpdates:
-    methods = frozenset({"updates.get", "updates.check", "updates.local", "updates.cancel", "updates.dismiss", "updates.end_interrupted",
+    methods = frozenset({"updates.get", "updates.check", "updates.local", "updates.test_link", "updates.cancel", "updates.dismiss", "updates.end_interrupted",
                          "updates.prepare_install", "updates.install_status", "updates.abort_install", "updates.commit_install", "updates.acknowledge"})
 
     def __init__(self, service):
@@ -149,6 +149,7 @@ class DesktopUpdates:
                 "error": state.get("error", ""), "percent": state.get("percent", -1), "busy": state["busy"],
                 "current_version": APP_VERSION, "version": version, "ready": ready,
                 "updated_version": self.updated_version,
+                "enterprise": bool(self.coordinator.connection), "test_id": result.get("test_id", ""),
                 "can_install": not self.pending_recovery and ready and self.packaged and not state["install_requested"] and not state["busy"],
                 "notice": not self.pending_recovery and ready and self.packaged and version not in self.dismissed,
                 "recovery_message": self._recovery_message(),
@@ -450,7 +451,7 @@ class DesktopUpdates:
     def dispatch(self, method, p):
         if method == "updates.end_interrupted":
             return self._end_interrupted(p["ids"])
-        if self.pending_recovery and method in {"updates.check", "updates.local", "updates.prepare_install"}:
+        if self.pending_recovery and method in {"updates.check", "updates.local", "updates.test_link", "updates.prepare_install"}:
             raise ValueError(self._recovery_message())
         if method == "updates.get":
             return self.snapshot()
@@ -488,11 +489,15 @@ class DesktopUpdates:
             self._abort_install({"id": self.attempt["id"]})
             return self.snapshot()
         with self.lock:
-            if method in {"updates.check", "updates.local", "updates.cancel", "updates.dismiss"}:
+            if method in {"updates.check", "updates.local", "updates.test_link", "updates.cancel", "updates.dismiss"}:
                 if (self.attempt and self.attempt["phase"] not in {"failed", "cancelled", "committed"}) or self.coordinator.snapshot()["phase"] in {"planning", "installing"}:
                     raise ValueError("正在准备安装，请稍候。")
                 if method == "updates.check":
                     self.coordinator.check()
+                elif method == "updates.test_link":
+                    if not self.packaged or not self.coordinator.connection:
+                        raise ValueError("请在完整企业客户端中使用测试链接。")
+                    self.coordinator.select_local(str(p.get("url") or ""), test_link=True)
                 elif method == "updates.local":
                     if not self.packaged:
                         raise ValueError("开发运行请使用完整安装包进行本地更新。")

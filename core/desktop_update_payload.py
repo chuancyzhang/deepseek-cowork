@@ -173,7 +173,8 @@ def prepare_payload(root, zip_path, install_dir, current_version, connection, ca
                 comparison = backend.compare_versions(target_version, current_version)
                 if comparison < 0 or (version is not None and target_version != version.lstrip("vV")):
                     raise backend.UpdaterError("安装包版本低于当前版本或与发布信息不一致。")
-                notes, verified = ("", False) if asset else backend.desktop_local_sidecar(zip_path, target_version, before.st_size, digest)
+                notes, verified = ("", False) if asset else backend.desktop_local_sidecar(
+                    zip_path, target_version, before.st_size, digest, enterprise=bool(connection))
                 connection_data = _read_entry(archive, files[CONNECTION_FILE], MAX_CONNECTION_BYTES) if CONNECTION_FILE in files else None
                 candidate = parse_connection(connection_data) if connection_data is not None else None
                 check_update_connection(connection, candidate)

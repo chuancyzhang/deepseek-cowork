@@ -744,6 +744,17 @@ def create_app(settings=None, *, transport=None):
         actor = principal(request, admin=True)
         return releases.cancel(release_id, actor["id"])
 
+    @app.post("/api/v1/admin/client-releases/{release_id}/test-link")
+    def release_test_link(release_id: str, request: Request):
+        return releases.create_test_link(release_id, principal(request, admin=True)["id"])
+
+    @app.get("/api/v1/client-releases/{release_id}/test-download")
+    def release_test_download(release_id: str, request: Request):
+        with database.transaction() as db:
+            item, path, filename = releases.test_package(db, release_id, query=request.query_params)
+            return FileResponse(path, media_type="application/zip", filename=filename,
+                                headers={"X-Content-SHA256": item.output_sha256})
+
     @app.post("/api/v1/admin/client-releases/{release_id}/{action}")
     async def release_mutate(release_id: str, action: str, request: Request):
         actor = principal(request, admin=True)

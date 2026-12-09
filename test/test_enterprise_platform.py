@@ -1184,6 +1184,47 @@ class PlatformTests(unittest.TestCase):
         self.assertIsNone(self.client.get("/api/v1/client-releases/recommended").json()["release"])
         self.assertEqual(self.client.get("/api/v1/client-releases/"+release["id"]+"/download").status_code, 404)
 
+    def test_test_link_is_private_until_shared_and_bound_to_ready_revision(self):
+        from unittest.mock import patch
+        actor = self.web_login()["member"]["id"]
+        releases = self.app.state.releases
+        rid = releases.create({"app_version": "5.4.0"}, actor)["id"]
+        path = "/api/v1/admin/client-releases/" + rid
+        def issue():
+            return self.client.post(path + "/test-link", headers=self.headers())
+        self.assertEqual(issue().status_code, 404)
+        data, report = self.desktop_package("5.4.0")
+        self.client.put(path + "/report", json=report, headers=self.headers()).raise_for_status()
+        self.client.put(path + "/source", content=data, headers=self.headers()).raise_for_status()
+        releases.process(rid, releases.prepare(rid, actor))
+        before = int(time.time())
+        link = issue().raise_for_status().json()
+        self.assertTrue(before + 86400 <= link["expires_at"] <= int(time.time()) + 86400)
+        url = link["url"]
+        self.assertIsNone(self.client.get("/api/v1/client-releases/recommended").json()["release"])
+        self.client.cookies.clear()
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertIn(f"-test-{rid[:8]}.zip", response.headers["content-disposition"])
+        self.assertEqual(hashlib.sha256(response.content).hexdigest(), response.headers["x-content-sha256"])
+        self.assertEqual(len(response.content), link["bytes"])
+        self.assertEqual(self.client.get(url[:-1] + ("0" if url[-1] != "0" else "1")).status_code, 404)
+        self.assertEqual(self.client.get(url.replace(str(link["expires_at"]), str(link["expires_at"]+1))).status_code, 404)
+        with patch("web.platform.server.releases.time.time", return_value=link["expires_at"]):
+            self.assertEqual(self.client.get(url).status_code, 410)
+        employee = self.desktop_login("test-employee")
+        self.assertEqual(self.client.post(path + "/test-link", headers=employee).status_code, 403)
+        self.web_login()
+        for revision, action in enumerate(("delete", "restore", "publish")):
+            if action == "publish":
+                url = issue().raise_for_status().json()["url"]
+            self.client.post(path + "/" + action, headers=self.headers(), json={
+                "operation_id": "test-link-action-" + action, "catalog_revision": revision,
+                "revision": self.client.get(path).json()["revision"]}).raise_for_status()
+            self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(issue().status_code, 404)
+
     def test_release_delete_restore_and_dependency_guards(self):
         from web.platform.server.database import ClientRelease
         self.web_login()

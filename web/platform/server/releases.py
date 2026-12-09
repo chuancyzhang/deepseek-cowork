@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 from pathlib import Path, PurePosixPath
@@ -166,6 +167,40 @@ class Releases:
         directory = self.root / release_id
         directory.mkdir(exist_ok=True)
         return directory
+
+    def _test_signature(self, item, expires):
+        key = hashlib.sha256(("cowork-release-test-download-v1:" + self.settings.encryption_key).encode()).digest()
+        value = f"v1:{item.id}:{item.revision}:{item.generation}:{item.output_sha256}:{expires}"
+        return hmac.digest(key, value.encode(), "sha256").hex()
+
+    def test_package(self, db, release_id, *, query=None):
+        unavailable = PlatformError("test_unavailable", "测试链接无效或已失效，请联系管理员重新生成。", 404)
+        item = db.get(ClientRelease, release_id)
+        if not item or item.state != "ready" or item.app_layout != "electron":
+            raise unavailable
+        if query is not None:
+            expires, signature = query.get("exp", ""), query.get("sig", "")
+            if (len(query.multi_items()) != 2 or not re.fullmatch(r"[0-9]{10}", expires)
+                    or not re.fullmatch(r"[0-9a-f]{64}", signature)
+                    or not hmac.compare_digest(signature, self._test_signature(item, expires))):
+                raise unavailable
+            if int(expires) <= time.time():
+                raise PlatformError("test_expired", "测试下载链接已过期，请联系管理员重新生成。", 410)
+        path = self.download_path(item)
+        if (not path.is_file() or not item.output_bytes or path.stat().st_size != item.output_bytes
+                or not re.fullmatch(r"[0-9a-f]{64}", item.output_sha256)):
+            raise PlatformError("release_file_missing", "发布文件不完整，请联系管理员。", 503)
+        filename = f"cowork-desktop-v{item.app_version}-windows-x64-test-{item.id[:8]}.zip"
+        return item, path, filename
+
+    def create_test_link(self, release_id, actor):
+        with self.database.transaction() as db:
+            item, _, filename = self.test_package(db, release_id)
+            expires = int(time.time()) + 86400
+            signature = self._test_signature(item, expires)
+            self.database.audit(db, "release.test_link", member_id=actor, target=item.id)
+            return {"url": f"{self.settings.public_url}/api/v1/client-releases/{item.id}/test-download?exp={expires}&sig={signature}",
+                    "expires_at": expires, "filename": filename, "sha256": item.output_sha256, "bytes": item.output_bytes}
 
     async def github_candidate(self, actor):
         """Discovery is bounded; the ZIP URL is pinned to the discovered release tag."""

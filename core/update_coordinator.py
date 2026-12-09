@@ -323,6 +323,9 @@ class UpdateWorker(TaskWorker):
                                              update_id=self.update_id, connection=self.connection, source_config=self.source_config,
                                              **({"layout": self.layout} if self.layout != "qt" else {}),
                                              **({**desktop_options, "cached": cached} if desktop_options else {}))
+            elif self.operation == "test":
+                self.result = backend.prepare_test_link(self.payload, self.root, self.current_version, self.connection,
+                    self.cancel, self.emit_state, install_dir=self.install_dir, update_id=self.update_id)
             elif self.operation == "local":
                 if self.layout == "electron":
                     self.result = backend.prepare_desktop_local(self.payload, self.root, self.current_version, self.connection, self.cancel,
@@ -489,8 +492,10 @@ class UpdateCoordinator:
         if self.layout == "electron":
             fields.update(phase="planning" if operation == "plan" else "checking" if operation == "online" else "validating",
                           message="正在准备安装…" if operation == "plan" else "正在检查更新…" if operation == "online" else "正在校验安装包…", percent=-1)
-        if operation in {"online", "local"}:
-            fields["fallback_reason"] = ""
+        if operation in {"online", "local", "test"}:
+            fields.update(fallback_reason="", source_name=operation if operation != "online" else "")
+        if operation == "test":
+            fields.update(source="local", message="正在检查企业测试链接…")
         self.publish(**fields)
         self.worker.start()
 
@@ -532,21 +537,24 @@ class UpdateCoordinator:
         return self.prepared
 
     @_serialized
-    def select_local(self, path):
+    def select_local(self, path, *, test_link=False):
         if not self.install_enabled or self.state["phase"] in {"planning", "installing"}:
             return
+        if self.layout == "electron":
+            self._select_channel()
+        if test_link and (self.layout != "electron" or not self.connection):
+            raise backend.UpdaterError("仅企业客户端支持测试链接。")
+        operation, payload = ("test", path.strip()) if test_link else ("local", os.path.abspath(path))
         self.automatic_started = True
         self.install_requested = False
         self.prepared = None
-        if self.layout == "electron":
-            self._select_channel()
         self.publish(result={}, error="")
         if self.worker:
-            self.pending = ("local", os.path.abspath(path))
+            self.pending = (operation, payload)
             self.worker.cancel.set()
-            self.publish(message="正在结束下载，随后验证本地安装包…")
+            self.publish(message="正在结束下载，随后检查测试链接…" if test_link else "正在结束下载，随后验证本地安装包…")
         else:
-            self._start("local", os.path.abspath(path))
+            self._start(operation, payload)
 
     @_serialized
     def cancel(self):

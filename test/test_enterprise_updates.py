@@ -100,6 +100,8 @@ def platform():
                 status = state.get("download_status", status)
             self.send_response(status)
             self.send_header("Content-Length", str(len(data)))
+            if "/test-download?" in self.path:
+                self.send_header("X-Content-SHA256", state["release"]["sha256"])
             self.end_headers()
             self.wfile.write(data)
 
@@ -125,6 +127,63 @@ def platform():
 def prepare(root, connection):
     return prepare_online(str(root), "5.3.0", True, threading.Event(), lambda *a, **k: None,
                           connection=connection, retry_delays=(), layout="electron")
+
+
+def test_signed_link_prepares_same_version_and_restores_without_url(tmp_path, monkeypatch):
+    from core.desktop_updates import DesktopUpdates
+    with platform() as (connection, state):
+        monkeypatch.setenv("COWORK_DESKTOP_INSTALL_DIR", installed(tmp_path / "install", connection))
+        monkeypatch.setattr(updater, "update_connection", lambda _: connection)
+        monkeypatch.setattr(updater, "is_windows", lambda: True)
+        monkeypatch.setattr("core.desktop_updates.APP_VERSION", "9.0.0")
+        events = []
+        service = SimpleNamespace(config=SimpleNamespace(data_dir=str(tmp_path)), publish=events.append)
+        updates = DesktopUpdates(service)
+        updates.coordinator.current_version = "9.0.0"
+        url = connection["platform_url"] + "/api/v1/client-releases/" + "a"*32 + "/test-download?exp=1999999999&sig=" + "b"*64
+        def submit(value):
+            updates.dispatch("updates.test_link", {"url": value})
+            worker = updates.coordinator.worker
+            if worker:
+                worker.join(5)
+            return updates.snapshot()
+        assert "当前企业" in submit(url.replace("/cowork/", "/other/"))["error"]
+        assert not state["requests"]
+        state["download_status"] = 410
+        assert "过期" in submit(url)["error"]
+        state["download_status"] = 200
+        digest = state["release"]["sha256"]
+        state["release"]["sha256"] = "0"*64
+        assert "校验失败" in submit(url)["error"]
+        state["release"]["sha256"] = digest
+        result = submit(url)
+        assert result["can_install"] and result["reinstall"] and result["source"] == "test", result
+        assert result["test_id"] == "aaaaaaaa"
+        assert "sig=" not in str(events)
+        root = updates.coordinator.cache_root
+        assert "sig=" not in (Path(root) / "prepared.json").read_text(encoding="utf-8")
+        previous = len(state["requests"])
+        assert load_prepared(root, "9.0.0", connection, layout="electron",
+                             install_dir=str(updates.install_dir))["test_id"] == "aaaaaaaa"
+        assert len(state["requests"]) == previous
+        monkeypatch.setattr(updater, "update_connection", lambda _: None)
+        with pytest.raises(ValueError, match="企业客户端"):
+            DesktopUpdates(service).dispatch("updates.test_link", {"url": url})
+
+
+def test_browser_test_zip_ignores_stale_sidecar_but_checks_company(tmp_path):
+    path = tmp_path / "cowork-desktop-v9.0.0-windows-x64-test-1234abcd.zip"
+    path.write_bytes(package(CONNECTION))
+    (tmp_path / "latest-desktop-windows-x64.json").write_text(json.dumps({
+        "filename": "cowork-desktop-v9.0.0-windows-x64.zip", "sha256": "0"*64}))
+    install = installed(tmp_path / "install", CONNECTION)
+    def prepare_zip():
+        return updater.prepare_desktop_local(str(path), str(tmp_path / "cache"), "9.0.0", CONNECTION,
+                                             threading.Event(), None, install_dir=install)
+    assert not prepare_zip()["manifest_verified"]
+    path.write_bytes(package({**CONNECTION, "platform_id": "other"}))
+    with pytest.raises(updater.UpdaterError, match="其他企业"):
+        prepare_zip()
 
 
 def test_http_enterprise_download_and_install_plan_bypass_loopback_proxy(tmp_path, monkeypatch):

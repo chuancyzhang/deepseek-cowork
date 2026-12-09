@@ -10,6 +10,7 @@ import time
 import zipfile
 import uuid
 import stat
+import tempfile
 from dataclasses import dataclass
 from contextlib import contextmanager
 from urllib.parse import urlsplit
@@ -748,8 +749,12 @@ def validate_desktop_staged(staged, version, connection):
     validate_online_package(staged, connection)
 
 
-def desktop_local_sidecar(path, version, size, digest):
+def desktop_local_sidecar(path, version, size, digest, *, enterprise=False):
     from core.update_manifest import release_filename
+    # Test downloads share a folder with unrelated, same-version production manifests.
+    stem = release_filename(version, layout="electron")[:-4]
+    if enterprise and re.fullmatch(re.escape(stem) + r"-test-[0-9a-f]{8}(?: \([0-9]+\))?\.zip", os.path.basename(path)):
+        return "", False
     sidecar = platform_runtime.filesystem_path(path).parent / "latest-desktop-windows-x64.json"
     notes, verified = "", False
     if sidecar.is_file():
@@ -764,17 +769,63 @@ def desktop_local_sidecar(path, version, size, digest):
     return notes, verified
 
 
-def prepare_desktop_local(path, root, current_version, connection, cancel, progress, *, install_dir=None, update_id=""):
+def prepare_test_link(url, root, current_version, connection, cancel, emit, *, install_dir, update_id):
+    if not connection:
+        raise UpdaterError("仅企业客户端支持测试链接。")
+    prefix = connection["platform_url"] + "/api/v1/client-releases/"
+    match = re.fullmatch(re.escape(prefix) + r"([0-9a-f]{32})/test-download\?exp=[0-9]{10}&sig=[0-9a-f]{64}", url)
+    if not match:
+        raise UpdaterError("请粘贴当前企业中心生成的完整测试链接。")
+    short_id = match[1][:8]
+    emit("downloading", message="正在下载企业测试包…", percent=-1, source_name="test")
+    native_root = platform_runtime.filesystem_path(root)
+    native_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=native_root) as folder:
+        path = os.path.join(folder, "test.zip")
+        try:
+            check_cancel(cancel)
+            with _update_response(url, connection=connection, stream=True, timeout=30) as response:
+                if response.status_code in {403, 404, 410}:
+                    raise UpdaterError("测试链接已过期或失效，请联系管理员重新生成。")
+                if response.status_code != 200:
+                    raise UpdaterError("企业中心暂时无法提供测试包，请稍后重试。")
+                size = response.headers.get("Content-Length", "")
+                digest = response.headers.get("X-Content-SHA256", "")
+                if not re.fullmatch(r"[1-9][0-9]{0,18}", size) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                    raise UpdaterError("企业测试包缺少有效的大小或校验摘要，请联系管理员。")
+                expected = int(size)
+                with open(path, "wb") as output:
+                    for chunk in response.iter_content(chunk_size=512 * 1024):
+                        check_cancel(cancel)
+                        output.write(chunk)
+                        if output.tell() > expected:
+                            raise UpdaterError("企业测试包大小不一致，请重新下载。")
+                        emit("downloading", message="正在下载企业测试包…", percent=output.tell() * 100 // expected)
+        except requests.RequestException:
+            # Request exceptions may include the full signed URL.
+            raise UpdaterError("下载企业测试包失败，请检查网络后重试。") from None
+        check_cancel(cancel)
+        return prepare_desktop_local(path, root, current_version, connection, cancel,
+            lambda message, percent: emit("validating", message=message, percent=percent),
+            install_dir=install_dir, update_id=update_id, test_id=short_id,
+            expected_asset={"size": expected, "digest": "sha256:" + digest})
+
+
+def prepare_desktop_local(path, root, current_version, connection, cancel, progress, *, install_dir=None, update_id="",
+                          test_id="", expected_asset=None):
     from core.update_coordinator import persist_prepared
     if install_dir is not None:
         from core.desktop_update_payload import prepare_payload
-        payload = prepare_payload(root, path, install_dir, current_version, connection, cancel, progress, update_id=update_id)
+        payload = prepare_payload(root, path, install_dir, current_version, connection, cancel, progress,
+                                  update_id=update_id, asset=expected_asset)
         digest = payload["sha256"]
         asset = ReleaseAsset(f"local-{digest}.zip", "", payload.pop("package_size"), digest, "sha256:" + digest)
         result = {**payload, "app_layout": "electron", "update_source": "local", "source_name": "local",
                   "update_available": True, "install_enabled": True, "connection": connection, "asset": asset.as_dict(),
                   "release": {"tag_name": payload["package_version"], "body": payload["package_notes"]},
                   "updates_dir": root, "current_version": current_version}
+        if test_id:
+            result.update(source_name="test", test_id=test_id)
         persist_prepared(root, result)
         return result
     version = desktop_package_metadata(path)["version"]
@@ -783,7 +834,7 @@ def prepare_desktop_local(path, root, current_version, connection, cancel, progr
     check_cancel(cancel)
     native = platform_runtime.filesystem_path(path)
     size, digest = os.path.getsize(native), _hash_file(native, cancel)
-    notes, verified = desktop_local_sidecar(path, version, size, digest)
+    notes, verified = desktop_local_sidecar(path, version, size, digest, enterprise=bool(connection))
     downloads = os.path.join(root, "downloads")
     os.makedirs(platform_runtime.filesystem_path(downloads), exist_ok=True)
     asset = ReleaseAsset(f"local-{digest}.zip", "", size, digest, "sha256:" + digest)

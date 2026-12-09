@@ -26,7 +26,10 @@ import ${modulePath('styles.css')};import ${modulePath('management.css')};
 const store=new HostStore();window.calls=[];
 const initial={revision:'1',phase:'planning',message:'正在准备安装…',busy:true,percent:-1,current_version:'5.4.0',version:'5.4.1',ready:false,can_install:false,notice:false,identity:'fixture',source:'local',reinstall:false,notes:'',packaged:true,local_manifest_verified:true,install:{id:'a'.repeat(32),phase:'preparing',error:''},can_cancel_install:true};
 window.setUpdate=patch=>receiveUpdate(store,{...store.get('updates'),...patch});store.set('updates',initial);
-window.cowork={call:async(method)=>{window.calls.push(method);if(method==='updates.check'){
+window.cowork={call:async(method,params)=>{window.calls.push(method);if(method==='updates.test_link'){
+  if(params.url!=='https://example.invalid/test')throw Error('Unexpected test link');
+  window.setUpdate({phase:'ready',ready:true,can_install:true,source:'test',test_id:'0123abcd',version:initial.current_version,reinstall:true,error:'',message:'更新已准备好'});return store.get('updates');
+}if(method==='updates.check'){
   window.setUpdate({phase:'checking',busy:true});window.setUpdate({phase:'error',busy:false,error:'断网'});return store.get('updates');
 }if(method==='updates.cancel'){const next={...store.get('updates'),revision:'2',can_cancel_install:false,install:{...initial.install,phase:'cancelling',error:'正在取消安装准备…'}};store.set('updates',next);return next;}throw Error(method);}};
 function Footer(){
@@ -75,6 +78,18 @@ app.whenReady().then(async()=>{
  assert.ok(await run("document.querySelector('.update-trigger').title.includes('失败')"));
  await run("window.setUpdate({phase:'checking',busy:true});window.setUpdate({phase:'error',busy:false,error:'断网'})");await delay(40);
  assert.equal(await run("!!document.querySelector('.update-trigger')"),false);
+ assert.equal(await run("document.body.innerText.includes('使用测试链接')"),false);
+ await run("window.setUpdate({enterprise:true,source:'enterprise',phase:'idle',error:'',message:'检查是否有可用更新',version:'',last_install_result:null})");await delay(80);
+ await run("[...document.querySelectorAll('main button')].find(b=>b.textContent==='使用测试链接').click()");await delay(80);
+ assert.equal(await run("document.activeElement.getAttribute('aria-label')"),'企业测试链接');
+ assert.equal(await run('document.documentElement.scrollWidth<=innerWidth && document.querySelector("main").scrollWidth<=document.querySelector("main").clientWidth'),true);
+ if(process.env.COWORK_UPDATE_SCREENSHOTS)await fs.writeFile(path.join(process.env.COWORK_UPDATE_SCREENSHOTS,'test-link-dark.png'),(await window.webContents.capturePage()).toPNG());
+ window.setSize(1100,780);window.webContents.setZoomFactor(1);await run("document.documentElement.dataset.theme='light'");await delay(180);
+ if(process.env.COWORK_UPDATE_SCREENSHOTS)await fs.writeFile(path.join(process.env.COWORK_UPDATE_SCREENSHOTS,'test-link.png'),(await window.webContents.capturePage()).toPNG());
+ await run("document.execCommand('insertText',false,' https://example.invalid/test ')");await delay(40);
+ await run("document.querySelector('main form button').click()");await delay(100);
+ assert.equal(await run("window.calls.at(-1)"),'updates.test_link');
+ assert.ok(await run("document.body.innerText.includes('企业测试包 · 0123abcd')&&document.body.innerText.includes('重启并重新安装')&&!document.querySelector('main form')"));
  console.log('UPDATE_UI_OK');
 }).then(()=>{clearTimeout(deadline);window?.destroy();app.exit(0);}).catch(error=>{console.error(error);clearTimeout(deadline);window?.destroy();app.exit(1);});
 `);

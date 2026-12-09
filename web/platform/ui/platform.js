@@ -599,7 +599,8 @@ async function chatAuditPage() {
   const form = document.getElementById("audit-filters"), list = document.getElementById("audit-items"), pager = document.getElementById("audit-pager");
   const summary = document.getElementById("audit-detail");
   const actionName = value => ({"model.grants_changed":"调整模型授权", "member.updated":"调整成员权限",
-    "session_duration.saved":"修改登录有效期", "capability.published":"发布企业能力", "release.publish":"发布客户端"})[value] || value;
+    "session_duration.saved":"修改登录有效期", "capability.published":"发布企业能力", "release.publish":"发布客户端",
+    "release.test_link":"生成测试下载链接"})[value] || value;
   let offset = 0, revision = 0, selectedRevision = 0;
   const load = async () => {
     const pending = ++revision;
@@ -823,9 +824,10 @@ function releaseLayout(catalog, selected, deleted=false){
   const overview = !deleted && recommended ?
     '<div class="admin-recommended"><small>当前推荐</small><strong class="admin-version">' + esc(recommended.app_version) + '</strong><p>Windows ' +
     esc(recommended.arch) + ' · ' + esc(date(recommended.published_at)) + '</p></div>' : "";
-  const list = catalog.items.length ? '<div class="admin-list">' + adminColumns("版本", "状态", "发布时间") + catalog.items.map(item =>
+  const list = catalog.items.length ? '<div class="admin-list">' + adminColumns("版本", "状态", "时间") + catalog.items.map(item =>
     adminRow(deleted ? "/app/releases?deleted=true&selected=" + encodeURIComponent(item.id) : releasePath(item.id),
-      item.id === selected?.id, item.app_version, releaseState(item), date(item.published_at), item.state === "published" ? "ok" : item.state === "failed" ? "error" : "warn")
+      item.id === selected?.id, item.app_version + " · " + item.id.slice(0,8), releaseState(item),
+      item.published_at ? "发布 " + date(item.published_at) : "创建 " + date(item.created_at), item.state === "published" ? "ok" : item.state === "failed" ? "error" : "warn")
   ).join("") + '</div>' : empty(deleted ? "没有已删除的发布记录。" : "还没有客户端发布。");
   const controls = deleted ? "" : '<details id="release-options" class="section"><summary>其他操作</summary><div class="actions-row">' +
     adminViewLink("/downloads", "下载页") + adminViewLink("/app/releases?deleted=true", "显示已删除") + '</div></details>';
@@ -842,7 +844,8 @@ function releaseLayout(catalog, selected, deleted=false){
 function releaseFields(item) {
   const size = item.bytes ? (item.bytes / 1024 / 1024).toFixed(1) + " MiB" : "尚未生成";
   return '<div class="admin-detail-head"><h2>' + esc(item.app_version) + '</h2></div><div class="admin-detail-section">' +
-    adminFields([["平台", "Windows " + item.arch], ["包大小", size], ["状态", releaseState(item)]]) + '</div>';
+    adminFields([["平台", "Windows " + item.arch], ["包大小", size], ["状态", releaseState(item)],
+      ["创建时间", date(item.created_at)], ["记录标识", item.id.slice(0,8)]]) + '</div>';
 }
 
 function releaseArchiveButton(item, catalog, deleted=false) {
@@ -882,7 +885,24 @@ function renderReleaseDetail(r,catalog) {
   }
   if(r.state==="processing"||(r.state!=="failed"&&["receive","import_pending"].includes(r.stage))){actions.append(button("取消处理",async()=>{await api("/admin/client-releases/"+id+"/cancel",{method:"POST"});await releaseDetail(id);}));const generation=routeGeneration;releasePoll=setTimeout(()=>{if(generation===routeGeneration)action(()=>releaseDetail(id));},1500);}
   if(["ready","published"].includes(r.state)){const link=document.createElement("a");link.className="button";link.href=base+"/api/v1/admin/client-releases/"+id+"/download";link.textContent="下载安装包";actions.append(link);const manifest=document.createElement("a");manifest.className="button";manifest.href=base+"/api/v1/admin/client-releases/"+id+"/manifest";manifest.textContent="下载校验清单";actions.append(manifest);}
-  if(r.state==="ready")actions.append(button("发布并设为推荐",()=>mutate("publish",{recommended:true}),{primary:true}));
+  if(r.state==="ready"){
+    actions.append(button("复制测试链接", async()=>{
+      const result=await api("/admin/client-releases/"+id+"/test-link",{method:"POST"});
+      pane.querySelector("#test-link")?.remove();
+      const expiry="24 小时内有效，至 "+date(result.expires_at)+"。发布或删除后失效。";
+      try {
+        await navigator.clipboard.writeText(result.url);
+        if(pane.isConnected)message("已复制测试链接，可粘贴到企业客户端「更新与关于」或浏览器。"+expiry,"success");
+      } catch {
+        if(!pane.isConnected)return;
+        const field=document.createElement("input");
+        field.id="test-link";field.readOnly=true;field.value=result.url;field.setAttribute("aria-label","测试下载链接");
+        actions.after(field);field.focus();field.select();
+        message("已选中测试链接，请按 Ctrl+C 复制。"+expiry);
+      }
+    }));
+    actions.append(button("发布并设为推荐",()=>mutate("publish",{recommended:true}),{primary:true}));
+  }
   if(r.state==="published"){
     if(!r.recommended)actions.append(button("设为推荐",()=>mutate("recommend"),{primary:true}));
     actions.append(button("撤下版本",async()=>{const alternatives=catalog.items.filter(x=>x.id!==id&&x.state==="published"&&x.arch===r.arch);const dialog=document.getElementById("detail");document.getElementById("detail-title").textContent="撤下客户端版本";document.getElementById("detail-body").innerHTML=`<form id="withdraw-form" class="form"><p>撤下后将拒绝此版本的新下载，已下载副本仍可使用。</p><label>撤下原因<textarea name="reason" required maxlength="1000"></textarea></label>${r.recommended?`<label>新的推荐版本<select name="replacement_id"><option value="">不推荐任何版本（下载页显示暂无版本）</option>${alternatives.map(x=>`<option value="${x.id}">${esc(x.app_version)} · ${esc(x.arch)}</option>`).join("")}</select></label>`:""}<button class="danger">确认撤下</button></form>`;dialog.showModal();document.getElementById("withdraw-form").onsubmit=event=>{event.preventDefault();const values=formData(event.target);action(async()=>{await mutate("withdraw",{reason:values.reason,replacement_id:values.replacement_id||""});dialog.close();});};},{danger:true}));

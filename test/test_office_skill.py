@@ -138,6 +138,45 @@ class TestOfficeSkill(unittest.TestCase):
         result = document_impl.document_read(self.workspace_dir, "long.docx", cursor=batch["next_cursor"])
         self.assertEqual(result["error"]["code"], "file_changed")
 
+    def test_pptx_groups_tables_chart_and_notes_survive_continuation(self):
+        from pathlib import Path
+        from pptx import Presentation
+        from pptx.chart.data import ChartData
+        from pptx.enum.chart import XL_CHART_TYPE
+        from pptx.util import Inches
+        from core.deliverable_preview import render_pptx_preview
+
+        deck = Presentation()
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        box = (0, 0, Inches(3), Inches(1))
+        slide.shapes.add_textbox(*box).text = "分组正文" * 500
+        table = slide.shapes.add_table(2, 2, *box).table
+        table.cell(0, 0).merge(table.cell(0, 1))
+        table.cell(0, 0).text = "合并标题"
+        table.cell(1, 0).text, table.cell(1, 1).text = "项目", "金额"
+        group = slide.shapes.add_group_shape(list(slide.shapes))
+        slide.shapes.add_group_shape([group])
+        data = ChartData()
+        data.categories = ["甲", "乙", "丙"]
+        data.add_series("收入", [1, None, 3])
+        chart = slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, *box, data).chart
+        chart.chart_title.text_frame.text = "季度对比"
+        slide.notes_slide.notes_text_frame.text = "演讲提示"
+        deck.slides.add_slide(deck.slide_layouts[6]).shapes.add_textbox(*box).text = "末页"
+        path = Path(self.workspace_dir) / "分组.pptx"
+        deck.save(path)
+        original = path.read_bytes()
+        text = self._read_batches(path.name)
+        self.assertEqual(text, document_impl.document_read(self.workspace_dir, path.name)["content"])
+        self.assertEqual(text.count("合并标题"), 1)
+        preview = render_pptx_preview(path)["text"]
+        for value in ("分组正文" * 500, "项目\t金额", "季度对比", "收入", "甲 | 乙 | 丙", "[2] 3", "末页"):
+            self.assertIn(value, text)
+            self.assertIn(value, preview)
+        self.assertIn("[Notes]\n演讲提示", text)
+        self.assertNotIn("演讲提示", preview)
+        self.assertEqual(path.read_bytes(), original)
+
     def test_document_read_handles_pptx_and_pdf(self):
         from pptx import Presentation
         from pypdf import PdfWriter

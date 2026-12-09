@@ -49,6 +49,13 @@ class TestSandboxRuntime(unittest.TestCase):
                  patch.object(sandbox_runtime, "_is_frozen", return_value=True), \
                  patch.dict(os.environ, {"PYTHONPATH": legacy, "PYTHONHOME": directory}):
                 env = sandbox_runtime.build_sandbox_env(skill_id="python-runner")
+                presentations = sandbox_runtime.build_sandbox_env(skill_id="presentations")
+                other = sandbox_runtime.build_sandbox_env(skill_id="demo-skill")
+            lib = os.path.join(sandbox_runtime.get_resource_dir(), "skills", "presentations", "lib")
+            self.assertIn(lib, env["PYTHONPATH"].split(os.pathsep))
+            self.assertIn(lib, presentations["PYTHONPATH"].split(os.pathsep))
+            self.assertIn(shipped, presentations["PYTHONPATH"].split(os.pathsep))
+            self.assertNotIn(lib, other["PYTHONPATH"].split(os.pathsep))
             entries = env["PYTHONPATH"].split(os.pathsep)
             overlay = os.path.join(directory, "runtime_sandbox", "v1", "skills", "python-runner", "python", "site-packages")
             self.assertLess(entries.index(shipped), entries.index(overlay))

@@ -13,7 +13,7 @@ allowed-tools: [document_read, document_render, document_copy, run_python_code, 
 
 # 文档处理
 
-只问内容就读取回答，要求创建或修改才写文件。输入格式不决定交付格式。PPTX 制作使用 presentations，数据口径与计算使用 data-analysis。本技能不提供旧 document-reader 的别名或配置迁移。
+只问内容就读取回答，要求创建或修改才写文件。输入格式不决定交付格式。PPTX 制作与验版遵循 presentations。读取 PPTX 时区分页面正文、表格、图表缓存与 [Notes] 演讲者备注。数据口径与计算使用 data-analysis。
 
 ## 读取
 

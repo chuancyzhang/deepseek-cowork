@@ -306,24 +306,20 @@ def render_docx_preview(path, max_paragraphs=120, max_tables=12, max_table_rows=
 
 
 def render_pptx_preview(path, max_slides=80):
+    from skills.presentations.lib.cowork_pptx.content import slide_text as extract_text
+
     pptx = _require_import("pptx", "python-pptx")
     presentation = pptx.Presentation(path)
     body = []
     text_parts = [f"PPTX 预览：{os.path.basename(path)}"]
     slide_count = len(presentation.slides)
     for index, slide in enumerate(list(presentation.slides)[:max_slides], start=1):
-        texts = []
-        for shape in slide.shapes:
-            if hasattr(shape, "text"):
-                text = str(shape.text or "").strip()
-                if text:
-                    texts.append(text)
-        slide_text = "\n".join(texts)
+        slide_text = extract_text(slide)
         text_parts.append(f"\nSlide {index}\n{slide_text}")
         if slide_text:
             body.append(
                 f'<section class="slide"><div class="kicker">幻灯片 {index}</div>'
-                + "".join(f"<p>{_html_escape(text)}</p>" for text in texts)
+                + "".join(f"<p>{_html_escape(text)}</p>" for text in slide_text.splitlines())
                 + "</section>"
             )
         else:

@@ -39,6 +39,50 @@ class TestSkillSystemV2(unittest.TestCase):
         self.assertIn("task-automation", manager.select_builtin_skill_prompts("每天九点检查网页并生成日报", tools, context))
         self.assertEqual(catalog, manager.builtin_skill_catalog_prompt(list(reversed(tools)), context))
 
+    def test_presentations_selection_and_native_roundtrip(self):
+        from pptx import Presentation
+        from pptx.util import Inches
+
+        manager = self._builtin_manager()
+        tools = list(manager.tools)
+        for task in ("截图做成可编辑的汇报页", "一页 slide", "Word 转成 PPT", "从 Excel 生成 PPTX", "把 PDF 做成幻灯片"):
+            self.assertIn("presentations", manager.select_builtin_skill_prompts(task, tools), task)
+        for task in ("做一个可编辑的 Word 文件", "制作一份 Excel 表格", "制作一份 PDF 文件", "冲洗胶片"):
+            self.assertNotIn("presentations", manager.select_builtin_skill_prompts(task, tools), task)
+
+        context = {"execution_authorization": self.authorization, "skill_manager": manager}
+        result = manager.call_tool("run_python_code", {"code": """
+from pptx import Presentation
+from pptx.util import Inches as I
+from PIL import Image
+from cowork_pptx import set_east_asian_font, add_connector, fit_image
+Image.new('RGB', (100, 50)).save('sample.png')
+p = Presentation()
+s = p.slides.add_slide(p.slide_layouts[6])
+pic = fit_image(s, 'sample.png', 0, 0, I(2), I(2))
+run = s.shapes.add_textbox(0, 0, I(2), I(1)).text_frame.paragraphs[0].add_run()
+run.text = '示例标题'
+set_east_asian_font(run, 'Microsoft YaHei')
+arrow = add_connector(s, (I(3), I(2)), (I(1), I(2)))
+s.shapes.add_group_shape(list(s.shapes))
+p.save('diagram.pptx')
+print('saved')
+"""}, context=context)
+        self.assertIn("saved", str(result))
+        shapes = Presentation(os.path.join(self.temp_dir, "diagram.pptx")).slides[0].shapes[0].shapes
+        self.assertEqual((shapes[0].height, shapes[0].top), (Inches(1), Inches(.5)))
+        self.assertIn('<a:ea typeface="Microsoft YaHei"', shapes[1].element.xml)
+        self.assertIn('<a:tailEnd type="triangle"', shapes[2].element.xml)
+        args = {"skill_name": "presentations", "script_name": "validate_pptx",
+                "args": ["--input", "diagram.pptx", "--require-editable", "--require-text", "示例标题"]}
+        result = json.loads(manager.call_tool("run_skill_script", args, context=context))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(json.loads(result["stdout"])["slides"][0]["texts"], 1)
+        args["args"].extend(["--expected-slides", "2"])
+        result = json.loads(manager.call_tool("run_skill_script", args, context=context))
+        self.assertFalse(result["ok"])
+        self.assertIn("预期 2 页", json.loads(result["stdout"])["errors"][0])
+
     def test_builtin_catalog_never_advertises_blocked_skills(self):
         manager = self._builtin_manager()
         context = {"mode": "execution", "allowed_skill_names": ["data-analysis"]}

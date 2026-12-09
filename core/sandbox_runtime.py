@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-from core.env_utils import get_app_data_dir, get_base_dir
+from core.env_utils import get_app_data_dir, get_base_dir, get_resource_dir
 from core.process_utils import subprocess_kwargs_no_window, terminate_process_tree
 
 
@@ -626,10 +626,12 @@ def build_sandbox_env(workspace_dir=None, skill_id=None):
     pythonpath_entries = [bootstrap_dir]
     # The general Python tools use this release's libraries. Skill-specific
     # extensions keep their own environment without changing the shipped files.
-    if skill_id in (None, "python-runner", "command-tools"):
+    if skill_id in (None, "python-runner", "command-tools", "presentations"):
         runtime_site = os.path.join(_python_runtime_root(runtime.get("python")), "Lib", "site-packages")
         if os.path.isdir(runtime_site):
             pythonpath_entries.append(runtime_site)
+    if skill_id in ("python-runner", "presentations"):
+        pythonpath_entries.append(os.path.join(get_resource_dir(), "skills", "presentations", "lib"))
     if _is_frozen():
         env["PYTHONNOUSERSITE"] = "1"
         env.pop("PYTHONHOME", None)

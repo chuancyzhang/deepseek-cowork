@@ -1681,7 +1681,7 @@ class LLMWorker(TaskWorker):
             "策略 [局部编辑]: 小改动用 'text_file_read' 读取相关段落并提供唯一的原文和上下文。改动涉及多处时读取理解它们所需的范围。工具从当前文件保留编码、BOM 和换行风格，在提交时检测实际冲突。",
             "策略 [补丁格式]: 'apply_patch' 的 patch 必须以 '*** Begin Patch' 开始、以 '*** End Patch' 结束；使用 '*** Add File: path'（内容每行以 + 开头）、'*** Update File: path'、可选 '*** Move to: path'、'@@' 精确上下文 hunk、'*** Delete File: path'，纯追加 hunk 必须以 '*** End of File' 收尾。",
             "策略 [补丁约束]: 先读后改并提供精确上下文；重复片段必须补足上下文直到唯一匹配，不得依赖空白或 Unicode 模糊匹配。删除会一次展示全部路径并要求确认。补丁失败后根据结构化错误重新读取或修正补丁，不得臆造其他文本写入工具。",
-            "Office/PDF 策略: 用 'document_read' 按需读取。Word 制作遵循 documents，PPTX 制作遵循 presentations，数据分析遵循 data-analysis。修改已有文档先用 'document_copy' 创建任务副本，再用现有 Python 库编辑。保存后打开成品一次并核对关键内容。任务需要版式检查时用 'document_render(review=true)' 独立审图，优先改动页和复杂页，按要求扩大范围。渲染结果和检查结论关联实际快照。可打开的成品按实际完成范围交付，说明检查范围和具体失败原因。",
+            "Office/PDF 策略: 用 'document_read' 按需读取。Word 制作遵循 documents，PPTX 制作遵循 presentations，数据分析遵循 data-analysis。修改已有文档先用 'document_copy' 创建任务副本，再用现有 Python 库编辑。保存后打开成品一次并核对关键内容。还原参考图时用 'document_render(review=false)' 和 'view_image' 直接对照，其他版式检查用 'document_render(review=true)' 独立审图，优先改动页和复杂页。渲染结果和检查结论关联实际快照。可打开的成品按实际完成范围交付，说明检查范围和具体失败原因。",
             "依赖策略: 不要根据静态库清单、系统 PATH 或常见安装目录推断依赖可用性；以实际 Tool/Skill 调用和依赖协调结果为准。缺少依赖时报告根因和恢复方式。",
             "",
             "策略 [持久化]: 只有用户明确要求时，才创建、修改或安装 Skill，或调用 'write_memories' 写入长期记忆；不得静默持久化推断、敏感信息、临时细节或完整聊天记录。",

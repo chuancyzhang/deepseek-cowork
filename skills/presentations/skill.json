@@ -7,7 +7,7 @@
   "capability_group": "content-creation",
   "source_type": "builtin",
   "default_enabled": true,
-  "description": "制作可编辑 PPTX，套用模板并检查逐页内容与版式。",
+  "description": "PPTX、PowerPoint、演示文稿与幻灯片。",
   "description_cn": "制作可编辑 PPTX，套用模板并检查逐页内容与版式。",
   "presentation": {
     "category": "content_creation",
@@ -32,19 +32,36 @@
     "PPT",
     "PowerPoint",
     "演示文稿",
-    "幻灯片"
+    "幻灯片",
+    "slide",
+    "slides",
+    "汇报页",
+    "汇报胶片"
   ],
-  "anti_triggers": [],
+  "anti_triggers": ["冲洗胶片", "胶片相机", "摄影胶片", "演示视频", "整理成 Word"],
+  "execution_surface": "tool_refs",
   "tool_refs": [
     "document_read",
     "document_render",
     "document_copy",
     "run_python_code",
+    "run_skill_script",
     "view_image",
     "review_draft"
   ],
   "references": [
-    "references/authoring.md"
+    "references/authoring.md",
+    "references/reference-rebuild.md",
+    "references/template-editing.md"
+  ],
+  "script_refs": ["scripts/validate_pptx.py"],
+  "script_entries": [
+    {
+      "name": "validate_pptx",
+      "path": "scripts/validate_pptx.py",
+      "runtime": "python",
+      "description": "重新打开 PPTX，核对页数、文字、原生对象和明显越界。"
+    }
   ],
   "python_dependencies": [],
   "node_dependencies": []

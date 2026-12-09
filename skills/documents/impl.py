@@ -64,6 +64,8 @@ def _get_pdf_reader():
 def _fingerprint(path):
     stat = os.stat(path)
     value = f"{os.path.normcase(os.path.realpath(path))}\0{stat.st_size}\0{stat.st_mtime_ns}"
+    if os.path.splitext(path)[1].lower() == ".pptx":
+        value += "\0pptx-text-v2"  # Old offsets covered only top-level text.
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
@@ -177,12 +179,14 @@ def _document_units(path, ext, selection, position):
                          for index in range(start, len(paragraphs)))
                 yield {"paragraph_count": len(paragraphs)}, units
             elif ext == ".pptx":
+                from skills.presentations.lib.cowork_pptx.content import slide_text
+
                 presentation = _get_presentation()(path)
                 if start > len(presentation.slides):
                     raise ValueError("幻灯片续读位置超出范围。")
                 def slide_units():
                     for index in range(start, len(presentation.slides)):
-                        text = "\n".join(shape.text for shape in presentation.slides[index].shapes if getattr(shape, "text", ""))
+                        text = slide_text(presentation.slides[index], include_notes=True)
                         yield [index], {"type": "slide", "index": index + 1}, f"Slide {index + 1}:\n{text}\n\n"
                 yield {"slide_count": len(presentation.slides)}, slide_units()
             else:

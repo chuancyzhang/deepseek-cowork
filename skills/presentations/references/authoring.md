@@ -1,24 +1,33 @@
-# PPTX 制作与模板
+# 原生制作与版式
 
-## 页级规划
+先确定每页要回答的问题。用比较、图表或流程表达关系，避免每页套用相同卡片。主题介绍直接点题，有数据支持时写结论。固定页边距和对齐线，用字号、字重、留白区分标题、正文和注释。用户参考图优先于默认风格。
 
-每页先确定观众需要知道什么，再选择表达。主题介绍用清晰主题标题，有证据的发现可用结论标题，不强迫所有标题变成口号。详细证据可以进入备注或附录，但不能遗漏用户要求的内容。
+## 常用写法
 
-## 原生制作
+```python
+from pptx import Presentation
+from pptx.util import Inches, Pt
+from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+from cowork_pptx import set_east_asian_font, add_connector, fit_image
 
-- 使用 pptx.Presentation，新稿可设 Inches(13.333333) × Inches(7.5)，模板保留原比例。优先使用合适的原有布局与占位符。
-- 文本框保留内边距和换行空间，明确字号与段落间距。中文检查字体可用性和 East Asian 映射，设置字号不代表不会溢出。
-- add_table 生成真实表格，支持的图表用 add_chart 与 ChartData。复杂图需要图片时明确不可编辑范围，不能冒充原生图表。
-- 轴、单位、类别顺序、图例和标签对应实际数据。区分百分比与百分点，排版阶段不临时编造数字。
-- 简单流程使用形状和连接线，避免连线穿过文字。图片保持比例，品牌标识使用原素材。
-- 同一指标跨页面复用计算结果，不手工重复抄写。来源进入相关页或备注，影响判断的限制留在页面。
+deck = Presentation()
+deck.slide_width, deck.slide_height = Inches(13+1/3), Inches(7.5)
+slide = deck.slides.add_slide(deck.slide_layouts[6])
+box = slide.shapes.add_textbox(Inches(.6), Inches(.3), Inches(12), Inches(.7))
+frame = box.text_frame
+frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+p = frame.paragraphs[0]
+p.alignment = PP_ALIGN.LEFT
+run = p.add_run()
+run.text = "业务概览"
+run.font.name, run.font.size = "Microsoft YaHei", Pt(28)
+set_east_asian_font(run, "Microsoft YaHei")
+```
 
-## 修改与模板
+中文显式设置 East Asian 字体，英文使用 run.font.name。保留文字内边距，密集图可减小内边距并按原稿断行。检查实际渲染，不靠字数猜是否放得下。用 deck.save(path) 保存，读取已有主题时优先继承有效字体。
 
-打开原稿检查主题、母版、布局、字体、背景和页脚，保持原有顺序与比例，不自动添加封面。定位目标占位符、run、单元格或图表数据；整段 .text 可能清除格式。
-
-单页 XML 不包含全部图片、图表和嵌入对象关系，不用简单复制 XML 声称完整套用模板。动画、媒体、SmartArt、外链和嵌入对象需单独验证；静态截图正常不能证明交互对象保留正确。
-
-## 检查
-
-先看整套内容覆盖和页序，再检查各页实际渲染。拥挤时调整措辞、布局或拆页，遵守用户页数要求，不单纯缩字号。模板任务对照原件，核对可编辑性、图表数值、图片裁切、页码和来源。修改后重渲染受影响范围。
+- 坐标用 python-pptx 的 EMU 长度（Inches、Pt）。add_connector(slide, (x1,y1), (x2,y2), arrow_end=True, color="19395D", width_pt=1.0) 创建原生直线，箭头指向终点。折线分段，只有末段加箭头。
+- fit_image(slide, path, left, top, width, height, mode="contain") 完整等比居中。允许裁边时用 "cover"。不要裁掉数据、标识和人物主体。
+- 先画背景再放文字。用 slide.shapes.add_group_shape(shapes) 组合同一模块相邻对象并命名。组合会移到前景，留意层级。
+- 用 slide.shapes.add_table(...).table 创建表格，add_chart 配合 ChartData 创建真实图表。核对类别、单位、轴、标签和图例。复杂图只能用图片时说明可编辑范围。
+- 新稿用 slide.notes_slide.notes_text_frame.text 写入来源，保留已有稿件中用户的备注。

@@ -16,6 +16,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!skills/presentations/lib/
 lib64/
 parts/
 sdist/

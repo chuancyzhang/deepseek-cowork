@@ -260,6 +260,12 @@ example-skill/
 
 文档预览拆分为**本机离线原生预览**（日常默认，零外部进程）与**显式打印版式 / AI 审稿渲染**（按需调用本机办公套件）两套职责清晰的管线：
 
+#### 可编辑演示文稿
+
+`presentations` 通过 `run_python_code` 调用随包 python-pptx。仅 `python-runner` 和 `presentations` 的 Python 搜索路径追加内置技能的 `lib` 目录，提供中文字体、连接线和图片适配方法。`document_read`、结构化预览与 `validate_pptx` 共用 `cowork_pptx.content`。仅文档读取附加演讲者备注，预览与指定文字检查使用页面内容。
+
+`run_skill_script` 执行只读的 `validate_pptx`，检查文件结构和用户指定要求。截图还原用 `document_render(review=false)` 返回页面路径，通过 `view_image` 与参考图对照。普通版式审稿继续使用 `review=true` 的独立视觉请求。
+
 #### 本机离线原生预览（DOCX / PPTX / XLSX）
 
 - **复用组件与格式引擎**：工作区、审阅工作区、本地资料库与 WeKnora 的 DOCX / PPTX / XLSX / XLS 复用 `core/native_office_preview.py` 与 `NativeOfficePreview`：DOCX 使用 `docx-preview` 连续 DOM，PPTX 使用 `ooxml-ui/pptx/dom` 的解析与只读渲染接口，表格复用既有 Univer。各引擎按需加载，PPT 缩略图仅在可见区附近绘制，当前工作区最多保留三份已挂载原生预览；普通 XLSX 仍走原有可编辑事务，仅按宏、结构保护与不支持部件错误码显式转只读（损坏或超限直接报错不重试，已确定只读的文件跳过编辑侧工作表扫描，并在 XML 预检阶段合并提示缺失公式缓存值）。

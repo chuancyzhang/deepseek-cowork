@@ -32,12 +32,18 @@ class Connections:
         self.branding.start()
         threading.Thread(target=self._sync_authorization, name="enterprise-startup", daemon=True).start()
 
+    def _authorization_changed(self, models, member):
+        if models:
+            self.s.publish({"event": "settings_changed"})
+        if member:
+            self.s.publish({"event": "enterprise_changed"})
+
     def _sync_authorization(self):
         try:
             state = self.enterprise.store.read()
             if state.get("member"):
                 self.enterprise.refresh(menu_generation=state["generation"],
-                    on_change=lambda models, member: self.s.publish({"event": "enterprise_changed"}))
+                    on_change=self._authorization_changed)
         except Exception as exc:
             logging.getLogger(__name__).warning("enterprise.startup_sync_failed reason=%s", type(exc).__name__)
 
@@ -194,15 +200,9 @@ class Connections:
             label = "上传资料" if action == "upload" else "保存资料" if action in {"create_manual", "edit_save"} else "读取资料"
             return self.s.jobs.submit(label, operation)
         if method.startswith("enterprise."):
-            def authorization_changed(models, member):
-                if models:
-                    self.s.publish({"event": "settings_changed"})
-                if member:
-                    self.s.publish({"event": "enterprise_changed"})
-
             if action == "sync_models":
                 try:
-                    state = self.enterprise.refresh(menu_generation=p.get("generation") or "", on_change=authorization_changed)
+                    state = self.enterprise.refresh(menu_generation=p.get("generation") or "", on_change=self._authorization_changed)
                 except EnterpriseLoginExpired:
                     return {"status": "login_required"}
                 return {"status": "ready", "count": len(state["models"])} if state else {"status": "inactive"}
@@ -217,7 +217,7 @@ class Connections:
                         "features": [label for key, label in FEATURES.items() if policy.get(key)],
                         "categories": ([label for key, label in CATEGORIES.items() if policy.get("categories", {}).get(key)]
                             + [r["name"] for r in policy.get("custom_rules", []) if r["enabled"]]) if policy.get("tokenize") else [],
-                        "events": [e for e in read_recent() if e.get("owner") == list(owner(state))]}
+                        "events": read_recent(owner=list(owner(state)))}
                 state.pop("data_security", None)
                 return {**state, "chat_audit_sync": pending_status(self.enterprise.store, state)} if state.get("member") else state
             if action == "capabilities":
@@ -241,7 +241,7 @@ class Connections:
                         lambda url: progress("请在浏览器完成登录", url=url), username=p.get("username", ""), password=p.get("password", ""))
                 elif action == "refresh":
                     # Manual refresh also reloads the enterprise capability catalog.
-                    self.enterprise.refresh(on_change=lambda models, member: authorization_changed(models, False))
+                    self.enterprise.refresh(on_change=lambda models, member: self._authorization_changed(models, False))
                     self.branding.start()
                     self.s.publish({"event": "enterprise_changed"})
                 elif action == "logout":

@@ -49,9 +49,7 @@ class EnterpriseCapabilityRuntime:
             for item in sorted(rows, key=lambda row: (row["kind"], row["id"])):
                 key = selection_key(item["kind"], item["id"], self.binding)
                 if item["kind"] == "skill":
-                    self.skills[key] = self._materialize_skill(key, item)
-                    from core.data_security import inspect_capability
-                    inspect_capability(config_manager, "skill", key, str(self.skills[key][0]))
+                    self.skills[key] = self._materialize_skill(key, item, config_manager)
                 elif item["kind"] == "mcp":
                     self.mcps[key] = self._mcp_configuration(key, item), item
                     from core.data_security import inspect_capability
@@ -65,7 +63,7 @@ class EnterpriseCapabilityRuntime:
             raise EnterpriseError("企业任务已结束，本次操作未执行。")
         self.api.check(self.binding, self.items)
 
-    def _materialize_skill(self, key, item):
+    def _materialize_skill(self, key, item, config_manager):
         if self.temp is None:
             scratch = Path(self.binding["data_dir"]) / "enterprise-run-resources"
             scratch.mkdir(parents=True, exist_ok=True)
@@ -76,7 +74,8 @@ class EnterpriseCapabilityRuntime:
         resources = config.get("files", {})
         references = []
         has_scripts = False
-        (root / "SKILL.md").write_text(f"---\nname: {key}\n---\n{config['instructions']}\n", encoding="utf-8")
+        instructions = f"---\nname: {key}\n---\n{config['instructions']}\n"
+        (root / "SKILL.md").write_text(instructions, encoding="utf-8")
         for name, content in sorted(resources.items()):
             parts = resource_parts(name)
             path = root.joinpath(*parts)
@@ -90,7 +89,11 @@ class EnterpriseCapabilityRuntime:
         spec = {"name": key, "kind": "knowledge", "description": item["description"],
                 "source_format": "enterprise", "references": references,
                 "tool_refs": (["text_file_read"] if references else []) + (["run_skill_script"] if has_scripts else [])}
-        (root / "skill.json").write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+        metadata = json.dumps(spec, ensure_ascii=False)
+        (root / "skill.json").write_text(metadata, encoding="utf-8")
+        # The background scan can outlive this run's temporary directory.
+        from core.data_security import inspect_capability
+        inspect_capability(config_manager, "skill", key, {"SKILL.md": instructions, "skill.json": metadata, **resources})
         return root, item
 
     @staticmethod

@@ -522,6 +522,23 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/v1/admin/models", json={}).status_code, 403)
         self.assertEqual(self.client.post("/api/v1/auth/logout", headers={**self.headers(), "Origin": "https://other.invalid"}).status_code, 403)
 
+    def test_data_security_rejects_invalid_shapes_and_normalizes_ids(self):
+        self.web_login()
+        url = "/api/v1/admin/data-security"
+        for invalid in ({"revision": "1"}, {"categories": []}, {"custom_rules": {}}, {"custom_rules": [None]}):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.client.put(url, json=invalid, headers=self.headers()).status_code, 400)
+        preview = self.client.post(url + "/test", json={"pattern": "EMP", "text": []}, headers=self.headers())
+        self.assertEqual(preview.status_code, 400)
+        rules = [{"id": key, "name": "工号", "pattern": "EMP-[0-9]+", "enabled": True}
+                 for key in ("EMP-01", "EMP-01", 7)]
+        saved = self.client.put(url, json={"custom_rules": rules, "revision": 0}, headers=self.headers())
+        self.assertEqual(saved.status_code, 200, saved.text)
+        ids = [rule["id"] for rule in saved.json()["custom_rules"]]
+        self.assertEqual(ids[0], "EMP-01")
+        self.assertTrue(all(isinstance(key, str) and key for key in ids))
+        self.assertEqual(len(set(ids)), 3)
+
     def test_data_security_policy_and_gateway(self):
         admin = self.web_login()
         model_id = self.model(admin["member"]["id"])

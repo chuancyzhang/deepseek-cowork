@@ -80,6 +80,17 @@ def scan(kind, payload, cancelled=lambda: False):
                 raw = raw[:available]
             total += len(raw)
             inspect(label, raw.decode("utf-8", errors="ignore"))
+    elif isinstance(payload, dict):
+        for label, content in payload.items():
+            if cancelled() or time.monotonic() - started > 2 or total >= MAX_TOTAL:
+                skipped += 1
+                break
+            size = len(content.encode("utf-8"))
+            if size > MAX_FILE or total + size > MAX_TOTAL or "\x00" in content:
+                skipped += 1
+                continue
+            total += size
+            inspect(label, content)
     else:
         root_path = os.path.realpath(payload)
         if not os.path.isdir(root_path):
@@ -140,7 +151,8 @@ def scan(kind, payload, cancelled=lambda: False):
 def submit(kind, object_id, payload, owner=None):
     key = (kind, object_id)
     with _lock:
-        _requests[key] = payload
+        if kind != "skill" or not isinstance(payload, dict):
+            _requests[key] = payload
         while len(_requests) > 16:
             _requests.popitem(last=False)
         if key in _pending:

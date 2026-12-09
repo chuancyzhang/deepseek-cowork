@@ -61,5 +61,7 @@ def restore_patch_data(operations, restore):
             raise ValueError("仅允许在本地数据文件正文中还原占位符。")
         op.contents = replace(op.contents)
         for chunk in op.chunks:
+            if chunk.context is not None:
+                chunk.context = replace(chunk.context)
             chunk.old_lines = [replace(line) for line in chunk.old_lines]
             chunk.new_lines = [replace(line) for line in chunk.new_lines]

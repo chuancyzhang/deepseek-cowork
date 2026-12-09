@@ -43,7 +43,7 @@ def _writer():
             _queue.task_done()
 
 
-def read_recent(limit=60):
+def read_recent(limit=60, *, owner=None):
     """Read existing bounded log files only; never starts the writer or creates IO state."""
     from core.env_utils import get_app_data_dir
     from collections import deque
@@ -58,6 +58,6 @@ def read_recent(limit=60):
                     event = json.loads(line)
                 except ValueError:
                     continue  # the writer may still be finishing the last line
-                if isinstance(event, dict):
+                if isinstance(event, dict) and (owner is None or event.get("owner") == owner):
                     result.append(event)
     return list(result)

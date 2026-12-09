@@ -31,6 +31,7 @@ class TeamSpaceClientTests(unittest.TestCase):
         self.identity = {"platform_id": "company", "member_id": "member"}
         self.enterprise = EnterpriseStore(self.root, protector=Protector())
         self.state = {"connection": {"platform_id": "company", "platform_url": "http://localhost", "platform_name": "企业"},
+            "data_security": {"enabled": False, "revision": 0},
             "member": {"id": "member"}, "generation": "generation", "client_id": "client01234567890",
             "expires_at": time.time() + 3600, "models": []}
         self.enterprise.write(self.state, "session-token")
@@ -186,10 +187,19 @@ class TeamSpaceClientTests(unittest.TestCase):
                 original_client.close()
                 self.offline = False
 
+    def test_upgrade_refreshes_before_space_preflight(self):
+        old = dict(self.state)
+        del old["data_security"]
+        self.enterprise.write(old, "session-token")
+        with patch("core.data_security.refresh", return_value={"revision": 5}) as sync:
+            self.client.policy("space", {"id": "personal"})
+        sync.assert_called_once()
+        self.assertEqual(json.loads(self.requests[-1].content)["data_security_revision"], 5)
+
     def test_policy_checks_send_only_authorization_metadata(self):
         self.client.policy("space", {"id": "personal", "api_key": "private-secret"})
         content = json.loads(self.requests[-1].content)
-        self.assertEqual(content, {"source": "personal", "model_id": ""})
+        self.assertEqual(content, {"source": "personal", "model_id": "", "data_security_revision": 0})
         self.denied = True
         with self.assertRaises(TeamSpaceError):
             self.client.policy("space", {"id": "personal"})

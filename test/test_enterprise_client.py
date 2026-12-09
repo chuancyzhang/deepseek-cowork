@@ -29,6 +29,7 @@ class TestProtector:
 def ready_store(tmp_path, *, protocol="chat_completions", provider="openai"):
     store = EnterpriseStore(tmp_path, protector=TestProtector())
     store.write({"connection": CONNECTION, "generation": "generation-one", "client_id": "client-installation-1",
+                 "data_security": {"enabled": False, "revision": 0},
                  "member": {"id": "member-one", "name": "测试成员"}, "expires_at": time.time() + 1000,
                  "models": [{"id": "model-one", "name": "企业模型", "model_name": "test-model", "provider": provider,
                              "protocol": protocol, "base_url": "https://api.vendor.example/v1", "options": {}}]}, "platform-session-token")
@@ -52,7 +53,7 @@ def test_picker_sync_publishes_only_committed_changes(tmp_path):
     state = store.read()
     model, = state["models"]
     store.write({**state, "models": []}, "token")
-    me = {"member": state["member"], "models": [model]}
+    me = {"member": state["member"], "models": [model], "data_security": state["data_security"]}
     calls, events = [], []
     status = 200
 
@@ -86,6 +87,24 @@ def test_picker_sync_publishes_only_committed_changes(tmp_path):
     store.write({**store.read(), "expires_at": 0}, "token")
     before = len(calls)
     assert sync()["status"] == "inactive" and len(calls) == before
+
+
+def test_startup_sync_only_notifies_changed_views(tmp_path):
+    from core.desktop_connections import Connections
+    store = ready_store(tmp_path)
+    me = store.read()
+    events = []
+    adapter = Connections.__new__(Connections)
+    adapter.s = SimpleNamespace(publish=lambda event: events.append(event["event"]))
+    adapter.enterprise = EnterpriseClient(store, transport=httpx.MockTransport(lambda req: httpx.Response(200, json=me)))
+    adapter._sync_authorization()
+    assert events == []
+    me["models"] = []
+    adapter._sync_authorization()
+    assert events == ["settings_changed"]
+    me["data_security"] = {"enabled": True, "revision": 1}
+    adapter._sync_authorization()
+    assert events == ["settings_changed", "enterprise_changed"]
 
 
 def test_picker_and_manual_refresh_share_only_the_same_login(tmp_path):
@@ -644,6 +663,42 @@ def test_loopback_requests_bypass_system_proxy(url, trust_env):
         constructor.return_value.__enter__.return_value.request.return_value = response
         assert EnterpriseClient().request({**CONNECTION, "platform_url": url}, "GET", "/healthz") == {"status": "ok"}
         assert constructor.call_args.kwargs["trust_env"] is trust_env
+
+
+def test_upgrade_syncs_before_first_gateway_body(tmp_path):
+    from core.data_security import close_provider_run
+    store = ready_store(tmp_path)
+    old = store.read()
+    del old["data_security"]
+    store.write(old, "token")
+    profile = store.profiles()[0]
+    sent = []
+    def endpoint(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=(
+            b'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
+            b'data: [DONE]\n\n'))
+
+    transport = EnterpriseTransport(profile, store=store, transport=httpx.MockTransport(endpoint))
+    with patch("core.llm.enterprise.EnterpriseTransport", return_value=transport):
+        provider = LLMFactory.create_provider_from_profile(profile)
+    messages = [{"role": "user", "content": "13800138000"}]
+    me = {**old, "data_security": {"enabled": True, "revision": 7, "tokenize": True, "categories": {"phone": True}}}
+    try:
+        with patch("core.enterprise_client.EnterpriseStore", return_value=store), \
+                patch.object(EnterpriseClient, "request", side_effect=[EnterpriseError("offline"), me]) as sync, \
+                patch("bundled_plugins.data_security.events.append"):
+            with pytest.raises(EnterpriseError, match="offline"):
+                list(provider.chat_stream(messages))
+            assert not sent
+            chunks = list(provider.chat_stream(messages))
+            assert any(c.get("content") == "ok" for c in chunks), chunks
+            assert sync.call_count == 2 and sync.call_args.args[2] == "/api/v1/me"
+        assert len(sent) == 1 and sent[0]["_cowork"]["data_security_revision"] == 7
+        assert "[[CW:" in str(sent) and "13800138000" not in str(sent)
+    finally:
+        close_provider_run(provider)
+        provider.client.close()
 
 
 def test_enterprise_security_actual_sdk_conflict_and_memory_batches(tmp_path):

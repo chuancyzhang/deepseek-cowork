@@ -49,15 +49,25 @@ def compile_rule(pattern):
 def normalize(body):
     result = {k: body.get(k) is True for k in ("enabled", "tokenize", "credential_warning", "skill_check", "mcp_check")}
     categories = body.get("categories", {})
+    items = body.get("custom_rules", [])
+    if not isinstance(categories, dict) or not isinstance(items, list):
+        raise PlatformError("invalid_policy", "数据类别或自定义规则格式不正确。")
     result["categories"] = {k: categories.get(k) is True for k in
                             ("id_card", "phone", "bank_card", "email", "landline", "passport", "credit_code", "ip")}
     rules = []
-    for item in body.get("custom_rules", []):
-        name = str(item.get("name", "")).strip()
+    ids = set()
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            raise PlatformError("invalid_rule", "自定义规则格式不正确。")
+        name = item["name"].strip()
         if not name:
             raise PlatformError("invalid_rule", "请填写规则名称。")
         compile_rule(item.get("pattern"))
-        rules.append({"id": item.get("id") or uuid.uuid4().hex, "name": name,
+        rule_id = item.get("id")
+        if not isinstance(rule_id, str) or not rule_id.strip() or rule_id in ids:
+            rule_id = uuid.uuid4().hex
+        ids.add(rule_id)
+        rules.append({"id": rule_id, "name": name,
                       "pattern": item["pattern"], "enabled": item.get("enabled") is True})
     result["custom_rules"] = rules
     if result["enabled"] and result["tokenize"] and not (
@@ -78,7 +88,10 @@ def router(database, principal, read_json):
     async def preview(request: Request):
         principal(request, admin=True)
         body = await read_json(request, 65536)
-        return {"preview": compile_rule(body.get("pattern")).sub(lambda _: "[已脱敏]", body.get("text", ""))}
+        text = body.get("text", "")
+        if not isinstance(text, str):
+            raise PlatformError("invalid_rule", "测试内容必须是文本。")
+        return {"preview": compile_rule(body.get("pattern")).sub(lambda _: "[已脱敏]", text)}
 
     @routes.put("")
     async def save(request: Request):
@@ -86,6 +99,8 @@ def router(database, principal, read_json):
         body = await read_json(request, 65536)
         rules = normalize(body)
         revision = body.get("revision", 0)
+        if type(revision) is not int:
+            raise PlatformError("invalid_policy", "策略版本必须是整数。")
         with database.transaction() as db:
             insert = sqlite_insert if database.engine.dialect.name == "sqlite" else pg_insert
             db.execute(insert(SecurityPolicy).values(id=1, revision=0, rules={}).on_conflict_do_nothing())

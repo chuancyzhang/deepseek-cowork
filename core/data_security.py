@@ -75,8 +75,12 @@ _request_policy = ContextVar("request_security_policy", default=None)
 
 def authorization_check(state, request, binding):
     """Refresh preflight checks outside a model stream here, never replay a tool."""
+    fields = revision_fields(state)
+    if not fields and _request_policy.get() is None:
+        # Space and capability checks can precede the first provider binding.
+        return request(revision_fields({"data_security": refresh(binding)}))
     try:
-        return request(revision_fields(state))
+        return request(fields)
     except Exception as exc:
         if _request_policy.get() is not None or not (
                 isinstance(exc, PolicyChanged) or getattr(exc, "code", None) == "data_security_changed"):
@@ -150,6 +154,9 @@ class SecurityRun:
                 raise SecurityError("任务与当前企业账号不一致，请重新登录。")
             return
         self.policy = policy_for(binding)
+        if self.policy["revision"] is None:
+            # An upgraded session may predate policy sync. Fetch before projecting any text.
+            self.policy = refresh(binding)
         self.binding = {k: binding[k] for k in ("platform_id", "member_id", "generation", "data_dir")}
         self.owner = [binding["platform_id"], binding["member_id"]]
         self.data_dir = binding["data_dir"]

@@ -121,11 +121,11 @@ class DataSecurityIntegrationTests(unittest.TestCase):
         self.assertNotIn("error", result)
         self.assertEqual(calls, [("read_file", {"path": "alice@example.org"})])
         self.assertEqual(len(requests), 3)
-        skipped = [m for m in result["generated_messages"] if m.get("role") == "tool" and "not_executed_original_context_required" in m.get("content", "")]
+        skipped = [m for m in result["generated_messages"] if m.get("role") == "tool" and "not_executed_protected_data" in m.get("content", "")]
         self.assertEqual(len(skipped), 2)
         first_feedback = json.loads(skipped[0]["content"])
-        self.assertEqual(list(first_feedback["original_values"].values()), ["alice@example.org"])
-        self.assertEqual(sum(e.get("event") == "original_context" for e in events), 1)
+        self.assertNotIn("alice@example.org", str(first_feedback))
+        self.assertEqual(sum(e.get("event") == "arguments" for e in events), 1)
         self.assertTrue(worker_ref["worker"].data_security_run.closed)
 
     def test_unresolved_second_round_is_saved_as_display_only_without_execution(self):
@@ -183,7 +183,21 @@ class DataSecurityIntegrationTests(unittest.TestCase):
         bootstrap.TestAgentBootstrap().run_worker([[{"type": "content", "content": "done"}]],
             history=[{"role": "user", "content": "read"}], profile={**bootstrap.PROFILE, "bootstrap_plugin": ""}, on_worker_ready=ready)
 
-    def test_skill_generation_uses_original_once_for_opaque_generated_code(self):
+    def test_enterprise_generation_uses_gateway_once_without_restoring_code(self):
+        from core.skill_generator import SkillGenerator
+        config = MagicMock()
+        config.get.side_effect = {"selected_model_id": "enterprise:model"}.get
+        provider = MagicMock()
+        provider.chat_stream.return_value = [{"type": "content", "content": '{"code":"[[CW:unknown]]"}'}]
+        with patch("core.llm.factory.LLMFactory.create_provider", return_value=provider) as factory, \
+                patch("core.skill_generator.OpenAI") as personal:
+            result = SkillGenerator(config).refactor_code("print(1)")
+        factory.assert_called_once_with(config, "enterprise:model")
+        personal.assert_not_called()
+        provider.chat_stream.assert_called_once()
+        self.assertIn("占位符", result["error"])
+
+    def test_personal_generation_ignores_legacy_config_and_never_resends(self):
         from core.skill_generator import SkillGenerator
         config = {"api_key": "test", "data_security": enabled()}
         generator = SkillGenerator(config)
@@ -193,11 +207,9 @@ class DataSecurityIntegrationTests(unittest.TestCase):
                                                      SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"code":"print(1)"}'))])]
         with patch("core.skill_generator.OpenAI", return_value=client), patch("core.env_utils.get_app_data_dir", return_value=self.temp.name):
             result = generator.refactor_code("# alice@example.org\nprint(1)")
-        self.assertEqual(result, {"code": "print(1)"})
-        calls = client.chat.completions.create.call_args_list
-        self.assertEqual(len(calls), 2)
-        self.assertNotIn("alice@example.org", str(calls[0].kwargs["messages"][1]))
-        self.assertIn("alice@example.org", str(calls[1].kwargs["messages"][1]))
+        self.assertIn("占位符", result["error"])
+        client.chat.completions.create.assert_called_once()
+        self.assertIn("alice@example.org", str(client.chat.completions.create.call_args.kwargs))
 
 
 if __name__ == "__main__":

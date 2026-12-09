@@ -138,10 +138,14 @@ class TeamSpaceClient:
         if enterprise and (enterprise.get("platform_id"), enterprise.get("member_id")) != (
                 self.identity["platform_id"], self.identity["member_id"]):
             raise TeamSpacePaused("所选企业模型属于其他企业或账号。请重新选择当前空间获准的模型。", code="model_identity_mismatch")
-        try:
-            result = self.request("POST", f"/team-spaces/{space_id}/model-policy", payload={
+        from core.data_security import authorization_check
+        def check_revision(fields):
+            return self.request("POST", f"/team-spaces/{space_id}/model-policy", payload={
                 "source": "enterprise" if enterprise else "personal", "model_id": enterprise.get("model_id", "") if enterprise else "",
-                **(references or {})})
+                **(references or {}), **fields})
+        try:
+            result = authorization_check(self.session(), check_revision, {
+                **self.identity, "generation": self.generation, "data_dir": str(self.enterprise_store.path.parent)})
         except TeamSpaceError as error:
             log.warning("team_space.policy_paused space=%s member=%s code=%s", space_id, self.identity["member_id"], error.code)
             raise
@@ -223,6 +227,11 @@ def bind_space_provider(provider, binding, profile, *, client=None):
     provider.team_space_guard = guard
     provider.enterprise_replay_scope = getattr(provider, "enterprise_replay_scope", "") + ":space:" + checksum(binding)
     def chat_stream(self, messages, tools=None, prompt_cache_key=None, request_context=None):
+        if getattr(self, "data_security_run", None) is None:
+            from core.data_security import begin_run
+            self.data_security_run = begin_run()
+            self.data_security_owned = True
+        self.data_security_run.bind({**binding, "generation": client.generation})
         context = {**(request_context or {}), "team_space": {"space_id": binding["space_id"], **references}}
         yield from original(messages, tools=tools, prompt_cache_key=prompt_cache_key, request_context=context)
     provider.chat_stream = types.MethodType(chat_stream, provider)

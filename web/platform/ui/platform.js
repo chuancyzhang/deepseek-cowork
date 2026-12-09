@@ -56,7 +56,7 @@ async function action(work) {
 function button(label, callback, {primary=false,danger=false}={}) {const b=document.createElement("button"); b.type="button"; b.textContent=label; b.className=primary?"primary":danger?"danger":""; b.onclick=()=>action(callback); return b;}
 function heading(title, subtitle="", back="") {
   const route=location.pathname.slice(base.length);
-  const topLevel=!back && /^\/app(?:\/(overview|members|models|capabilities(?:\/(?:skill|mcp|expert))?|audit(?:\/events)?|releases|settings))?\/?$/.test(route);
+  const topLevel=!back && /^\/app(?:\/(overview|members|models|capabilities(?:\/(?:skill|mcp|expert))?|data-security|audit(?:\/events)?|releases|settings))?\/?$/.test(route);
   content.innerHTML=`<div class="page-title ${topLevel?"section-title":""}"><div>
     <h1>${esc(title)}</h1>${subtitle?`<p>${esc(subtitle)}</p>`:""}</div>
     ${back?`<a href="${base+back}" data-route>返回列表</a>`:""}</div>`;
@@ -90,6 +90,7 @@ const navIcons = {
   "members": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
   "models": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
   "capabilities": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>',
+  "data-security": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 4v3"/></svg>',
   "audit": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
   "releases": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>',
   "team-spaces": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
@@ -116,7 +117,7 @@ function updateChrome(){
   }));
   const active = location.pathname.slice(base.length).split("/")[2] || "overview";
   const groups = [["工作台", [["overview","平台总览"]]], ["资源管理", [["members","成员与部门"],["models","企业模型"],["capabilities","企业能力"]]],
-    ["安全与交付", [["audit","合规审计"],["releases","客户端发布"],...(spaceEnabled()?[["team-spaces","团队空间"]]:[])]]];
+    ["安全与交付", [["data-security","数据安全"],["audit","合规审计"],["releases","客户端发布"],...(spaceEnabled()?[["team-spaces","团队空间"]]:[])]]];
   const link = ([key,label]) => {
     const current = active === key || (key === "settings" && active === "sources");
     return `<a data-route href="${base}/app/${key}" title="${label}" ${current?'class="active" aria-current="page"':""}>${navIcons[key]}<span>${label}</span></a>`;
@@ -416,6 +417,74 @@ function editModel(model){
   document.getElementById("test-model").onclick=()=>action(async()=>{if(dirty)throw new Error("请先保存修改，再测试。");await api("/admin/models/"+model.id+"/test",{method:"POST"});model.tested=true;message("实际调用测试通过，可以启用并分配给成员。","success");});
   document.getElementById("toggle-model").onclick=()=>action(async()=>{if(dirty)throw new Error("请先保存修改。");model=await api("/admin/models/"+model.id,{method:"PUT",body:payload(!model.enabled)});dirty=false;editModel(model);message(model.enabled?"模型已启用。":"模型已停用。","success");});
 }
+async function securityPage() {
+  const path = "/admin/data-security";
+  let policy = await api(path);
+  const categories = {id_card:"身份证号", phone:"手机号", bank_card:"银行卡号", email:"电子邮箱",
+    landline:"固定电话", passport:"护照号", credit_code:"统一社会信用代码", ip:"IP 地址"};
+  const features = {skill_check:"Skill 风险检查", mcp_check:"MCP 配置与工具描述检查", credential_warning:"疑似凭证提醒"};
+  const check = (key,label,on) => `<label class="check"><input type="checkbox" name="${key}" ${on?"checked":""}>${label}</label>`;
+  heading("数据安全");
+  content.insertAdjacentHTML("beforeend", `<form id="security-policy" class="form">
+    ${check("enabled","启用数据安全",policy.enabled)}
+    <p class="help">保存后对全企业生效。旧版客户端需升级后才能继续使用受保护的企业功能。</p>
+    <fieldset><legend>风险提醒</legend>${Object.entries(features).map(([k,v])=>check(k,v,policy[k])).join("")}</fieldset>
+    <fieldset><legend>模型请求</legend>${check("tokenize","自动脱敏",policy.tokenize)}
+      <p class="help">在员工电脑上替换请求文本中的敏感信息，企业审计记录也使用脱敏后的文本。</p>
+      <div class="security-categories">${Object.entries(categories).map(([k,v])=>check(k,v,policy.categories?.[k])).join("")}</div>
+    </fieldset>
+    <fieldset><legend>自定义脱敏规则</legend><div id="security-rules"></div>
+      <div><button type="button" id="add-rule">＋ 添加规则</button></div>
+    </fieldset>
+    <div class="security-actions"><button type="button" id="reset-policy">取消</button><button class="primary">保存</button></div>
+  </form>`);
+  const form = document.getElementById("security-policy");
+  const rules = form.querySelector("#security-rules");
+  function addRule(rule) {
+    const row = document.createElement("div");
+    row.className = "security-rule";
+    row.dataset.id = rule.id || operationId();
+    row.innerHTML = `<div class="row"><label>规则名称<input name="rule_name" required value="${esc(rule.name)}" placeholder="员工工号"></label>
+      <label>匹配表达式<input name="pattern" required value="${esc(rule.pattern)}" placeholder="EMP-[0-9]{8}"></label></div>
+      <div class="security-actions">${check("active","启用",rule.enabled)}
+      <button type="button" class="remove-rule">移除</button></div>
+      <details><summary>测试匹配</summary><label>测试文本<input name="test_text" placeholder="请输入示例数据"></label>
+      <button type="button" class="preview-rule">测试</button><output aria-live="polite"></output></details>`;
+    row.querySelector(".remove-rule").onclick = () => {row.remove(); dirty=true;};
+    const output = row.querySelector("output");
+    row.oninput = () => {output.textContent="";};
+    row.querySelector(".preview-rule").onclick = () => action(async()=>{
+      const pattern = row.querySelector("[name=pattern]"), text = row.querySelector("[name=test_text]");
+      const body = {pattern:pattern.value, text:text.value};
+      const result = await api(path+"/test",{method:"POST", body});
+      if (pattern.value===body.pattern && text.value===body.text) output.textContent=result.preview;
+    });
+    rules.append(row);
+    return row;
+  }
+  (policy.custom_rules || []).forEach(addRule);
+  watchForm(form);
+  form.querySelector("#add-rule").onclick=()=>{dirty=true;addRule({enabled:true}).querySelector("input").focus();};
+  form.querySelector("#reset-policy").onclick=()=>action(async()=>{await securityPage();dirty=false;});
+  form.onsubmit = event => {
+    event.preventDefault();
+    action(async()=>{
+      const flags = keys => Object.fromEntries(keys.map(k=>[k,form.elements[k].checked]));
+      const body = {revision:policy.revision, ...flags(["enabled","tokenize",...Object.keys(features)]),
+        categories:flags(Object.keys(categories)), custom_rules:Array.from(rules.children,row=>({
+          id:row.dataset.id, name:row.querySelector("[name=rule_name]").value,
+          pattern:row.querySelector("[name=pattern]").value, enabled:row.querySelector("[name=active]").checked}))};
+      const controls = Array.from(form.querySelectorAll("input,button"));
+      controls.forEach(el=>el.disabled=true);
+      try {
+        policy=await api(path,{method:"PUT",body});
+        dirty=false;
+        message("数据安全设置已保存。","success");
+      } finally {controls.forEach(el=>el.disabled=false);}
+    });
+  };
+}
+
 const auditSections = [["", "聊天请求"], ["/events", "平台操作"]];
 
 function auditHeader(section) {
@@ -888,7 +957,7 @@ async function render(){
   if(route==="/app/members/departments/new")return createDepartment();
   if(route.startsWith("/app/members/")){const parts=route.split("/");return members(decodeURIComponent(parts[3]),parts[4]);}
   const page=route.split("/")[2]||"overview";
-  await ({overview,members,models,audit:chatAuditPage,settings:settingsPage,releases}[page]||members)();
+  await ({overview,members,models,"data-security":securityPage,audit:chatAuditPage,settings:settingsPage,releases}[page]||members)();
 }
 (async()=>{
   try {

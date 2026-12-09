@@ -261,7 +261,7 @@ class Database:
 
     def migrate(self, settings):
         from . import capabilities  # Register capability tables for the standalone migration command.
-        from . import chat_audit  # Register audit tables for the standalone migration command.
+        from . import chat_audit, data_security  # Register audit tables for the standalone migration command.
         from .team_space_tables import SPACE_TABLES
         # Validate ownership before DDL. Legacy releases are retained for audit,
         # but V4 removes them from distribution without touching business data.

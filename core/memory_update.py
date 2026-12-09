@@ -219,6 +219,10 @@ def _collect_llm_content_with_retry(provider, messages, max_retries=5, progress_
         try:
             return _collect_llm_content_once(provider, messages)
         except RuntimeError as exc:
+            from core.data_security import SecurityError
+            from core.enterprise_client import EnterpriseError
+            if isinstance(exc, (SecurityError, EnterpriseError)):
+                raise
             last_error = exc
             if attempt >= max_retries:
                 break
@@ -236,6 +240,9 @@ def _collect_llm_content_once(provider, messages):
         if chunk_type == "content":
             parts.append(chunk.get("content") or "")
         elif chunk_type == "error":
+            if chunk.get("error_type") in {"PolicyChanged", "SecurityError", "EnterpriseError", "EnterpriseLoginExpired"}:
+                from core.data_security import SecurityError
+                raise SecurityError(chunk["content"])
             errors.append(chunk.get("content") or "Unknown LLM error")
     if errors:
         raise RuntimeError("; ".join(errors))

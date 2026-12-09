@@ -13,6 +13,7 @@ export type EnterpriseStatus = {
   previous_connection?: {platform_name:string; platform_url:string};
   member?: {name?:string; display_name?:string; username?:string};
   expires_at?:number; connection_error?:string;
+  protection?: {features:string[]; categories:string[]; events:{timestamp:number;message:string;counts?:Record<string,number>}[]};
   chat_audit_sync?: {pending?:number; failed?:number};
 };
 

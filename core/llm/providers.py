@@ -22,7 +22,7 @@ from .responses_replay import RESPONSES_REPLAY_INPUT_KEY
 from .chat_completions_stream import iter_chat_completions_events
 from core.conversation_integrity import ensure_tool_call_sequence
 from core.tool_images import build_responses_tool_output, build_chat_tool_image_message
-from core.data_security import project_provider_request
+from core.data_security import SecurityError, guard as security_guard, protected_stream, project_provider_request
 from core.request_snapshot import capture_provider_request
 
 log = logging.getLogger(__name__)
@@ -136,7 +136,7 @@ def is_transient_model_api_error(error):
 
     from core.enterprise_client import EnterpriseError
     from core.team_space_storage import TeamSpaceError
-    if isinstance(error, (TeamSpaceError, EnterpriseError)):
+    if isinstance(error, (TeamSpaceError, EnterpriseError, SecurityError)):
         # Account changes and loss of authorization require the user to resume.
         return False
 
@@ -156,6 +156,14 @@ def is_transient_model_api_error(error):
         return True
     cause = getattr(error, "__cause__", None) or getattr(error, "__context__", None)
     return bool(cause is not None and cause is not error and is_transient_model_api_error(cause))
+
+
+def _capture_projected_request(params, protocol, context):
+    if (context or {}).get("security_run") is not None:
+        # A gateway version conflict must not queue the rejected body for audit.
+        context["pending_capture"] = (params, protocol)
+    else:
+        capture_provider_request(params, protocol, context)
 
 
 def _guard_provider_request(provider):
@@ -649,7 +657,7 @@ class OpenAIProvider(LLMProvider):
                 prompt_cache_key=prompt_cache_key,
                 request_context=request_context,
             )
-        yield from retry_model_api_stream(stream_factory, request_context=request_context)
+        yield from retry_model_api_stream(protected_stream(self, stream_factory, request_context), request_context=request_context)
 
     def _chat_completions_stream(
         self,
@@ -693,11 +701,11 @@ class OpenAIProvider(LLMProvider):
                 else "max_tokens"
             )
             params[output_parameter] = int(request_context["max_output_tokens"])
-        _guard_provider_request(self)
+        security_guard(self, lambda: _guard_provider_request(self))
         validate = request_context.get('validate_request')
         if callable(validate):
             validate('chat_completions', params)
-        capture_provider_request(params, "chat_completions", request_context)
+        _capture_projected_request(params, "chat_completions", request_context)
         stream = self._create_chat_completion_stream(params)
         if not _register_provider_stream(request_context, stream):
             return
@@ -919,11 +927,11 @@ class OpenAIProvider(LLMProvider):
         params = project_provider_request(self, params, "responses", request_context)
         if request_context.get("max_output_tokens"):
             params["max_output_tokens"] = int(request_context["max_output_tokens"])
-        _guard_provider_request(self)
+        security_guard(self, lambda: _guard_provider_request(self))
         validate = request_context.get('validate_request')
         if callable(validate):
             validate('responses', params)
-        capture_provider_request(params, "responses", request_context)
+        _capture_projected_request(params, "responses", request_context)
         stream = self.client.responses.create(**params)
         if not _register_provider_stream(request_context, stream):
             return
@@ -1669,7 +1677,7 @@ class AnthropicProvider(LLMProvider):
             tools=tools,
             request_context=request_context,
         )
-        yield from retry_model_api_stream(stream_factory, request_context=request_context)
+        yield from retry_model_api_stream(protected_stream(self, stream_factory, request_context), request_context=request_context)
 
     def _anthropic_stream(self, messages, tools=None, request_context=None):
         system_prompt, api_messages = self._prepare_messages(messages)
@@ -1687,11 +1695,11 @@ class AnthropicProvider(LLMProvider):
         kwargs = project_provider_request(self, kwargs, "anthropic", request_context)
         if (request_context or {}).get("max_output_tokens"):
             kwargs["max_tokens"] = int(request_context["max_output_tokens"])
-        _guard_provider_request(self)
+        security_guard(self, lambda: _guard_provider_request(self))
         validate = (request_context or {}).get('validate_request')
         if callable(validate):
             validate('anthropic', kwargs)
-        capture_provider_request(kwargs, "anthropic", request_context)
+        _capture_projected_request(kwargs, "anthropic", request_context)
         with self.client.messages.stream(**kwargs) as stream:
             if not _register_provider_stream(request_context, stream):
                 return

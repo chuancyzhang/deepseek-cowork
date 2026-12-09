@@ -34,7 +34,7 @@ def project_payload(params, protocol, transform):
             projected.append(item)
         elif item.get("type") == "function_call_output":
             projected.append({**item, "output": map_text_blocks(item.get("output", ""), transform)})
-        elif item.get("role") in {"user", "tool"}:
+        elif item.get("role") in {"user", "assistant", "tool"} and "content" in item:
             projected.append({**item, "content": map_text_blocks(item.get("content", ""), transform)})
         else:
             projected.append(item)
@@ -48,7 +48,14 @@ class RequestPlugin:
         self.cache_bytes = 0
         self.vault = None
         if run.policy["tokenize"]:
-            if not any(run.policy["categories"].values()):
+            self.custom = []
+            if run.policy.get("custom_rules"):
+                import re2
+                for rule in run.policy["custom_rules"]:
+                    if rule["enabled"]:
+                        kind = "custom_" + hashlib.sha256(rule["id"].encode()).hexdigest()[:16]
+                        self.custom.append((kind, re2.compile(rule["pattern"])))
+            if not self.custom and not any(run.policy["categories"].values()):
                 raise ValueError("no_categories")
             from .vault import TokenVault
             self.vault = TokenVault(run.scope, run.data_dir)
@@ -79,10 +86,10 @@ class RequestPlugin:
             result = text
             if state is not None:
                 pieces, last = [], 0
-                for start, end, kind, value in self.matches(text, self.run.policy["categories"]):
+                for start, end, kind, value in self.matches(text, self.run.policy["categories"], self.custom):
                     fingerprint = hmac.new(bytes.fromhex(state["key"]), (kind + "\x00" + value).encode("utf-8"), hashlib.sha256).hexdigest()[:16]
                     token = f'[[CW:{state["namespace"]}:{kind}:{fingerprint}]]'
-                    if token in text or (token in state["values"] and state["values"][token] != value):
+                    if token in state["values"] and state["values"][token] != value:
                         raise ValueError("token_collision")
                     state["values"][token] = value
                     if len(state["values"]) > 10000:
@@ -109,8 +116,11 @@ class RequestPlugin:
             _, value = self.cache.popitem(last=False)
             self.cache_bytes -= len(value) * 2
         if warning_texts:
-            from .credentials import submit
-            submit(self.run, warning_texts)
+            try:
+                from .credentials import submit
+                submit(self.run, warning_texts)
+            except Exception as exc:
+                self.run.notice("credential", "failed", "凭证提醒未完成。", error_type=type(exc).__name__)
         if counts:
             self.run.notice("tokenize", "complete", "已对本次模型请求中的所选敏感信息令牌化；原始消息和文件未修改。", counts=counts)
         return result

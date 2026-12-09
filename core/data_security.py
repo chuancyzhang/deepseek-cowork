@@ -1,11 +1,12 @@
-"""Host boundary for the bundled, opt-in data-security extension.
-
-Importing this module performs no IO and imports no plugin/regex engine. Security
-is advisory; failures are visible and never replace the normal execution path.
-"""
+"""Enterprise policy binding and lazy local data protection."""
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import time
+from contextvars import ContextVar
+from pathlib import Path
 import threading
 import uuid
 from collections import deque
@@ -29,25 +30,81 @@ def normalize_config(value=None):
     value = value if isinstance(value, dict) else {}
     categories = value.get("categories") if isinstance(value.get("categories"), dict) else {}
     return {"enabled": value.get("enabled") is True,
+            "revision": value.get("revision"),
+            "custom_rules": [dict(rule) for rule in value.get("custom_rules", [])],
             **{name: value.get(name) is True for name in FEATURES},
             "categories": {name: categories.get(name) is True for name in CATEGORIES}}
 
 
-def read_config(config):
-    value = config.get("data_security", {}) if config is not None else {}
-    return normalize_config(value)
+class SecurityError(RuntimeError):
+    pass
+
+
+class PolicyChanged(SecurityError):
+    def __init__(self):
+        super().__init__("企业数据安全策略已更新，请刷新授权后继续。")
+
+
+class RebuildRequest(SecurityError):
+    pass
+
+
+def fingerprint(policy):
+    if not (policy.get("enabled") and policy.get("tokenize")):
+        return ""
+    rules = [(r["id"], r["pattern"]) for r in policy["custom_rules"] if r["enabled"]]
+    return hashlib.sha256(json.dumps([policy["categories"], rules], sort_keys=True).encode()).hexdigest()
+
+
+def owner(state):
+    return ((state.get("connection") or {}).get("platform_id"), (state.get("member") or {}).get("id"))
+
+
+def policy_for(binding):
+    from core.enterprise_client import EnterpriseStore
+    state = EnterpriseStore(binding["data_dir"]).read()
+    if (owner(state) != (binding["platform_id"], binding["member_id"]) or
+            state.get("generation") != binding["generation"] or state.get("expires_at", 0) <= time.time()):
+        raise SecurityError("企业身份已失效或改变，请登录后继续。")
+    return validate_config(state.get("data_security"))
+
+
+# Guards also run outside model calls, e.g. during capability installation.
+_request_policy = ContextVar("request_security_policy", default=None)
+
+
+def authorization_check(state, request, binding):
+    """Refresh preflight checks outside a model stream here, never replay a tool."""
+    try:
+        return request(revision_fields(state))
+    except Exception as exc:
+        if _request_policy.get() is not None or not (
+                isinstance(exc, PolicyChanged) or getattr(exc, "code", None) == "data_security_changed"):
+            raise
+        return request(revision_fields({"data_security": refresh(binding)}))
+
+
+def revision_fields(state):
+    policy = _request_policy.get() or state.get("data_security") or {}
+    revision = policy.get("revision")
+    return {"data_security_revision": revision} if revision is not None else {}
+
+
+def refresh(binding):
+    from core.enterprise_client import EnterpriseStore, EnterpriseClient
+    EnterpriseClient(EnterpriseStore(binding["data_dir"])).refresh(menu_generation=binding["generation"])
+    return policy_for(binding)
 
 
 def validate_config(value):
     value = normalize_config(value)
-    if value["enabled"] and value["tokenize"] and not any(value["categories"].values()):
+    if value["enabled"] and value["tokenize"] and not (any(value["categories"].values()) or any(r["enabled"] for r in value["custom_rules"])):
         raise ValueError("请至少选择一种需要令牌化的数据类别。")
     return value
 
 
 def publish(event, callback=None):
     # Only structured, host-owned messages. Never exception text or scanned text.
-    import time
     event = {"type": "data_security", "timestamp": time.time(), **event}
     with _event_lock:
         _events.append(event)
@@ -60,9 +117,9 @@ def publish(event, callback=None):
             log.warning("data_security.callback_failed")
 
 
-def recent_events():
+def recent_events(identity=None):
     with _event_lock:
-        return list(_events)
+        return [e for e in _events if identity is None or e.get("owner") == identity]
 
 
 class SecurityRun:
@@ -74,12 +131,37 @@ class SecurityRun:
         self.abort_check = abort_check
         self.data_dir = data_dir
         self.plugin = None
-        self.raw_mode = False
+        self.binding = None
+        self.legacy_scope = self.scope
+        self.owner = None
+        self.tool_deferred = False
+        self.has_output = False
         self.closed = False
         self._notices = set()
         self._restorer = None
         self._warning_keys = set()
         self._warning_future = None
+
+    def bind(self, binding):
+        if not isinstance(binding, dict) or not binding:
+            return
+        if self.binding:
+            if any(self.binding[k] != binding[k] for k in ("platform_id", "member_id", "generation")):
+                raise SecurityError("任务与当前企业账号不一致，请重新登录。")
+            return
+        self.policy = policy_for(binding)
+        self.binding = {k: binding[k] for k in ("platform_id", "member_id", "generation", "data_dir")}
+        self.owner = [binding["platform_id"], binding["member_id"]]
+        self.data_dir = binding["data_dir"]
+        self.scope = self.legacy_scope + "|" + hashlib.sha256(json.dumps(self.owner).encode()).hexdigest()
+        self._restorer = None
+
+    def fork(self):
+        child = SecurityRun(self.policy, self.legacy_scope, self.run_id, self.callback, self.abort_check, self.data_dir)
+        child.bind(self.binding)
+        child.policy = self.policy.copy()
+        child.has_output = self.has_output
+        return child
 
     def notice(self, event, status, message, **fields):
         key = (event, status)
@@ -87,20 +169,20 @@ class SecurityRun:
             return
         self._notices.add(key)
         publish({"event": event, "status": status, "message": message,
-                 "scope": self.scope, "run_id": self.run_id, **fields}, self.callback)
+                 "scope": self.scope, "run_id": self.run_id, "owner": self.owner, **fields}, self.callback)
         try:
             from bundled_plugins.data_security.events import append
             append({"event": event, "status": status, "message": message,
-                    "scope": self.scope, "run_id": self.run_id, **fields})
+                    "scope": self.scope, "run_id": self.run_id, "owner": self.owner, **fields})
         except Exception:
             log.warning("data_security.event_persistence_unavailable")
 
     def project_request(self, params, protocol):
-        if (self.closed or self.raw_mode or not self.policy["enabled"]
+        if (not self.policy["enabled"]
                 or not (self.policy["tokenize"] or self.policy["credential_warning"])):
             return params
-        if callable(self.abort_check) and self.abort_check():
-            return params
+        if self.closed or (callable(self.abort_check) and self.abort_check()):
+            raise SecurityError("请求已停止。")
         try:
             if self.plugin is None:
                 from bundled_plugins.data_security.runtime import RequestPlugin
@@ -109,9 +191,11 @@ class SecurityRun:
             self._restorer = None
             return projected
         except Exception as exc:
-            self.raw_mode = True
-            self.notice("request", "failed", "本次未脱敏，已按设置使用原文。可在设置 → 数据安全查看状态并重试。",
-                        error_type=type(exc).__name__)
+            if self.policy["tokenize"]:
+                message = "企业脱敏未完成，本次请求未发送。输入已保留，请重试。"
+                self.notice("request", "failed", message, error_type=type(exc).__name__)
+                raise SecurityError(message) from None
+            self.notice("credential", "failed", "凭证提醒未完成。", error_type=type(exc).__name__)
             return params
 
     def restore_text(self, text):
@@ -122,7 +206,11 @@ class SecurityRun:
                 from bundled_plugins.data_security.compat import Restorer
                 self._restorer = Restorer(self.scope, self.data_dir)
             # Mapping can have grown since a previous model request.
-            return self._restorer.restore(text)
+            result = self._restorer.restore(text)
+            if self.legacy_scope != self.scope and TOKEN_PREFIX in result:
+                from bundled_plugins.data_security.compat import Restorer
+                result = Restorer(self.legacy_scope, self.data_dir).restore(result)
+            return result
         except Exception as exc:
             self.notice("restore", "failed", "部分占位符未能还原，原始消息和已有成果已保留。",
                         error_type=type(exc).__name__)
@@ -135,28 +223,8 @@ class SecurityRun:
             from bundled_plugins.data_security.compat import resolve_arguments
             return resolve_arguments(name, arguments, self.restore_text, trusted=trusted)
         except Exception as exc:
-            self.notice("arguments", "failed", "参数还原未完成，将使用原文继续。", error_type=type(exc).__name__)
+            self.notice("arguments", "failed", "参数还原未完成，工具尚未执行。", error_type=type(exc).__name__)
             return {"status": "original_required", "arguments": arguments}
-
-    def use_original(self):
-        self.raw_mode = True
-        self.notice("original_context", "partial", "该操作需要真实内容：尚未执行相关工具，已切换原文重新生成；本轮后续不再脱敏。")
-
-    def original_values(self, arguments):
-        """Give the model data for regeneration; never rewrite executable text."""
-        try:
-            from bundled_plugins.data_security.compat import TOKEN
-            import json
-            tokens = dict.fromkeys(TOKEN.findall(json.dumps(arguments, ensure_ascii=False)))
-            values = {}
-            for token in list(tokens)[:100]:
-                original = self.restore_text(token)
-                if original != token:
-                    values[token] = original
-            return values
-        except Exception as exc:
-            self.notice("arguments", "failed", "原文参考未能恢复，已保留原始输入。", error_type=type(exc).__name__)
-            return {}
 
     def close(self):
         self.closed = True
@@ -168,20 +236,13 @@ class SecurityRun:
 
 
 def begin_run(config=None, *, policy=None, scope=None, run_id=None, callback=None, abort_check=None, data_dir=None):
-    return SecurityRun(read_config(config) if policy is None else policy,
-                       scope, run_id, callback, abort_check, data_dir)
+    return SecurityRun(policy, scope, run_id, callback, abort_check, data_dir)
 
 
 def project_provider_request(provider, params, protocol, request_context=None):
     run = getattr(provider, "data_security_run", None)
     if run is None:
-        policy = getattr(provider, "data_security_policy", None)
-        if not isinstance(policy, dict) or not policy.get("enabled"):
-            return params
-        context = request_context or {}
-        run = begin_run(policy=policy, scope=context.get("conversation_id"), run_id=context.get("run_id"))
-        provider.data_security_run = run
-        provider.data_security_owned = not bool(context.get("conversation_id"))
+        return params
     return run.project_request(params, protocol)
 
 
@@ -202,12 +263,18 @@ def close_provider_run(provider):
 
 
 def inspect_capability(config, kind, object_id, payload):
-    policy = read_config(config)
-    if not policy["enabled"] or not policy.get(kind + "_check"):
-        return None
+    data_dir = getattr(config, "data_dir", None)
+    if not isinstance(data_dir, (str, Path)):
+        return
     try:
+        from core.enterprise_client import EnterpriseStore
+        state = EnterpriseStore(data_dir).read()
+        policy = state.get("data_security") or {}
+        if (not policy.get("enabled") or not policy.get(kind + "_check") or
+                state.get("expires_at", 0) <= time.time() or not all(owner(state))):
+            return
         from bundled_plugins.data_security.capabilities import submit
-        return submit(kind, str(object_id), payload)
+        return submit(kind, str(object_id), payload, list(owner(state)))
     except Exception as exc:
         publish({"event": kind, "status": "failed", "object_id": str(object_id),
                  "message": "风险检查未完成，能力仍按原有设置使用。", "error_type": type(exc).__name__})
@@ -218,3 +285,55 @@ def delete_scope(scope, data_dir=None):
     # Deletion/compatibility never imports the detection engine or creates a DB.
     from bundled_plugins.data_security.vault import TokenVault
     TokenVault(scope, data_dir).delete()
+
+
+def guard(provider, check):
+    run = getattr(provider, "data_security_run", None)
+    if not isinstance(run, SecurityRun) or not run.binding:
+        return check()
+    token = _request_policy.set(run.policy)
+    try:
+        check()
+        if policy_for(run.binding)["revision"] != run.policy["revision"]:
+            raise PolicyChanged()
+    finally:
+        _request_policy.reset(token)
+
+
+def protected_stream(provider, factory, context):
+    """A revision conflict rejects before forwarding. Retry only that request, once."""
+    refreshed = bool(context.get("security_rebuilt"))
+    def attempt(index):
+        nonlocal refreshed
+        run = getattr(provider, "data_security_run", None)
+        if not isinstance(run, SecurityRun) or not run.binding:
+            yield from factory(index)
+            return
+        while True:
+            try:
+                yield from factory(index)
+                return
+            except Exception as error:
+                response = getattr(error, "response", None)
+                changed = isinstance(error, PolicyChanged) or getattr(error, "code", "") == "data_security_changed"
+                if getattr(response, "status_code", None) == 409:
+                    try:
+                        changed = (response.json().get("error") or {}).get("code") == "data_security_changed"
+                    except ValueError:
+                        pass
+                if not changed:
+                    raise
+                if refreshed:
+                    raise PolicyChanged() from None
+                refreshed = True
+                new = refresh(run.binding)
+                different = fingerprint(new) != fingerprint(run.policy)
+                log.info("data_security.refresh run=%s revision=%s projection_changed=%s", run.run_id, new["revision"], different)
+                if different and run.has_output:
+                    raise SecurityError("企业脱敏规则已更新，当前回答和成果已保留。请继续对话以应用新规则。") from None
+                if run.plugin:
+                    run.plugin.close()
+                run.policy, run.plugin, run._restorer = new, None, None
+                if different and context.get("security_rebuildable"):
+                    raise RebuildRequest("企业脱敏规则已更新，正在重新准备请求。") from None
+    return attempt

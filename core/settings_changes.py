@@ -11,7 +11,7 @@ def settings_page_config_snapshot(config):
     """
     keys = (
         "model_channels", "selected_model_id", "default_workspace",
-        "chat_history_dir", "chat_workspace_root", "god_mode", "data_security",
+        "chat_history_dir", "chat_workspace_root", "god_mode",
         "im_gateway", "experimental_long_context",
     )
 

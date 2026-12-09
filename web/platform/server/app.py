@@ -25,6 +25,7 @@ from .database import BrandImage
 from .auth import Authentication, oauth_compatibility_preset
 from .administrator import AdministratorAccess
 from .capabilities import Capabilities, capability_router
+from . import data_security
 from .chat_audit import ChatAudit, chat_audit_router
 from .config import Settings
 from .database import (AuditEvent, AuthSource, ClientRelease, Database, LoginSession, LoginTransaction,
@@ -153,6 +154,7 @@ def create_app(settings=None, *, transport=None):
 
     app.include_router(team_space_router(team_spaces, principal, read_json))
     app.include_router(capability_router(capabilities, principal, read_json))
+    app.include_router(data_security.router(database, principal, read_json))
     app.include_router(chat_audit_router(chat_audit, principal, read_json, team_spaces, lambda: app.state.capabilities))
 
     @app.exception_handler(PlatformError)
@@ -393,7 +395,7 @@ def create_app(settings=None, *, transport=None):
         if user["default_model_id"] not in {m["id"] for m in models}:
             user["default_model_id"] = models[0]["id"] if models else ""
         return {"member": user, "models": models, "platform_id": settings.platform_id,
-                "can_assign_admin": can_assign_admin,
+                "can_assign_admin": can_assign_admin, "data_security": data_security.policy(database),
                 "can_use_team_spaces": not founder or founder.member_id != user["id"], "chat_audit_version": 1}
 
     @app.post("/api/v1/auth/logout")
@@ -515,6 +517,7 @@ def create_app(settings=None, *, transport=None):
         metadata = body.pop("_cowork", None)
         if not isinstance(metadata, dict) or metadata.get("model_revision") != model["revision"]:
             raise PlatformError("model_changed", "企业模型配置已更新，请刷新企业连接后重新发起本轮。", 409)
+        data_security.check_revision(database, metadata)
         space_binding = metadata.pop("team_space", None)
         if space_binding is not None:
             if (not isinstance(space_binding, dict) or set(space_binding) - {"space_id", "assets", "snapshots"}

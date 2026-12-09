@@ -52,16 +52,6 @@ class DesktopSettings:
             values = {"summary": self.memory().read_summary("workspace" if context else "global", context)}
             sections = [{"fields": [field("summary", "项目摘要" if context else "全局摘要", "textarea", rows=16)],
                          "actions": [action("memory.generate", "从历史更新", requires_saved=True)]}]
-        elif name == "security":
-            from core.data_security import FEATURES, CATEGORIES
-            policy = self.config.get_data_security()
-            values = {**{key: policy[key] for key in ("enabled", *FEATURES)},
-                      **{"category:" + key: value for key, value in policy["categories"].items()}}
-            title = "数据安全"
-            sections = [{"fields": [field("enabled", "启用数据安全", "toggle")]},
-                        {"title": "功能", "fields": [field(key, label, "toggle") for key, label in FEATURES.items()]},
-                        {"title": "令牌化类别", "fields": [field("category:" + key, label, "toggle") for key, label in CATEGORIES.items()],
-                         "actions": [action("security.events", "查看处理记录")]}]
         elif name == "storage":
             title = "文件与存储"
             values = {"default_workspace": self.config.get("default_workspace", ""),
@@ -104,9 +94,6 @@ class DesktopSettings:
         elif name == "memory":
             self.memory().save_summary(str(v["summary"]), "workspace" if context else "global", context,
                                        expected_content=current["values"]["summary"])
-        elif name == "security":
-            from core.data_security import CATEGORIES, FEATURES
-            self.config.set_data_security({**{key: v[key] for key in ("enabled", *FEATURES)}, "categories": {key: v["category:" + key] for key in CATEGORIES}})
         elif name == "storage":
             with self.config.batch_save():
                 for key in ("default_workspace", "chat_workspace_root"):
@@ -141,9 +128,6 @@ class DesktopSettings:
             directory = Path(self.config.data_dir) / ("logs" if identity.endswith("logs") else "")
             directory.mkdir(parents=True, exist_ok=True)
             return {"open_path": str(directory)}
-        if identity == "security.events":
-            from core.data_security import recent_events
-            return {"detail": {"title": "处理记录", "text": json.dumps(recent_events(), ensure_ascii=False, indent=2)}}
         if identity.startswith("logs."):
             def query(cancelled, progress):
                 from core.runtime_logs import query_logs

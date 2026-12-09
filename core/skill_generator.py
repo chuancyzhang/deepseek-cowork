@@ -12,6 +12,8 @@ from openai import OpenAI
 class SkillGenerator:
     def __init__(self, config_manager: ConfigManager):
         self.config_manager = config_manager
+        model_id = str(config_manager.get("selected_model_id") or "")
+        self.enterprise_model = model_id if model_id.startswith("enterprise:") else None
         self.api_key = config_manager.get("api_key")
         self.base_url = config_manager.get("base_url", DEFAULT_DEEPSEEK_BASE_URL)
         self.model_name = config_manager.get("model_name", DEFAULT_DEEPSEEK_MODEL)
@@ -36,36 +38,35 @@ class SkillGenerator:
         return params
 
     def _complete(self, messages):
-        from core.data_security import begin_run, delete_scope
-        run = begin_run(self.config_manager)
-        try:
+        if self.enterprise_model:
+            from core.data_security import close_provider_run
+            from core.llm.factory import LLMFactory
+            provider = LLMFactory.create_provider(self.config_manager, self.enterprise_model)
+            try:
+                parts = []
+                for chunk in provider.chat_stream(messages):
+                    if chunk["type"] == "error":
+                        raise RuntimeError(chunk["content"])
+                    if chunk["type"] == "content":
+                        parts.append(chunk["content"])
+                content = "".join(parts)
+            finally:
+                close_provider_run(provider)
+                provider.client.close()
+        else:
             client = OpenAI(api_key=self.api_key, base_url=self.base_url)
-            original = self._build_chat_params(messages)
-            response = client.chat.completions.create(**run.project_request(original, "chat_completions"))
+            response = client.chat.completions.create(**self._build_chat_params(messages))
             content = response.choices[0].message.content
-            if run.policy["enabled"] and run.policy["tokenize"] and "[[CW:" in str(content):
-                # Generated executable code is opaque: never perform string
-                # substitution inside it. Regenerate once from original inputs.
-                run.use_original()
-                response = client.chat.completions.create(**original)
-                content = response.choices[0].message.content
-                if "[[CW:" in str(content):
-                    raise ValueError("生成内容仍含未还原占位符，尚未安装或执行，请调整输入后重试。")
-            return json.loads(content)
-        finally:
-            run.close()
-            if run.plugin is not None:
-                try:
-                    delete_scope(run.scope)
-                except Exception:
-                    run.notice("cleanup", "failed", "临时令牌映射清理未完成，可在数据安全记录中查看。")
+        if "[[CW:" in str(content):
+            raise ValueError("生成内容仍含占位符，尚未安装或执行，请调整输入后重试。")
+        return json.loads(content)
 
     def refactor_code(self, code: str) -> dict:
         """
         Refactor the given code into a reusable skill function using LLM.
         Returns a dictionary with keys: tool_name, description, description_cn, code, skill_name
         """
-        if not self.api_key:
+        if not self.api_key and not self.enterprise_model:
             return {"error": "LLM not available or API key missing"}
 
         system_prompt = """You are a Python Expert and Skill Creator.
@@ -103,7 +104,7 @@ Return ONLY a JSON object with the following structure (no markdown, no extra te
         """
         Generate a wrapper skill for a GitHub repository based on its analysis context.
         """
-        if not self.api_key:
+        if not self.api_key and not self.enterprise_model:
             return {"error": "LLM not available or API key missing"}
 
         system_prompt = """You are an Expert Python Developer and AI Skill Creator.

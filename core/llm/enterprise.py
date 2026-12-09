@@ -34,6 +34,12 @@ class EnterpriseTransport(httpx.BaseTransport):
         body["_cowork"] = {"client_id": state["client_id"], "run_id": context.get("run_id") or uuid.uuid4().hex,
                            "model_revision": self.binding.get("model_revision", 1),
                            "questions": questions}
+        run = context.get("security_run")
+        if run is not None:
+            if run.policy["revision"] is not None:
+                body["_cowork"]["data_security_revision"] = run.policy["revision"]
+            if run.policy["enabled"]:
+                body["_cowork"]["questions"] = []
         if context.get("chat_audit_version") == 1:
             body["_cowork"].update(chat_audit_version=1, questions=[])
         if "team_space" in context:
@@ -46,6 +52,10 @@ class EnterpriseTransport(httpx.BaseTransport):
         routed = httpx.Request("POST", state["connection"]["platform_url"] + "/api/v1/gateway/models/" + self.binding["model_id"] + "/" + path,
                                headers=headers, json=body, extensions=request.extensions)
         response = self.transport.handle_request(routed)
+        if response.is_success and "pending_capture" in context:
+            from core.request_snapshot import capture_provider_request
+            params, capture_protocol = context.pop("pending_capture")
+            capture_provider_request(params, capture_protocol, context)
         if response.is_success and callable(context.get("enterprise_accepted")):
             context["enterprise_accepted"]({q["id"] for q in questions})
         return response
@@ -57,6 +67,7 @@ class EnterpriseTransport(httpx.BaseTransport):
 def bind_provider(provider, profile):
     transport = EnterpriseTransport(profile)
     binding = profile["enterprise"]
+    from core.data_security import begin_run
     provider.enterprise_audit_binding = dict(binding)
     provider.enterprise_replay_scope = json.dumps([binding["platform_id"], binding["member_id"], binding["model_id"], binding.get("model_revision", 1)], separators=(",", ":"))
     original_client = provider.client
@@ -66,9 +77,15 @@ def bind_provider(provider, profile):
     original_stream = provider.chat_stream
 
     def chat_stream(self, messages, tools=None, prompt_cache_key=None, request_context=None):
-        token = transport.context.set(request_context or {})
+        # Memory consolidation closes its temporary vault between batches.
+        if getattr(self, "data_security_run", None) is None:
+            self.data_security_run = begin_run()
+            self.data_security_owned = True
+        self.data_security_run.bind(binding)
+        context = {**(request_context or {}), "security_run": self.data_security_run}
+        token = transport.context.set(context)
         try:
-            yield from original_stream(messages, tools=tools, prompt_cache_key=prompt_cache_key, request_context=request_context)
+            yield from original_stream(messages, tools=tools, prompt_cache_key=prompt_cache_key, request_context=context)
         finally:
             transport.context.reset(token)
 

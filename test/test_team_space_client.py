@@ -150,6 +150,22 @@ class TeamSpaceClientTests(unittest.TestCase):
         with self.assertRaises(TeamSpacePaused):
             client.request("GET", "/team-spaces")
 
+    def test_space_personal_model_projects_before_supplier_request(self):
+        from core.data_security import close_provider_run
+        self.enterprise.write({**self.state, "data_security": {"revision": 3, "enabled": True,
+            "tokenize": True, "categories": {"email": True}}}, "session-token")
+        profile = {"api_key": "private-key", "base_url": "https://supplier.invalid/v1", "model_name": "model"}
+        provider = LLMFactory.create_provider_from_profile(profile)
+        self.addCleanup(provider.client.close)
+        bind_space_provider(provider, self.binding, profile, client=self.client)
+        self.addCleanup(close_provider_run, provider)
+        with patch.object(provider, "_create_chat_completion_stream", return_value=iter([])) as call:
+            list(provider.chat_stream([{"role": "user", "content": "alice@example.org"}]))
+        self.assertEqual(json.loads(self.requests[-1].content)["data_security_revision"], 3)
+        payload = call.call_args.args[0]["messages"]
+        self.assertIn("[[CW:", str(payload))
+        self.assertNotIn("alice@example.org", str(payload))
+
     def test_openai_protocols_check_center_before_supplier_call(self):
         for protocol, provider in (("chat_completions", "openai"), ("responses", "openai")):
             with self.subTest(protocol=protocol):

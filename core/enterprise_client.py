@@ -154,11 +154,17 @@ class EnterpriseStore:
             current = json.loads(row[0]) if row else {}
             if current.get("generation") != session["generation"]:
                 raise EnterpriseError("企业连接已改变，请重新操作。")
+            policy = me.get("data_security", {})
+            previous = current.get("data_security", {})
+            if previous.get("revision", 0) > policy.get("revision", 0):
+                policy = previous  # A late refresh cannot roll back a newer policy.
             updated = {**current, "connection": session["connection"], "member": me["member"],
-                       "models": me["models"], "chat_audit_version": me.get("chat_audit_version", 0)}
+                       "models": me["models"], "data_security": policy,
+                       "chat_audit_version": me.get("chat_audit_version", 0)}
             if updated != current:
                 db.execute("UPDATE connection SET public=? WHERE id=1", (json.dumps(updated, ensure_ascii=False),))
-            return updated, current.get("models", []) != updated["models"], current.get("member") != updated["member"]
+            account_changed = current.get("member") != updated["member"] or previous != policy
+            return updated, current.get("models", []) != updated["models"], account_changed
 
     def connection(self):
         status = self.connection_status()
@@ -229,6 +235,9 @@ class EnterpriseClient:
             log.warning("enterprise.request_failed method=%s loopback=%s reason=%s", method, loopback, type(exc).__name__)
             raise EnterpriseError("暂时无法连接企业平台，请检查网络后重试。") from None
         if not response.is_success:
+            if (data.get("error") or {}).get("code") == "data_security_changed":
+                from core.data_security import PolicyChanged
+                raise PolicyChanged()
             raise EnterpriseError(str((data.get("error") or {}).get("message") or "企业平台未完成请求，请重试。"))
         return data
 
@@ -329,7 +338,7 @@ class EnterpriseClient:
         if me.get("platform_id") != connection["platform_id"]:
             raise EnterpriseError("企业身份校验失败。")
         state.update(connection=connection, member=me["member"], models=me["models"], expires_at=result["expires_at"], generation=uuid.uuid4().hex,
-                     chat_audit_version=me.get("chat_audit_version", 0))
+                     data_security=me.get("data_security", {}), chat_audit_version=me.get("chat_audit_version", 0))
         link = result.get("weknora")
         state.pop("weknora_account", None)
         if link:

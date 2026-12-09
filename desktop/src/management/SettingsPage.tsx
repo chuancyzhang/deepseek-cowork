@@ -117,7 +117,7 @@ export default function SettingsPage({pageId, selectPage, leave, exitSlot, openE
       <div ref={content} className="management-content settings-content" tabIndex={-1} aria-label="设置内容">
         {page==='diagnostics'?<Diagnostics tab={subTab || 'jobs'} select={next=>void navigate({page,subTab:next})} {...props}/>
           :page==='update'?<Updates/>
-          :['preferences','im','storage','memory','security'].includes(page)?<SystemSettings key={page} kind={page} {...props}/>
+          :['preferences','im','storage','memory'].includes(page)?<SystemSettings key={page} kind={page} {...props}/>
           :<Preferences key={page+revision} kind={page} {...props}/>}
       </div>
     </div>

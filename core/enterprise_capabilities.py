@@ -100,8 +100,11 @@ class EnterpriseCapabilities:
         return rows
 
     def check(self, binding, items, *, include_config=False):
-        result = self.request(binding, "POST", "/api/v1/capabilities/check",
-                              payload={"items": items, "include_config": include_config})
+        from core.data_security import authorization_check
+        def check_revision(fields):
+            return self.request(binding, "POST", "/api/v1/capabilities/check",
+                                payload={"items": items, "include_config": include_config, **fields})
+        result = authorization_check(self.session(binding), check_revision, binding)
         if result.get("allowed") is not True:
             raise EnterpriseError("企业能力已停用或撤销授权，输入和已有结果仍保留。")
         if include_config:

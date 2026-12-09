@@ -456,7 +456,10 @@ def capability_router(service, principal, read_json):
     @router.post("/capabilities/check")
     async def check(request: Request):
         actor = principal(request)["id"]
-        return await run_in_threadpool(service.check, actor, await read_json(request, 64 * 1024))
+        from .data_security import check_revision
+        payload = await read_json(request, 64 * 1024)
+        check_revision(service.database, payload)
+        return await run_in_threadpool(service.check, actor, payload)
 
     @router.get("/admin/capabilities")
     def admin_catalog(request: Request):

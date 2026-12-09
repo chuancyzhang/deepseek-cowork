@@ -452,3 +452,14 @@ svg.admin-icon { background: none; }
 .coverage {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 12px;align-items:baseline;margin-block:14px;}
 .coverage progress {grid-column:1/-1;height:8px;}
 @media(min-width:950px){.overview-grid {grid-template-columns:1fr 1fr;}}
+
+#security-policy fieldset { display:grid; gap:12px; min-width:0; margin:0; padding:14px 0 0; border:0; border-top:1px solid var(--line); }
+#security-policy legend { font-weight:600; padding:0 12px 0 0; }
+#security-policy .security-categories { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); }
+#security-policy .security-actions { display:flex; gap:12px; align-items:center; justify-content:flex-end; }
+#security-policy .security-rule { display:grid; gap:10px; padding-bottom:14px; }
+#security-policy .security-rule .security-actions { justify-content:space-between; }
+#security-policy summary { cursor:pointer; }
+#security-policy details label { margin:10px 0; }
+#security-policy output { margin-left:12px; overflow-wrap:anywhere; }
+@media(max-width:640px) { #security-policy .row { grid-template-columns:1fr; } }

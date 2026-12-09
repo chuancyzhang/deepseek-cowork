@@ -137,7 +137,7 @@ def scan(kind, payload, cancelled=lambda: False):
             "elapsed_ms": round((time.monotonic()-started)*1000, 2)}
 
 
-def submit(kind, object_id, payload):
+def submit(kind, object_id, payload, owner=None):
     key = (kind, object_id)
     with _lock:
         _requests[key] = payload
@@ -146,21 +146,21 @@ def submit(kind, object_id, payload):
         if key in _pending:
             _pending[key].set()  # old completion must never overwrite a newer object
         if len(_pending) >= 16 and key not in _pending:
-            publish({"event": kind, "object_id": object_id, "status": "partial", "message": "检查队列已满，尚未检查；能力正常使用。"})
+            publish({"event": kind, "owner": owner, "object_id": object_id, "status": "partial", "message": "检查队列已满，尚未检查；能力正常使用。"})
             return None
         cancel = threading.Event()
         _pending[key] = cancel
-        future = enqueue(_check, key, payload, cancel)
+        future = enqueue(_check, key, payload, cancel, owner)
         if future is None:
             _pending.pop(key, None)
-            publish({"event": kind, "object_id": object_id, "status": "partial", "message": "检查队列已满，尚未检查；能力正常使用。"})
+            publish({"event": kind, "owner": owner, "object_id": object_id, "status": "partial", "message": "检查队列已满，尚未检查；能力正常使用。"})
             return None
     return cancel
 
 
-def _check(key, payload, cancel):
+def _check(key, payload, cancel, owner):
     kind, object_id = key
-    publish({"event": kind, "object_id": object_id, "status": "running", "message": "正在检查风险线索…"})
+    publish({"event": kind, "owner": owner, "object_id": object_id, "status": "running", "message": "正在检查风险线索…"})
     try:
         result = scan(kind, payload, cancel.is_set)
         if cancel.is_set():
@@ -173,16 +173,16 @@ def _check(key, payload, cancel):
         message = "发现风险线索，请结合用途核对" if result["findings"] else "未发现明显风险"
         if result["status"] == "partial":
             message += "；部分内容未检查"
-        event = {"event": kind, "object_id": object_id, "message": message, **{k: v for k, v in result.items() if k != "digest"}}
+        event = {"event": kind, "owner": owner, "object_id": object_id, "message": message, **{k: v for k, v in result.items() if k != "digest"}}
         publish(event)
         from .events import append
         append(event)
     except Exception as exc:
-        publish({"event": kind, "object_id": object_id, "status": "failed", "error_type": type(exc).__name__,
+        publish({"event": kind, "owner": owner, "object_id": object_id, "status": "failed", "error_type": type(exc).__name__,
                  "message": "风险检查未完成，能力仍按原有设置使用。"})
     finally:
         with _lock:
             if _pending.get(key) is cancel:
                 _pending.pop(key, None)
                 if cancel.is_set():
-                    publish({"event": kind, "object_id": object_id, "status": "partial", "message": "检查已取消，尚未检查的内容不视为安全。"})
+                    publish({"event": kind, "owner": owner, "object_id": object_id, "status": "partial", "message": "检查已取消，尚未检查的内容不视为安全。"})

@@ -644,3 +644,44 @@ def test_loopback_requests_bypass_system_proxy(url, trust_env):
         constructor.return_value.__enter__.return_value.request.return_value = response
         assert EnterpriseClient().request({**CONNECTION, "platform_url": url}, "GET", "/healthz") == {"status": "ok"}
         assert constructor.call_args.kwargs["trust_env"] is trust_env
+
+
+def test_enterprise_security_actual_sdk_conflict_and_memory_batches(tmp_path):
+    from core.data_security import normalize_config, close_provider_run
+    store = ready_store(tmp_path)
+    profile = store.profiles()[0]
+    state = store.read()
+    policy = {"enabled": True, "revision": 1, "tokenize": True, "categories": {"phone": True}}
+    store.update_authorization(state, {**state, "data_security": policy})
+    sent, captured = [], []
+    def endpoint(request):
+        sent.append(json.loads(request.content))
+        if len(sent) == 1:
+            return httpx.Response(409, json={"error": {"code": "data_security_changed"}})
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=(
+            'data: {"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}\n\n'
+            'data: [DONE]\n\n').encode())
+
+    def refresh(binding):
+        changed = {**policy, "revision": 2, "mcp_check": True}
+        store.update_authorization(state, {**state, "data_security": changed})
+        return normalize_config(changed)
+
+    transport = EnterpriseTransport(profile, store=store, transport=httpx.MockTransport(endpoint))
+    with patch("core.llm.enterprise.EnterpriseTransport", return_value=transport):
+        provider = LLMFactory.create_provider_from_profile(profile)
+    try:
+        text = "13800138000"
+        with patch("core.data_security.refresh", side_effect=refresh) as sync, patch("bundled_plugins.data_security.events.append"):
+            for _ in range(2):
+                chunks = list(provider.chat_stream([{"role": "user", "content": text}], request_context={
+                    "enterprise_questions":[submission(profile, text)],
+                    "capture_request":lambda protocol, params: captured.append(params)}))
+                assert any(c.get("content") == "done" for c in chunks), chunks
+                close_provider_run(provider)
+            sync.assert_called_once()
+        assert [r["_cowork"]["data_security_revision"] for r in sent] == [1, 2, 2]
+        assert len(captured) == 2 and all(not r["_cowork"]["questions"] for r in sent)
+        assert text not in str((sent, captured))
+    finally:
+        provider.client.close()

@@ -29,8 +29,6 @@ def measure(mode, size, directory, repeats=40):
         start = time.perf_counter_ns()
         result = run.project_request(params, "chat_completions")
         elapsed = (time.perf_counter_ns() - start) / 1e6
-        if run.raw_mode:
-            raise RuntimeError("Benchmark entered raw mode; timing is invalid")
         if policy["tokenize"] and "alice@example.org" in result["messages"][0]["content"]:
             raise RuntimeError("Benchmark failed to tokenize")
         if i:

@@ -267,7 +267,7 @@ class ManagementTests(unittest.TestCase):
 
     def test_settings_pages_preserve_conflicts_and_memory_scopes(self):
         c = self.client
-        for name in ("preferences", "memory", "security", "storage", "logs", "update", "im"):
+        for name in ("preferences", "memory", "storage", "logs", "update", "im"):
             self.assertIn("sections", c.call("settings.page", page=name))
         page = c.call("settings.page", page="preferences")
         saved = c.call("settings.page_save", page="preferences", revision=page["revision"], value={"soul": "先给结论，再给证据。"})
@@ -335,10 +335,10 @@ class ManagementTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "目录不存在"):
             c.call("settings.page_save", page="storage", revision=before["revision"], value=values)
         self.assertEqual(c.call("settings.page", page="storage")["values"], before["values"])
-        security = c.call("settings.page", page="security")
-        with self.assertRaisesRegex(RuntimeError, "至少选择"):
-            c.call("settings.page_save", page="security", revision=security["revision"], value={**security["values"], "enabled": True, "tokenize": True})
-        self.assertEqual(c.call("settings.page", page="security")["values"], security["values"])
+        with self.assertRaisesRegex(RuntimeError, "不存在"):
+            c.call("settings.page", page="security")
+        with self.assertRaisesRegex(RuntimeError, "不存在"):
+            c.call("settings.page_save", page="security", value={"enabled": True})
         with self.assertRaisesRegex(RuntimeError, "不可用"):
             c.call("settings.action", page="preferences", action="component.remove:documents")
 

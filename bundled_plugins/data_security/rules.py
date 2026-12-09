@@ -2,6 +2,9 @@
 import datetime
 import ipaddress
 import re
+from bisect import bisect_right
+
+from .compat import TOKEN
 
 VERSION = "1"
 PATTERNS = {
@@ -47,15 +50,28 @@ def valid(category, value):
     return True
 
 
-def matches(text, categories):
+def matches(text, categories, custom=()):
     spans = []
-    protected = [match.span() for match in re.finditer(r"\[\[CW:[^\]\n]{1,100}\]\]", text)]
+    protected = [match.span() for match in TOKEN.finditer(text)]
+    ends = [end for _, end in protected]
+
+    def overlaps_token(start, end):
+        index = bisect_right(ends, start)
+        return index < len(protected) and protected[index][0] < end
+
     for kind, pattern in PATTERNS.items():
         if not categories.get(kind):
             continue
         for match in pattern.finditer(text):
-            if not any(a <= match.start(1) < b for a, b in protected) and valid(kind, match[1]):
+            if not overlaps_token(*match.span(1)) and valid(kind, match[1]):
                 spans.append((*match.span(1), kind, match[1]))
+                if len(spans) > 10000:
+                    raise ValueError("match_limit")
+    for kind, pattern in custom:
+        for match in pattern.finditer(text):
+            start, end = match.span()
+            if start < end and not overlaps_token(start, end):
+                spans.append((start, end, kind, match.group(0)))
                 if len(spans) > 10000:
                     raise ValueError("match_limit")
     # Prefer the longest match at a position; never tokenize a substring twice.

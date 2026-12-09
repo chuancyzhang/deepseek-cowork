@@ -522,6 +522,28 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/v1/admin/models", json={}).status_code, 403)
         self.assertEqual(self.client.post("/api/v1/auth/logout", headers={**self.headers(), "Origin": "https://other.invalid"}).status_code, 403)
 
+    def test_data_security_policy_and_gateway(self):
+        admin = self.web_login()
+        model_id = self.model(admin["member"]["id"])
+        url = "/api/v1/admin/data-security"
+        self.assertFalse(self.client.get(url).json()["enabled"])
+        rule = {"enabled": True, "name": "工号", "pattern": "EMP-[0-9]{8}"}
+        data = {"enabled": True, "revision": 0, "tokenize": True, "custom_rules": [rule]}
+        saved = self.client.put(url, json=data, headers=self.headers())
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json(), self.client.get("/api/v1/me").json()["data_security"])
+        self.assertEqual(self.client.put(url, json=data, headers=self.headers()).status_code, 409)
+        preview = self.client.post(url+"/test", json={**rule, "text":"id EMP-12345678"}, headers=self.headers())
+        self.assertEqual(preview.json(), {"preview":"id [已脱敏]"})
+        body = self.submission()
+        path = f"/api/v1/gateway/models/{model_id}/chat/completions"
+        for revision, status in [(None, 426), (0, 409), (1, 200)]:
+            if revision is not None:
+                body["_cowork"]["data_security_revision"] = revision
+            response = self.client.post(path, json=body, headers=self.headers())
+            self.assertEqual(response.status_code, status, response.text)
+        self.assertNotIn("_cowork", self.requests[-1][1])
+
     def test_model_proxy_ignores_legacy_questions_without_rewriting_prefix(self):
         admin = self.web_login()
         model_id = self.model(admin["member"]["id"])

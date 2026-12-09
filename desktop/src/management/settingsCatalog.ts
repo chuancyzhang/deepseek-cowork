@@ -1,4 +1,4 @@
-import { Activity, BookOpen, Boxes, Folder, KeyRound, MessageSquare, Palette, Plug, Settings2, ShieldCheck } from 'lucide-react';
+import { Activity, BookOpen, Boxes, Folder, KeyRound, MessageSquare, Palette, Plug, Settings2 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
 type Page = { id: string; label: string; icon: LucideIcon; aliases?: string; fields?: [string,string,string?][] };
@@ -19,7 +19,6 @@ export const sections: {label:string; pages:Page[]}[] = [
   {label:'数据与安全',pages:[
     {id:'storage',label:'文件与存储',icon:Folder,fields:[['default_workspace','默认工作区','工作目录 文件夹'],['chat_workspace_root','独立聊天目录','工作目录'],['history_dir','聊天记录与记忆目录'],['data_dir','应用数据目录']]},
     {id:'variables',label:'变量与凭据',icon:KeyRound,fields:[['add_variable','添加变量','环境变量 敏感凭据']]},
-    {id:'security',label:'数据安全',icon:ShieldCheck,fields:[['enabled','启用数据安全','脱敏 令牌化'],['security.events','查看处理记录']]}
   ]},
   {label:'系统维护',pages:[
     {id:'diagnostics',label:'诊断与日志',icon:Activity},

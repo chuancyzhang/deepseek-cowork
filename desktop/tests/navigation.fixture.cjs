@@ -587,11 +587,16 @@ async function checkEnterpriseLogin() {
   window.webContents.send('cowork:events',[{event:'job',data:enterpriseLoginJob},{event:'job',data:enterpriseLoginJob}]);
   await until('document.querySelector(".enterprise-identity-row")?.textContent.includes("打开登录页")');
   assert.equal(openedBrowserUrls.length,1);
-  enterpriseLoginStatus={...enterpriseLoginStatus,member:{name:'测试成员'},expires_at:Date.now()/1000+3600};
+  enterpriseLoginStatus={...enterpriseLoginStatus,member:{name:'测试成员'},expires_at:Date.now()/1000+3600,
+    protection:{features:['Skill 本地风险检查','MCP 配置与工具描述检查','自动脱敏'],categories:['手机号','员工工号'],events:[]}};
   enterpriseLoginJob={...enterpriseLoginJob,status:'completed',result:enterpriseLoginStatus};
   window.webContents.send('cowork:events',[{event:'job',data:enterpriseLoginJob},{event:'enterprise_changed'}]);
   await until('document.querySelector(".enterprise-account")?.textContent.includes("测试成员")');
 
+  await until('document.querySelector(".enterprise-audit")?.textContent.includes("数据安全已启用")');
+  await read('document.querySelector(".enterprise-audit summary").click()');
+  assert.ok(await read('document.querySelector(".enterprise-audit").textContent.includes("员工工号")'));
+  await snap('enterprise-data-security');
   await openAccountMenu('settings');
   await until('!!document.querySelector(".settings-shell")');
   await clickText('.settings-nav button','回答偏好');
@@ -1033,7 +1038,7 @@ async function checkSettings() {
   await openAccountMenu('settings');
   window.setSize(1390,900);
   await until('document.querySelector(".appearance-design") && document.querySelector(".settings-nav").offsetWidth>0');
-  assert.equal(await read('document.querySelectorAll(".settings-nav button").length'),10);
+  assert.equal(await read('document.querySelectorAll(".settings-nav button").length'),9);
   await snap('settings-overview');
   await checkModelListScroll();
   for(const width of [799,800]) {
@@ -1218,12 +1223,7 @@ async function checkSettings() {
   await snap('settings-narrow');
   window.webContents.setZoomFactor(1);
   window.setSize(1390,650);
-  await search('启用数据安全');
-  await until('document.activeElement?.closest("[data-setting-anchor]")?.dataset.settingAnchor==="enabled"');
-  const scrollTop=await read('(()=>{const pane=document.querySelector(".settings-content");pane.scrollTop=pane.scrollHeight;return pane.scrollTop;})()');
-  assert.ok(scrollTop>0);
-  await clickText('.settings-nav button','数据安全');
-  assert.equal(await read('document.querySelector(".settings-content").scrollTop'),scrollTop);
+  assert.equal(await read('Array.from(document.querySelectorAll(".settings-nav button")).some(b=>b.textContent==="数据安全")'),false);
   for (const old of ['jobs','logs']) {
     await read('localStorage.setItem("management:tab:settings",'+JSON.stringify(old)+')');
     window.webContents.reload();

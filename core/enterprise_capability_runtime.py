@@ -50,8 +50,12 @@ class EnterpriseCapabilityRuntime:
                 key = selection_key(item["kind"], item["id"], self.binding)
                 if item["kind"] == "skill":
                     self.skills[key] = self._materialize_skill(key, item)
+                    from core.data_security import inspect_capability
+                    inspect_capability(config_manager, "skill", key, str(self.skills[key][0]))
                 elif item["kind"] == "mcp":
                     self.mcps[key] = self._mcp_configuration(key, item), item
+                    from core.data_security import inspect_capability
+                    inspect_capability(config_manager, "mcp", key, self.mcps[key][0])
         except Exception:
             self.close()
             raise

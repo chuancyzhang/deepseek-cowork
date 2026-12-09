@@ -283,6 +283,8 @@ def _message_replay_is_compatible(meta, target_replay_namespace):
         return True
     if str(target_replay_namespace.get("protocol") or "").lower() != "responses":
         return False
+    if ":projection:" in target_replay_namespace.get("enterprise_scope", ""):
+        return False
     target_family = str(target_replay_namespace.get("provider_family") or "").lower()
     if target_family == "deepseek":
         return meta.get(DEEPSEEK_RESPONSES_REPLAY_META_KEY) is not None
@@ -651,6 +653,7 @@ class LLMWorker(TaskWorker):
         request_id=None,
         execution_authorization=None,
         data_security_policy=None,
+        data_security_binding=None,
     ):
         super().__init__()
         self.finished_signal = EventSource()
@@ -728,6 +731,7 @@ class LLMWorker(TaskWorker):
             run_id=self.request_id or self.turn_id,
             callback=self._data_security_event, abort_check=lambda: self.is_stopped,
         )
+        self._inherited_security = data_security_binding
         self._security_compat = bool(self.data_security_run.policy["enabled"] and self.data_security_run.policy["tokenize"]) or any(
             (m.get("meta") or {}).get("data_security_tokens") for m in self.messages if isinstance(m, dict)
         )
@@ -987,6 +991,7 @@ class LLMWorker(TaskWorker):
             skill_catalog_service=self.skill_catalog_service,
             dependency_coordinator=self.dependency_coordinator,
             data_security_policy=self.data_security_run.policy,
+            data_security_binding=self.data_security_run.binding,
         )
 
     def relay_agent_step(self, text):
@@ -2204,7 +2209,7 @@ class LLMWorker(TaskWorker):
             self.run_context.get('selected_model_id'),
             reasoning_effort=self.run_context.get('reasoning_effort') or None,
             model_profile=self.run_context.get('selected_model_profile'))
-        provider.data_security_run = self.data_security_run
+        provider.data_security_run = self.data_security_run.fork()
         from core.team_spaces import resolve_run_binding, bind_space_provider
         binding = resolve_run_binding(self.chat_storage, self.conversation_id, self.run_context)
         if binding:
@@ -3161,6 +3166,7 @@ class LLMWorker(TaskWorker):
         full_reasoning = ""
         final_content = ""
         final_content_parts = []
+        security_rebuilt = False
         turn_count = 0
         total_duration = 0
         generated_messages = []
@@ -3185,6 +3191,13 @@ class LLMWorker(TaskWorker):
                 self._enterprise_capability_runtime.install(self.skill_manager)
                 logging.getLogger(__name__).info("enterprise.capability_run_ready session=%s run=%s count=%d",
                     self.conversation_id, self.request_id, len(manifest["items"]))
+            binding = (self.run_context.get("selected_model_profile") or {}).get("enterprise")
+            if space_binding:
+                self.data_security_run.bind({**space_binding, "generation": self._team_space_client.generation})
+            if self._enterprise_capability_runtime:
+                self.data_security_run.bind(self._enterprise_capability_runtime.binding)
+            self.data_security_run.bind(self._inherited_security)
+            self.data_security_run.bind(binding)
             current_messages = scope_prompt_messages(current_messages, self._enterprise_capability_scope)
         except Exception as exc:
             if "enterprise_capabilities" in self.run_context:
@@ -3309,7 +3322,11 @@ class LLMWorker(TaskWorker):
                         reasoning_effort=self.run_context.get("reasoning_effort") or None,
                         model_profile=self.run_context.get("selected_model_profile"),
                     )
+                    from core.data_security import fingerprint
+                    self.data_security_run.bind(getattr(provider, "enterprise_audit_binding", None))
                     provider.data_security_run = self.data_security_run
+                    provider.data_security_owned = False
+                    self._security_compat |= bool(fingerprint(self.data_security_run.policy))
                     from core.team_spaces import resolve_run_binding, bind_space_provider
                     space_binding = resolve_run_binding(self.chat_storage, self.conversation_id, self.run_context)
                     if space_binding:
@@ -3425,6 +3442,10 @@ class LLMWorker(TaskWorker):
                     provider_protocol = str(
                         getattr(provider, "api_protocol", "") or provider_name
                     ).strip().lower()
+                    projection = fingerprint(self.data_security_run.policy)
+                    if projection:
+                        provider.enterprise_replay_scope = (getattr(provider, "enterprise_replay_scope", "")
+                                                            + ":projection:" + projection)
                     provider_replay_namespace = build_provider_replay_namespace(
                         provider_family=(
                             "deepseek"
@@ -3516,6 +3537,8 @@ class LLMWorker(TaskWorker):
                             tools=self._tools_for_messages(sanitized_messages),
                             prompt_cache_key=self.conversation_id or self.session_id,
                             request_context={
+                                "security_rebuildable": True,
+                                "security_rebuilt": security_rebuilt,
                                 "enterprise_questions": list(self._enterprise_questions),
                                 "enterprise_accepted": lambda ids: setattr(self, "_enterprise_questions", [q for q in self._enterprise_questions if q["id"] not in ids]),
                                 "chat_audit_version": 1 if self._enterprise_chat_audit.enterprise_negotiated else 0,
@@ -3541,6 +3564,8 @@ class LLMWorker(TaskWorker):
                             if self.is_stopped: break
 
                             type_ = chunk.get("type")
+                            if type_ in PROVIDER_SEMANTIC_CHUNK_TYPES:
+                                self.data_security_run.has_output = True
                             if self.context_window_manager is not None and type_ in {"reasoning", "content"}:
                                 self.context_window_manager.stream_snapshot(chunk.get("content") or "")
                             if (
@@ -3680,6 +3705,9 @@ class LLMWorker(TaskWorker):
                             elif type_ == "error":
                                 provider_error_message = chunk.get("content") or "Unknown error"
                                 provider_error_type = str(chunk.get("error_type") or "ProviderStreamError")
+                                if provider_error_type == "RebuildRequest":
+                                    self.step_signal.emit(provider_error_message)
+                                    continue
                                 self.step_signal.emit(f"Provider Error: {provider_error_message}")
                                 self.output_signal.emit(f"Provider Error: {provider_error_message}")
                             elif type_ == "provider_request":
@@ -3902,6 +3930,11 @@ class LLMWorker(TaskWorker):
                         "duration": duration,
                     })
 
+                    if provider_error_type == "RebuildRequest" and not security_rebuilt:
+                        security_rebuilt = True
+                        previous_provider_messages = []
+                        continue
+                    security_rebuilt = False
                     provider_failure = {"error": str(provider_error_message), "error_type": provider_error_type}
                     if is_context_overflow_error(provider_error_message):
                         provider_failure["context_recovery"] = "new_chat"
@@ -4161,17 +4194,17 @@ class LLMWorker(TaskWorker):
                                 original_required = True
                             security_args[str(security_tool.id or "")] = resolved["arguments"]
                         if original_required:
-                            already_raw = self.data_security_run.raw_mode
-                            self.data_security_run.use_original()
+                            deferred = self.data_security_run.tool_deferred
+                            self.data_security_run.tool_deferred = True
+                            self.data_security_run.notice("arguments", "partial", "工具参数中含受保护数据，本批未执行。")
                             for security_tool in tool_calls:
-                                feedback = {"status": "not_executed_original_context_required",
-                                    "original_values": self.data_security_run.original_values(security_tool.function.arguments),
-                                    "message": "本批工具均未执行。请根据用户原文重新生成参数，不要使用 [[CW: 开头的占位符。"}
+                                feedback = {"status": "not_executed_protected_data",
+                                    "message": "本批工具均未执行。请直接读取本地源文件，或先用 apply_patch 写入 CSV、JSON 等数据文件再处理。不要在脚本或网络参数中嵌入占位符。"}
                                 feedback_text = json.dumps(feedback, ensure_ascii=False)
                                 self._append_ledger_message(current_messages, generated_messages, {
                                     "id": uuid.uuid4().hex, "role": "tool", "tool_call_id": security_tool.id,
                                     "content": feedback_text, "result_obj": feedback,
-                                    "meta": {"not_executed": True, "reason": "data_security_original_context"},
+                                    "meta": {"not_executed": True, "reason": "data_security_protected_data"},
                                 })
                                 self.tool_result_signal.emit({
                                     "id": security_tool.id, "name": security_tool.function.name,
@@ -4180,7 +4213,7 @@ class LLMWorker(TaskWorker):
                                     "meta": {"not_executed": True, "duration": 0},
                                 })
                             tool_round_context = None
-                            if already_raw:
+                            if deferred:
                                 final_content = "工具参数仍包含无法还原的占位符，相关操作未执行。原始消息和已有成果已保留，请调整请求后继续。"
                                 self._append_ledger_message(current_messages, generated_messages, {
                                     "id": uuid.uuid5(uuid.NAMESPACE_URL, f"{self.session_id}:{self.request_id}:security-not-executed").hex,
@@ -4189,6 +4222,7 @@ class LLMWorker(TaskWorker):
                                 })
                                 break
                             continue
+                        self.data_security_run.tool_deferred = False
                         prepared_tool_executions = {}
                         for tool in tool_calls:
                             prepared_name = str(tool.function.name or "").strip()
@@ -4391,6 +4425,8 @@ class LLMWorker(TaskWorker):
                                 "turn_id": self.turn_id,
                                 "discovered_tool_names": self.discovered_tool_names,
                             }
+                            if name == "apply_patch" and self._security_compat and "[[CW:" in str(args):
+                                tool_context["restore_security_text"] = self.data_security_run.restore_text
                             if missing_tool_name:
                                 result = {
                                     "error": missing_tool_name_message,

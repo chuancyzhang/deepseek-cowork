@@ -1,4 +1,7 @@
 """Identity-scoped adapters for connected libraries and enterprise spaces."""
+import logging
+import threading
+import time
 from pathlib import Path
 
 from core.enterprise_client import EnterpriseClient, EnterpriseLoginExpired, EnterpriseStore
@@ -27,6 +30,16 @@ class Connections:
         from core.enterprise_chat_audit import start_sync
         start_sync(self.enterprise.store)
         self.branding.start()
+        threading.Thread(target=self._sync_authorization, name="enterprise-startup", daemon=True).start()
+
+    def _sync_authorization(self):
+        try:
+            state = self.enterprise.store.read()
+            if state.get("member"):
+                self.enterprise.refresh(menu_generation=state["generation"],
+                    on_change=lambda models, member: self.s.publish({"event": "enterprise_changed"}))
+        except Exception as exc:
+            logging.getLogger(__name__).warning("enterprise.startup_sync_failed reason=%s", type(exc).__name__)
 
     def dispatch(self, method, p):
         action = method.split(".")[1]
@@ -196,6 +209,16 @@ class Connections:
             if action == "status":
                 from core.enterprise_chat_audit import pending_status
                 state = self.enterprise.store.connection_status()
+                policy = state.get("data_security") or {}
+                if policy.get("enabled") and state.get("member") and state.get("expires_at", 0) > time.time():
+                    from core.data_security import FEATURES, CATEGORIES, owner
+                    from bundled_plugins.data_security.events import read_recent
+                    state["protection"] = {
+                        "features": [label for key, label in FEATURES.items() if policy.get(key)],
+                        "categories": ([label for key, label in CATEGORIES.items() if policy.get("categories", {}).get(key)]
+                            + [r["name"] for r in policy.get("custom_rules", []) if r["enabled"]]) if policy.get("tokenize") else [],
+                        "events": [e for e in read_recent() if e.get("owner") == list(owner(state))]}
+                state.pop("data_security", None)
                 return {**state, "chat_audit_sync": pending_status(self.enterprise.store, state)} if state.get("member") else state
             if action == "capabilities":
                 from core.enterprise_capabilities import EnterpriseCapabilities

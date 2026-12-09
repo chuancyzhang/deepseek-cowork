@@ -50,6 +50,8 @@ def team_space_router(service, principal, read_json):
     async def model_policy(space_id: str, request: Request):
         actor = principal(request)["id"]
         payload = await read_json(request, 32768)
+        from .data_security import check_revision
+        check_revision(service.database, payload)
         if set(payload) - {"source", "model_id", "assets", "snapshots"}:
             raise PlatformError("invalid_policy_request", "模型策略核对不接收请求正文、凭据或私人任务信息。")
         return service.policy(actor, space_id, payload.get("source"), payload.get("model_id", ""),

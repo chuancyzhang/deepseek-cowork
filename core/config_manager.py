@@ -1664,14 +1664,6 @@ class ConfigManager:
             return True
         return bool(default_enabled)
 
-    def get_data_security(self):
-        from .data_security import read_config
-        return read_config(self)
-
-    def set_data_security(self, value):
-        from .data_security import validate_config
-        self.set("data_security", validate_config(value))
-
     def set_skill_enabled(self, skill_name, enabled, *, persist_strict=False):
         from .platform_capabilities import skill_unavailable_reason
         issue = skill_unavailable_reason(skill_name)

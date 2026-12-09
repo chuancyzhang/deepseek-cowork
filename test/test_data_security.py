@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from core.data_security import begin_run, normalize_config, validate_config, inspect_capability, recent_events
+from core.data_security import SecurityError, begin_run, normalize_config, validate_config, inspect_capability, recent_events
 
 
 def policy(**features):
@@ -69,7 +69,7 @@ assert os.listdir(sys.argv[1]) == []
         out = run.project_request(params, "chat_completions")
         self.assertEqual(params, original)
         self.assertEqual(out["messages"][0], original["messages"][0])
-        self.assertEqual(out["messages"][2], original["messages"][2])
+        self.assertEqual(out["messages"][2]["content"], out["messages"][3]["content"])
         self.assertEqual(out["tools"], original["tools"])
         self.assertEqual(out["extra_headers"], original["extra_headers"])
         self.assertNotIn("alice@example.org", out["messages"][1]["content"])
@@ -114,16 +114,19 @@ assert os.listdir(sys.argv[1]) == []
     def test_freeze_failure_and_cancel_leave_input_intact(self):
         config = {"data_security": policy(tokenize=True, categories={"phone": True})}
         run = begin_run(config, scope="a", data_dir=self.temp.name)
+        self.assertFalse(run.policy["enabled"])
+        run = begin_run(policy=config["data_security"], scope="a", data_dir=self.temp.name)
         config["data_security"]["categories"]["phone"] = False
         params = {"messages": [{"role": "user", "content": "13800138000"}]}
         self.assertNotEqual(run.project_request(params, "chat_completions"), params)
         failing = self.run_for("failure")
         with patch("bundled_plugins.data_security.vault.TokenVault.crypt", side_effect=OSError("do-not-log-secret")):
-            self.assertIs(failing.project_request(params, "chat_completions"), params)
-        self.assertTrue(failing.raw_mode)
+            with self.assertRaises(SecurityError):
+                failing.project_request(params, "chat_completions")
         self.assertNotIn("do-not-log-secret", json.dumps(recent_events()))
         cancelled = begin_run(policy=policy(tokenize=True, categories={"phone": True}), abort_check=lambda: True, data_dir=self.temp.name)
-        self.assertIs(cancelled.project_request(params, "chat_completions"), params)
+        with self.assertRaises(SecurityError):
+            cancelled.project_request(params, "chat_completions")
         self.assertIsNone(cancelled.plugin)
 
     def test_credentials_only_does_not_create_mapping_and_warns_without_modification(self):
@@ -145,9 +148,62 @@ assert os.listdir(sys.argv[1]) == []
         for name, args, trusted in [("text_file_read", {"path": token}, False), ("bash", {"command": token}, True),
                                      ("read_web_article", {"url": "[[CW:unknown]]"}, True)]:
             self.assertEqual(run.resolve_tool_arguments(name, args, trusted)["status"], "original_required")
-        run.use_original()
-        params = {"messages": [{"role": "user", "content": "alice@example.org"}]}
-        self.assertIs(run.project_request(params, "chat_completions"), params)
+        self.assertEqual(run.resolve_tool_arguments("read_web_article", {"url": token}, True)["status"], "original_required")
+        self.assertNotIn("alice@example.org", str(out))
+
+    def test_custom_rules_roundtrip_and_concurrent_delta(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from bundled_plugins.data_security.vault import TokenVault
+        rule = {"enabled": True, "id": "EMP-01", "pattern": "EMP-[0-9]{8}"}
+        run = self.run_for(custom_rules=[rule])
+        text = "EMP-12345678"
+        result = run.project_request({"input": [{"role":"assistant", "content":text, "reasoning_content":text}]}, "responses")
+        token = result["input"][0]["content"]
+        self.assertNotEqual(token, text)
+        self.assertEqual(run.restore_text(token), text)
+        self.assertEqual(result["input"][0]["reasoning_content"], text)
+        mixed = run.project_request({"input": [{"role": "assistant", "content": f"{token} {text}"}]}, "responses")
+        self.assertEqual(mixed["input"][0]["content"], f"{token} {token}")
+        vault = TokenVault("parallel", self.temp.name)
+        gate = Barrier(4)
+        def add(i):
+            with vault.transaction() as state:
+                state["values"][str(i)] = str(i)
+                gate.wait(timeout=10)
+        with ThreadPoolExecutor(4) as pool:
+            list(pool.map(add, range(4)))
+        self.assertEqual(vault.read(), {str(i):str(i) for i in range(4)})
+
+    def test_rule_change_rebuilds_only_before_visible_output(self):
+        from core.data_security import PolicyChanged, RebuildRequest, protected_stream
+        from types import SimpleNamespace
+        def rejected(attempt):
+            raise PolicyChanged()
+        for started, failure in [(False, RebuildRequest), (True, SecurityError)]:
+            run = self.run_for()
+            run.binding = {"generation": "one"}
+            run.has_output = started
+            with patch("core.data_security.refresh", return_value=normalize_config()) as sync:
+                with self.assertRaises(failure) as caught:
+                    list(protected_stream(SimpleNamespace(data_security_run=run), rejected, {"security_rebuildable":True})(0))
+                self.assertIs(type(caught.exception), failure)
+                sync.assert_called_once()
+
+    def test_patch_restores_data_only_after_parsing(self):
+        from core.apply_patch import apply_patch
+        run = self.run_for()
+        token = run.project_request({"messages":[{"role":"user","content":"13800138000"}]}, "chat_completions")["messages"][0]["content"]
+        patch_text = "*** Begin Patch\n*** Add File: list.csv\n+phone\n+" + token + "\n*** End Patch"
+        result = run.resolve_tool_arguments("apply_patch", {"patch":patch_text}, trusted=True)
+        self.assertEqual(result["status"], "complete")
+        self.assertNotIn("13800138000", str(result))
+        file = apply_patch(self.temp.name, patch_text, context={"restore_security_text":run.restore_text})
+        self.assertTrue(file["ok"], file)
+        self.assertIn("13800138000", (Path(self.temp.name)/"list.csv").read_text(encoding="utf8"))
+        for name in ("list.py", "list.js", "list.ps1"):
+            blocked = run.resolve_tool_arguments("apply_patch", {"patch":patch_text.replace("list.csv",name)}, trusted=True)
+            self.assertNotEqual(blocked["status"], "complete")
 
     def test_rules_validate_checksums_context_and_boundaries(self):
         from bundled_plugins.data_security.rules import matches, credential_count
@@ -188,13 +244,14 @@ assert os.listdir(sys.argv[1]) == []
         params = {"messages": [{"role": "user", "content": "alice@example.org"}]}
         run = self.run_for("missing")
         with patch("bundled_plugins.data_security.runtime.RequestPlugin", side_effect=ImportError("private source")):
-            self.assertIs(run.project_request(params, "chat_completions"), params)
-        self.assertTrue(run.raw_mode)
+            with self.assertRaises(SecurityError):
+                run.project_request(params, "chat_completions")
         self.assertIsNone(run.plugin)
         oversized = {"messages": [{"role": "user", "content": "alice@example.org"},
                                   {"role": "user", "content": "x" * (2 * 1024 * 1024 + 1)}]}
         run = self.run_for("oversized")
-        self.assertIs(run.project_request(oversized, "chat_completions"), oversized)
+        with self.assertRaises(SecurityError):
+            run.project_request(oversized, "chat_completions")
         self.assertEqual(run.plugin.vault.read(), {})
         self.assertEqual(run.plugin.cache, {})
 

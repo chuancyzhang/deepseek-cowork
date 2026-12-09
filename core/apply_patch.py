@@ -673,6 +673,9 @@ def apply_patch(workspace_dir, patch, *, context=None, confirm_delete=None, acti
     _emit_diagnostic(context, "start", started_at)
     try:
         operations = parse_patch(patch)
+        if "[[CW:" in patch and context.get("restore_security_text"):
+            from bundled_plugins.data_security.compat import restore_patch_data
+            restore_patch_data(operations, context["restore_security_text"])
         prepared, delete_paths = _prepare_patch(workspace_dir, operations, context, action)
         _emit_diagnostic(
             context,

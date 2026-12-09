@@ -11,6 +11,7 @@ export default function Enterprise(props: Props) {
   const {state,packageBrandName,statusFailure,failure,busy,job,signedIn,load,act,switchEnterprise,logout}=account;
   const company=packageBrandName || state?.connection?.platform_name || '企业账号';
   const member=state?.member;
+  useEffect(()=>{if(props.kind==='enterprise') void load();},[props.kind,load]);
   const login=account.activeAction==='login';
   const previous=state?.previous_connection;
   if (props.kind === 'team' && signedIn) return <TeamSpaces {...props}/>;
@@ -35,6 +36,14 @@ export default function Enterprise(props: Props) {
         </div>
       </section>
       : state && <ConnectionForm {...props} submit={async value => Boolean(await act('enterprise.bind', { connection: value }))} busy={busy}/>}
+    {signedIn && state?.protection && <section className="enterprise-audit">
+      <h3>数据安全已启用</h3>
+      <p>由企业统一管理。{state.protection.features.join('、')}</p>
+      {!!state.protection.categories.length && <details><summary>脱敏范围</summary>{state.protection.categories.join('、')}</details>}
+      <details><summary>处理记录</summary>{state.protection.events.length ? [...state.protection.events].reverse().map((e,i) =>
+        <p key={i}>{new Date(e.timestamp*1000).toLocaleString()}　{e.message}
+          {e.counts && ' 共 '+Object.values(e.counts).reduce((a,b)=>a+b,0)+' 项'}</p>) : <p>暂无处理记录</p>}</details>
+    </section>}
     {state?.connection && !previous && !state.connection_error && <div className="enterprise-audit">
       <p>个人资料保存在本机。支持聊天审计的企业中心按聊天保留最近一次符合规则的模型请求 30 天。</p>
       <details><summary>审计范围</summary>请求可能包含此前的对话文字。使用自配模型的企业任务按企业设置记录。</details>

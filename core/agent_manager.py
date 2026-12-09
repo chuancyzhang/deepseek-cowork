@@ -1013,6 +1013,8 @@ class AgentManagerRegistry:
                 self._managers[key] = manager
             else:
                 _log_agent_runtime("registry_reuse_manager", conversation_id=key)
+                if worker_factory is not None:
+                    manager.worker_factory = worker_factory
                 manager.update_runtime_context(
                     chat_storage=chat_storage,
                     config_manager=config_manager,

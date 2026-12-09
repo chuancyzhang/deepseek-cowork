@@ -27,7 +27,7 @@ allowed-tools: [document_read, document_render, document_copy, run_python_code, 
 
 ## 核对并交付
 
-1. 新建或实质性修改后，用 run_skill_script(skill_name="presentations", script_name="validate_pptx", args=["--input","成品.pptx"]) 重新打开并检查。按实际要求追加 "--expected-slides","1"、"--require-editable"、"--require-text","指定原文" 或 "--size-mm","宽","高"。路径相对当前工作区。读 stdout 中的页数、对象统计与问题。只改少量文字时重新打开核对即可。
+1. 新建或实质性修改后，用 run_skill_script(skill_name="presentations", script_name="validate_pptx", args=["--input","成品.pptx"]) 重新打开并检查。按实际要求追加 "--expected-slides","1"、"--require-editable"、"--require-text","指定原文" 或 "--size-mm","宽","高"。`--require-text` 只检查页面正文，演讲者备注用 document_read 核对。路径相对当前工作区。读 stdout 中的页数、对象统计与问题。只改少量文字时重新打开核对即可。
 2. 参考图还原用 document_render(review=false, pages="1", path=...)，再用 view_image 查看返回的页面图片，与原图逐项对照。只渲染不算看过。其他需要版式检查的任务用 document_render(review=true, constraints=...) 独立审图，优先改动页和复杂页。每批细节最多 4 页，续批沿用同一 renderer 和约束。overview 仅看跨页风格。无需默认重复执行两种审图。
 3. 检查中文换行、缺字、遮挡、图例和裁切。有明确问题才修正并复查受影响页，拥挤时优先调整布局。渲染不可用、模型不能看图或预算用完时，保留可打开的文件，说明实际检查范围、失败原因和未完成项。
 

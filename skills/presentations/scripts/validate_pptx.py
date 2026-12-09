@@ -35,7 +35,7 @@ def check_package(path):
 def bounds(shapes, x=0, y=0, sx=1, sy=1):
     """Map unrotated objects through the enclosing group transforms."""
     for shape in shapes:
-        if shape.rotation or shape.left is None or shape.width is None:
+        if shape.rotation or None in (shape.left, shape.top, shape.width, shape.height):
             continue
         left, top = x + sx * shape.left, y + sy * shape.top
         w, h = sx * shape.width, sy * shape.height
@@ -78,8 +78,11 @@ def validate(path, *, expected_slides=None, size_mm=None, required_text=(), requ
                 full_image |= area >= width * height * .9
             if x < -.01*width or y < -.01*height or x+w > 1.01*width or y+h > 1.01*height:
                 warnings.append(f"第 {number} 页 {shape.name} 超出页面，核对是否有意出血")
-        if require_editable and full_image and not (texts or tables or charts):
-            errors.append(f"第 {number} 页为整页图片，未找到可编辑文字、表格或图表")
+        if require_editable and full_image and not (tables or charts):
+            if texts == 0:
+                errors.append(f"第 {number} 页为整页图片，未找到可编辑文字、表格或图表")
+            elif texts <= 2:
+                warnings.append(f"第 {number} 页以整页图片为主，仅有 {texts} 个文本对象，请核对可编辑范围")
         pages.append(dict(page=number, texts=texts, pictures=pictures, tables=tables, charts=charts,
                           groups=sum(s.shape_type == MSO_SHAPE_TYPE.GROUP for s in slide.shapes)))
     errors.extend(f"页面未找到文字：{item}" for item in sorted(missing))

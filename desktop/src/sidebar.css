@@ -21,6 +21,18 @@
 }
 .sidebar .history-row > .row-more {width: 23px; padding-inline: 3px}
 .sidebar .completion-dot {width:6px; height:6px; flex:none; border-radius:50%; background:var(--link)}
+.sidebar .history-select > .completion-dot {
+  position: relative;
+  margin-inline: 4px;
+}
+.sidebar .history-select > .completion-dot::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  background: var(--link);
+  opacity: .12;
+}
 
 .sidebar-group-heading {
   display: flex;

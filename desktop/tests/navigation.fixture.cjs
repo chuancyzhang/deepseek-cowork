@@ -908,10 +908,14 @@ async function checkTaskNotifications(){
   focused=true;window.emit('focus');
   await snap('task-completion-sidebar','.sidebar [aria-label="最近"]',0);
   assert.ok(await read(second+'.querySelector(".completion-dot") !== null'));
+  assert.equal(await read(second+'.querySelector(".history-time")'),null);
+  const completionTitle=await read(second+'.querySelector(".completion-dot").title');
   taskBanners[0].emit('close',{reason:'timedOut'});
   taskBanners[0].emit('click');
   await until('document.querySelector(".title-button")?.textContent==="多工作区项目方案评估与设计" && !!document.getElementById("message-result")');
   await until(second+'.querySelector(".completion-dot") === null');
+  const updated=await read(second+'.querySelector(".history-time").title');
+  assert.ok(updated && completionTitle.includes(updated));
   await until('Math.abs(document.getElementById("message-result").getBoundingClientRect().top-document.querySelector(".message-scroll").getBoundingClientRect().top)<10');
   focused=false;
   runtime('final','second-run','completed');

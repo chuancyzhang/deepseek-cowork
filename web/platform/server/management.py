@@ -43,7 +43,7 @@ def model_view(model, *, admin=False):
     result = {"id": model.id, "name": model.name, "provider": model.provider, "protocol": model.protocol,
               "model_name": model.model_name, "options": model.options, "base_url": model.base_url, "revision": model.revision}
     if admin:
-        result.update(base_url=model.base_url, enabled=model.enabled, revision=model.revision, department_ids=model.department_ids,
+        result.update(available_to_all=model.available_to_all, base_url=model.base_url, enabled=model.enabled, revision=model.revision, department_ids=model.department_ids,
                       tested=model.tested_revision == model.revision, has_key=bool(model.secret))
     return result
 
@@ -197,16 +197,32 @@ class Management:
             db.execute(text("BEGIN IMMEDIATE"))
         return db.scalar(select(Platform).where(Platform.id == 1).with_for_update())
 
-    def set_default_model(self, model_id, actor):
+    def set_employee_models(self, payload, actor):
+        ids = payload.get("model_ids")
+        if not isinstance(ids, list) or not all(isinstance(key, str) for key in ids):
+            raise PlatformError("invalid_models", "请刷新模型页后配置全员模型。")
+        desired = set(ids)
+        default_id = payload.get("default_model_id")
+        if (desired and default_id not in ids) or (not desired and default_id != ""):
+            raise PlatformError("invalid_default", "请从全员可用模型中选择一个默认模型。")
         with self.database.transaction() as db:
             platform = self._lock_model_settings(db)
-            if model_id != "":
-                model = db.get(Model, model_id) if isinstance(model_id, str) else None
-                if not model or not model.enabled:
-                    raise PlatformError("invalid_default", "请选择已启用的企业模型。")
-            platform.default_model_id = model_id
-            self.database.audit(db, "model.default_changed", member_id=actor, target=model_id)
-            return {"default_model_id": model_id}
+            models = list(db.scalars(select(Model).where(Model.available_to_all | Model.id.in_(desired))))
+            current = sorted(m.id for m in models if m.available_to_all)
+            if payload.get("previous") != {"model_ids": current, "default_model_id": platform.default_model_id}:
+                raise PlatformError("conflict", "全员模型配置已变化，请刷新后核对。", 409)
+            if not desired.issubset(m.id for m in models if m.enabled):
+                raise PlatformError("invalid_models", "只能选择已启用的企业模型。")
+            for model in models:
+                shared = model.id in desired
+                if model.available_to_all != shared:
+                    model.available_to_all = shared
+                    event = "model.shared_with_all" if shared else "model.removed_from_all"
+                    self.database.audit(db, event, member_id=actor, target=model.id)
+            if platform.default_model_id != default_id:
+                platform.default_model_id = default_id
+                self.database.audit(db, "model.default_changed", member_id=actor, target=default_id)
+            return {"model_ids": sorted(desired), "default_model_id": default_id}
 
     def save_model(self, payload, actor, model_id=None):
         required = {"name", "provider", "protocol", "model_name", "base_url"}
@@ -250,16 +266,24 @@ class Management:
             model.enabled = bool(payload.get("enabled"))
             if model.enabled and model.tested_revision != model.revision:
                 raise PlatformError("test_required", "请先保存并测试实际调用，再启用模型。")
-            if not model.enabled and platform.default_model_id == model.id:
-                platform.default_model_id = ""
-                self.database.audit(db, "model.default_cleared", member_id=actor, target=model.id)
+            impact = ""
+            if not model.enabled and model.available_to_all:
+                model.available_to_all = False
+                self.database.audit(db, "model.removed_from_all", member_id=actor, target=model.id)
+                impact = "已移出全员可用范围。"
+                if platform.default_model_id == model.id:
+                    successor = db.scalar(select(Model).where(Model.enabled, Model.available_to_all)
+                                          .order_by(Model.name, Model.id).limit(1))
+                    platform.default_model_id = successor.id if successor else ""
+                    impact = f"企业默认已改为「{successor.name}」。" if successor else "企业默认已清空。"
+                    self.database.audit(db, "model.default_changed", member_id=actor, target=platform.default_model_id)
             db.flush()
             self.database.audit(db, "model.saved", member_id=actor, target=model.id)
-            return model_view(model, admin=True)
+            return {**model_view(model, admin=True), "scope_notice": impact}
 
     def models(self, member_id=None):
         with self.database.transaction() as db:
-            query = select(Model).order_by(Model.name)
+            query = select(Model).order_by(Model.name, Model.id)
             default_id = db.get(Platform, 1).default_model_id
             rows = available_models(db, member_id, enabled_only=True) if member_id else db.scalars(query)
             return [{**model_view(m, admin=not member_id), "enterprise_default": m.id == default_id} for m in rows]

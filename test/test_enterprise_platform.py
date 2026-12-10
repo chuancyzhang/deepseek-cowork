@@ -284,36 +284,72 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return item["id"]
 
-    def test_enterprise_default_for_new_employee_switch_and_disable(self):
+    def test_shared_models_for_new_employee_switch_remove_and_disable(self):
         owner = self.web_login()["member"]["id"]
-        first = self.model(owner)
-        second = self.model(owner)
+        first, second, third = (self.model(owner) for _ in range(3))
         path = "/api/v1/admin/models"
-        def set_default(model_id):
-            return self.client.put(path + "/default", headers=self.headers(), json={"default_model_id": model_id})
+        empty = {"model_ids": [], "default_model_id": ""}
+        def save(ids, default, previous):
+            return self.client.put(path + "/default", headers=self.headers(), json={
+                "model_ids": ids, "default_model_id": default, "previous": previous})
 
-        self.assertEqual(set_default(first).status_code, 200)
+        initial = save([first, second, third], second, empty)
+        self.assertEqual(initial.status_code, 200, initial.text)
         employee = self.desktop_login("new-employee")
         def profile():
             return self.client.get("/api/v1/me", headers=employee).json()
         def send(model_id):
             return self.client.post(f"/api/v1/gateway/models/{model_id}/chat/completions",
                                     headers=employee, json=self.submission())
+        def disable(model_id):
+            item = next(m for m in profile()["models"] if m["id"] == model_id)
+            return self.client.put(f"{path}/{model_id}", headers=self.headers(), json={**item, "enabled": False})
 
-        self.assertEqual(profile()["member"]["default_model_id"], first)
-        self.assertIn("OK", send(first).text)
-        self.assertEqual(set_default(second).status_code, 200)
-        self.assertEqual([m["id"] for m in profile()["models"]], [second])
-        self.assertEqual(send(first).status_code, 403)
+        self.assertEqual(profile()["member"]["default_model_id"], second)
+        for model_id in (first, second, third):
+            self.assertIn("OK", send(model_id).text)
+        switched = save([first, second, third], third, initial.json())
+        self.assertEqual(switched.status_code, 200)
+        self.assertEqual(profile()["member"]["default_model_id"], third)
         self.assertIn("OK", send(second).text)
-        saved = self.client.put(f"{path}/{second}", headers=self.headers(),
-                                json={**profile()["models"][0], "enabled": False})
-        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(save([], "", initial.json()).status_code, 409)
+        self.assertEqual(save([first], third, switched.json()).status_code, 400)
+        self.assertEqual(self.client.put(path + "/default", headers=self.headers(),
+                                        json={"default_model_id":first}).status_code, 400)
+        self.assertEqual(save([first, second], second, switched.json()).status_code, 200)
+        self.assertEqual(send(third).status_code, 403)
+        # The owner's separate grant survives removing the model from the company-wide set.
+        self.assertIn(third, [m["id"] for m in self.client.get("/api/v1/me").json()["models"]])
+        saved = disable(second)
+        self.assertIn("企业默认已改为", saved.json()["scope_notice"])
+        self.assertEqual(profile()["member"]["default_model_id"], first)
+        self.assertEqual(send(second).status_code, 403)
+        self.assertIn("企业默认已清空", disable(first).json()["scope_notice"])
         self.assertEqual(profile()["models"], [])
-        self.assertEqual(set_default(second).status_code, 400)
-        self.assertEqual(set_default(first).status_code, 200)
-        self.assertEqual(set_default("").status_code, 200)
+        self.assertEqual(save([second], second, empty).status_code, 400)
+        restored = self.client.put(f"{path}/{second}", headers=self.headers(), json={**saved.json(), "enabled": True})
+        self.assertEqual(restored.status_code, 200)
+        self.assertEqual(profile()["models"], [])
+        shared = save([second], second, empty)
+        self.assertEqual(save([], "", shared.json()).status_code, 200)
         self.assertEqual(profile()["member"]["default_model_id"], "")
+
+    def test_v9_migration_shares_only_the_existing_default(self):
+        from sqlalchemy import text
+        from web.platform.server.database import Platform
+        owner = self.web_login()["member"]["id"]
+        first, second = self.model(owner), self.model(owner)
+        with self.db.transaction() as db:
+            platform = db.get(Platform, 1)
+            platform.schema_version, platform.default_model_id = 9, first
+        with self.db.engine.begin() as db:
+            db.execute(text("ALTER TABLE models DROP COLUMN available_to_all"))
+        self.db.migrate(self.settings)
+        self.db.migrate(self.settings)
+        with self.db.transaction() as db:
+            self.assertTrue(db.get(Model, first).available_to_all)
+            self.assertFalse(db.get(Model, second).available_to_all)
+            self.assertEqual(db.get(Platform, 1).default_model_id, first)
 
     def test_model_grants_share_member_state_and_detect_stale_changes(self):
         owner_id = self.web_login()["member"]["id"]
@@ -1048,7 +1084,7 @@ class PlatformTests(unittest.TestCase):
         self.assertIsNone(self.client.get("/api/v1/client-releases/recommended").json()["release"])
         self.assertIsNone(self.client.get("/api/v1/client-releases/recommended?app_layout=electron").json()["release"])
         with self.db.transaction() as db:
-            self.assertEqual(db.get(Platform, 1).schema_version, 9)
+            self.assertEqual(db.get(Platform, 1).schema_version, 10)
             self.assertEqual(db.get(Platform, 1).catalog_revision, 1)
             self.assertIsNotNone(db.get(Member, actor))
             record = db.get(ClientRelease, release["id"])
@@ -1116,7 +1152,7 @@ class PlatformTests(unittest.TestCase):
             CapabilityVersion.__table__.drop(connection)
             Capability.__table__.drop(connection)
         self.db.migrate(self.settings)
-        self.assertEqual(self.client.get("/healthz").json()["schema_version"], 9)
+        self.assertEqual(self.client.get("/healthz").json()["schema_version"], 10)
         self.assertEqual(self.client.get("/api/v1/admin/capabilities").json()["items"], [])
         with self.db.transaction() as db:
             self.assertEqual(db.get(Platform, 1).catalog_revision, 2)

@@ -450,8 +450,8 @@ def create_app(settings=None, *, transport=None):
     @app.put("/api/v1/admin/models/default")
     async def set_default_model(request: Request):
         actor = principal(request, admin=True)
-        payload = await read_json(request, 2048)
-        return management.set_default_model(payload.get("default_model_id"), actor["id"])
+        payload = await read_json(request, 512 * 1024)
+        return management.set_employee_models(payload, actor["id"])
 
     @app.put("/api/v1/admin/models/{model_id}")
     async def update_model(model_id: str, request: Request):

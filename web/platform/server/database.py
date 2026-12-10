@@ -10,7 +10,7 @@ from sqlalchemy import Boolean, Float, Integer, JSON, String, Text, UniqueConstr
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 log = logging.getLogger(__name__)
 
 
@@ -160,6 +160,7 @@ class LoginSession(Base):
 
 
 class Model(Base):
+    available_to_all: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     department_ids: Mapped[list] = mapped_column(JSON, default=list)
     __tablename__ = "models"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
@@ -273,7 +274,7 @@ class Database:
                                                      Platform.public_url, Platform.config_version).where(Platform.id == 1)).mappings().first()
             if platform and platform["platform_id"] != settings.platform_id:
                 raise ValueError("数据库属于其他 platform_id；不得复用为新企业实例。")
-            if platform and platform["schema_version"] not in {1, 2, 3, 4, 5, 6, 7, 8, SCHEMA_VERSION}:
+            if platform and platform["schema_version"] not in {1, 2, 3, 4, 5, 6, 7, 8, 9, SCHEMA_VERSION}:
                 raise ValueError("数据库结构版本不兼容，需执行对应版本迁移。")
             Base.metadata.create_all(connection, tables=[t for t in Base.metadata.sorted_tables if t not in SPACE_TABLES])
             for table, column, definition in [
@@ -281,11 +282,19 @@ class Database:
                 ("platform", "default_model_id", "VARCHAR(32) NOT NULL DEFAULT ''"),
                 ("client_releases", "brand_snapshot", "JSON NOT NULL DEFAULT '{}'"),
                 ("members", "department_id", "VARCHAR(32) NOT NULL DEFAULT ''"),
+                ("models", "available_to_all", "BOOLEAN NOT NULL DEFAULT FALSE"),
                 ("models", "department_ids", "JSON NOT NULL DEFAULT '[]'"),
                 ("enterprise_capabilities", "department_ids", "JSON NOT NULL DEFAULT '[]'"),
             ]:
                 if column not in {c["name"] for c in inspect(connection).get_columns(table)}:
                     connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {definition}"))
+            if platform and platform["schema_version"] < 10:
+                default_id = connection.scalar(select(Platform.default_model_id).where(Platform.id == 1))
+                if default_id:
+                    migrated = connection.execute(update(Model).where(Model.id == default_id, Model.enabled)
+                                                  .values(available_to_all=True))
+                    if not migrated.rowcount:
+                        connection.execute(update(Platform).where(Platform.id == 1).values(default_model_id=""))
             if platform and platform["schema_version"] < 8 and settings.session_seconds is None:
                 # Preserve the implicit eight-hour policy of deployments upgraded from v7 or earlier.
                 connection.execute(update(Platform).where(Platform.id == 1, Platform.session_seconds.is_(None))

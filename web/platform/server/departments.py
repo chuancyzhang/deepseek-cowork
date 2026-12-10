@@ -1,7 +1,7 @@
 """Organization membership and inherited enterprise grants."""
 from sqlalchemy import select
 
-from .database import Department, Member, Model, ModelGrant, Platform
+from .database import Department, Member, Model, ModelGrant
 from .security import PlatformError
 
 
@@ -22,24 +22,21 @@ def checked_units(db, ids):
     return sorted(set(ids))
 
 
-def employee_default(db, member):
-    if member and member.enabled and member.provider_id != "__platform_admin__":
-        return db.get(Platform, 1).default_model_id
-    return ""
+def available_to_employee(member, model):
+    return model.available_to_all and member and member.enabled and member.provider_id != "__platform_admin__"
 
 
 def available_models(db, actor, *, enabled_only=False):
     direct = set(db.scalars(select(ModelGrant.model_id).where(ModelGrant.member_id == actor)))
     member = db.get(Member, actor)
-    direct.add(employee_default(db, member))
     units = ancestors(db, member)
     query = select(Model).order_by(Model.name)
     if enabled_only:
         query = query.where(Model.enabled)
-    return [m for m in db.scalars(query) if m.id in direct or units.intersection(m.department_ids)]
+    return [m for m in db.scalars(query) if available_to_employee(member, m) or m.id in direct or units.intersection(m.department_ids)]
 
 
 def model_allowed(db, member, model):
     return bool(model and model.enabled and member and member.enabled and
-                (model.id == employee_default(db, member) or db.get(ModelGrant, (member.id, model.id)) or
+                (available_to_employee(member, model) or db.get(ModelGrant, (member.id, model.id)) or
                  model.department_ids and ancestors(db, member).intersection(model.department_ids)))

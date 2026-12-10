@@ -393,7 +393,8 @@ def create_app(settings=None, *, transport=None):
             can_assign_admin = user["id"] == super_admin_id(db, settings, founder)
         models = management.models(user["id"])
         if user["default_model_id"] not in {m["id"] for m in models}:
-            user["default_model_id"] = models[0]["id"] if models else ""
+            user["default_model_id"] = next((m["id"] for m in models if m["enterprise_default"]),
+                                            models[0]["id"] if models else "")
         return {"member": user, "models": models, "platform_id": settings.platform_id,
                 "can_assign_admin": can_assign_admin, "data_security": data_security.policy(database),
                 "can_use_team_spaces": not founder or founder.member_id != user["id"], "chat_audit_version": 1}
@@ -445,6 +446,12 @@ def create_app(settings=None, *, transport=None):
     async def create_model(request: Request):
         actor = principal(request, admin=True)
         return management.save_model(await read_json(request, 65536), actor["id"])
+
+    @app.put("/api/v1/admin/models/default")
+    async def set_default_model(request: Request):
+        actor = principal(request, admin=True)
+        payload = await read_json(request, 2048)
+        return management.set_default_model(payload.get("default_model_id"), actor["id"])
 
     @app.put("/api/v1/admin/models/{model_id}")
     async def update_model(model_id: str, request: Request):

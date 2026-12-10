@@ -1,7 +1,7 @@
 """Organization membership and inherited enterprise grants."""
 from sqlalchemy import select
 
-from .database import Department, Member, Model, ModelGrant
+from .database import Department, Member, Model, ModelGrant, Platform
 from .security import PlatformError
 
 
@@ -22,9 +22,17 @@ def checked_units(db, ids):
     return sorted(set(ids))
 
 
+def employee_default(db, member):
+    if member and member.enabled and member.provider_id != "__platform_admin__":
+        return db.get(Platform, 1).default_model_id
+    return ""
+
+
 def available_models(db, actor, *, enabled_only=False):
     direct = set(db.scalars(select(ModelGrant.model_id).where(ModelGrant.member_id == actor)))
-    units = ancestors(db, db.get(Member, actor))
+    member = db.get(Member, actor)
+    direct.add(employee_default(db, member))
+    units = ancestors(db, member)
     query = select(Model).order_by(Model.name)
     if enabled_only:
         query = query.where(Model.enabled)
@@ -33,5 +41,5 @@ def available_models(db, actor, *, enabled_only=False):
 
 def model_allowed(db, member, model):
     return bool(model and model.enabled and member and member.enabled and
-                (db.get(ModelGrant, (member.id, model.id)) or
+                (model.id == employee_default(db, member) or db.get(ModelGrant, (member.id, model.id)) or
                  model.department_ids and ancestors(db, member).intersection(model.department_ids)))

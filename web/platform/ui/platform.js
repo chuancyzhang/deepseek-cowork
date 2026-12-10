@@ -300,8 +300,10 @@ async function renderMemberDetail(pane,member,source,models,panel,units){
     return;
   }
   const modelName=id=>models.find(model=>model.id===id)?.name||id;
-  const all=[...new Set([...member.model_ids,...member.inherited_model_ids])];
-  const summary=all.length?all.map(id=>modelName(id)+(member.inherited_model_ids.includes(id)?"（部门授权）":"")).join("、"):"尚未分配模型";
+  const defaultId=member.enabled && member.provider_id!=="__platform_admin__" && models.find(model=>model.enterprise_default)?.id;
+  const all=new Set([...member.model_ids,...member.inherited_model_ids]);
+  if(defaultId)all.add(defaultId);
+  const summary=[...all].map(id=>modelName(id)+(id===defaultId?"（企业默认）":member.inherited_model_ids.includes(id)?"（部门授权）":"")).join("、")||"尚未分配模型";
   pane.insertAdjacentHTML("beforeend",`<form class="member-filters admin-detail-section"><label>所属部门<select name="department_id"><option value="">未分部门</option>${departmentOptions(units,member.department_id)}</select></label><button>保存归属</button></form>`);
   const departmentForm=pane.querySelector("form");watchForm(departmentForm);
   departmentForm.onsubmit=e=>{e.preventDefault();action(()=>write(formData(departmentForm),"成员归属已保存。"));};
@@ -346,12 +348,38 @@ async function models(selectedId=new URLSearchParams(location.search).get("selec
     content.insertAdjacentHTML("beforeend", empty("还没有企业模型。"));
     return;
   }
+  const defaultModel = catalog.items.find(model => model.enterprise_default);
+  if (!assigning) {
+    const options = catalog.items.filter(model => model.enabled).map(model =>
+      `<option value="${esc(model.id)}" ${model.enterprise_default ? "selected" : ""}>${esc(model.name)}</option>`).join("");
+    content.insertAdjacentHTML("beforeend", `<form id="default-model-form" class="toolbar">
+      <label>企业默认模型<select name="default_model_id"><option value="">未设置</option>${options}</select></label>
+      <button type="submit" disabled>保存</button><span class="muted">所有登录员工均可使用所选模型。</span></form>`);
+    const form = content.querySelector("#default-model-form");
+    const save = form.querySelector("button");
+    form.onchange = () => {
+      dirty = form.elements.default_model_id.value !== (defaultModel?.id || "");
+      save.disabled = !dirty;
+    };
+    form.onsubmit = event => {
+      event.preventDefault();
+      action(async () => {
+        save.disabled = true;
+        try {
+          await api("/admin/models/default", {method:"PUT", body:{default_model_id:form.elements.default_model_id.value}});
+          dirty = false;
+          await render();
+          message("企业默认模型已保存。", "success");
+        } finally { save.disabled = false; }
+      });
+    };
+  }
   const employees = memberList.items.filter(member => member.provider_id !== "__platform_admin__");
   const modelCounts = new Map();
   for (const member of employees) {
     for (const id of new Set([...member.model_ids,...member.inherited_model_ids])) modelCounts.set(id, (modelCounts.get(id) || 0) + 1);
   }
-  const scope = id => modelCounts.has(id) ? modelCounts.get(id) + " 人" : "—";
+  const scope = id => id === defaultModel?.id ? "全员（企业默认）" : modelCounts.has(id) ? modelCounts.get(id) + " 人" : "—";
   const rows = '<div class="admin-list">' + adminColumns("名称", "状态", "使用范围") + catalog.items.map(model =>
     adminRow(modelSelection(model.id), model.id === selected.id, model.name,
       model.enabled ? "已启用" : model.tested ? "未启用" : "待测试", scope(model.id), model.enabled ? "ok" : "warn")
@@ -410,7 +438,7 @@ function modelGrants(id, employees, units, previousUnits){
 }
 function editModel(model){
   heading(model?"配置模型":"添加模型","",model?modelSelection(model.id):"/app/models");
-  content.insertAdjacentHTML("beforeend",`<form class="form" id="model-form"><div class="row"><label>显示名称<input required name="name" maxlength="128" value="${esc(model?.name)}"></label><label>模型标识<input required name="model_name" value="${esc(model?.model_name)}" placeholder="模型服务提供的模型 ID"></label></div><div class="row"><label>服务类型<select name="provider">${["openai","moonshot","anthropic"].map(v=>`<option value="${v}" ${model?.provider===v?"selected":""}>${{openai:"OpenAI 兼容",moonshot:"Moonshot / Kimi",anthropic:"Anthropic"}[v]}</option>`).join("")}</select></label><label>API 协议<select name="protocol">${["chat_completions","responses","anthropic"].map(v=>`<option value="${v}" ${model?.protocol===v?"selected":""}>${v}</option>`).join("")}</select></label></div><label>服务基础地址<input type="url" required name="base_url" placeholder="https://models.example.com/v1" value="${esc(model?.base_url)}"></label><label>服务密钥<input type="password" name="api_key" autocomplete="new-password" ${model?"":"required"} placeholder="${model?"留空保留现有密钥":"仅保存到中心"}"></label><details><summary>能力与高级参数</summary><textarea name="options" class="code">${esc(JSON.stringify(model?.options||{supports_vision:false,stream_usage_enabled:true},null,2))}</textarea></details><p class="help">配置变更后需重新测试，启用后才可供员工调用。</p><div class="actions-row"><button class="primary">保存配置</button><button type="button" id="test-model" ${model&&!dirty?"":"disabled"}>测试调用</button><button type="button" id="toggle-model" ${model?"":"disabled"}>${model?.enabled?"停用":"启用"}</button></div></form>`);
+  content.insertAdjacentHTML("beforeend",`<form class="form" id="model-form"><div class="row"><label>显示名称<input required name="name" maxlength="128" value="${esc(model?.name)}"></label><label>模型标识<input required name="model_name" value="${esc(model?.model_name)}" placeholder="模型服务提供的模型 ID"></label></div><div class="row"><label>服务类型<select name="provider">${["openai","moonshot","anthropic"].map(v=>`<option value="${v}" ${model?.provider===v?"selected":""}>${{openai:"OpenAI 兼容",moonshot:"Moonshot / Kimi",anthropic:"Anthropic"}[v]}</option>`).join("")}</select></label><label>API 协议<select name="protocol">${["chat_completions","responses","anthropic"].map(v=>`<option value="${v}" ${model?.protocol===v?"selected":""}>${v}</option>`).join("")}</select></label></div><label>服务基础地址<input type="url" required name="base_url" placeholder="https://models.example.com/v1" value="${esc(model?.base_url)}"></label><label>服务密钥<input type="password" name="api_key" autocomplete="new-password" ${model?"":"required"} placeholder="${model?"留空保留现有密钥":"仅保存到中心"}"></label><details><summary>能力与高级参数</summary><textarea name="options" class="code">${esc(JSON.stringify(model?.options||{supports_vision:false,stream_usage_enabled:true},null,2))}</textarea></details><p class="help">${model?.enterprise_default ? "保存配置或停用将解除企业默认。" : ""}配置变更后需重新测试，启用后才可供员工调用。</p><div class="actions-row"><button class="primary">保存配置</button><button type="button" id="test-model" ${model&&!dirty?"":"disabled"}>测试调用</button><button type="button" id="toggle-model" ${model?"":"disabled"}>${model?.enabled?"停用":"启用"}</button></div></form>`);
   const form=document.getElementById("model-form");watchForm(form);form.elements.provider.onchange=()=>{form.elements.protocol.value=form.elements.provider.value==="anthropic"?"anthropic":"chat_completions";dirty=true;};
   const payload=enabled=>{const v=formData(form);return {...v,options:JSON.parse(v.options),revision:model?.revision,enabled};};
   form.onsubmit=e=>{e.preventDefault();action(async()=>{model=await api("/admin/models"+(model?"/"+model.id:""),{method:model?"PUT":"POST",body:payload(false)});dirty=false;history.replaceState({}, "", base + "/app/models/" + encodeURIComponent(model.id));editModel(model);message("配置已保存，请测试实际调用。","success");});};
@@ -939,7 +967,7 @@ async function overview(){
   const chart=`<section class="usage"><h2>近七天模型调用</h2><div class="bars">${usage.items.map(d=>`<div title="${esc(d.day)} · ${d.requests} 次"><strong>${d.requests}</strong><svg aria-hidden="true" viewBox="0 0 36 74"><rect x="1" y="${72-Math.max(2,Math.round(70*d.requests/peak))}" width="34" height="${Math.max(2,Math.round(70*d.requests/peak))}" rx="3"/></svg><small>${esc(d.day.slice(5))}</small></div>`).join("")}</div></section>`;
   const enabledModels=models.items.filter(model=>model.enabled);
   const coverage=`<section><h2>企业模型覆盖率</h2>${enabledModels.map(model=>{
-    const count=employees.filter(m=>m.model_ids.includes(model.id)||m.inherited_model_ids.includes(model.id)).length;
+    const count=model.enterprise_default ? employees.length : employees.filter(m=>m.model_ids.includes(model.id)||m.inherited_model_ids.includes(model.id)).length;
     return `<div class="coverage"><a data-route href="${esc(base+modelSelection(model.id))}">${esc(model.name)}</a>
       <small>${count} / ${employees.length} 人</small><progress aria-label="${esc(model.name)}授权人数" max="${employees.length||1}" value="${count}"></progress></div>`;
   }).join("")||empty("暂无已启用的模型。")}</section>`;

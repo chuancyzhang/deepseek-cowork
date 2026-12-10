@@ -552,6 +552,33 @@ def test_submission_deduplicates_retry_but_new_input_and_identity_do_not(tmp_pat
     assert submission(profile, "question", previous=first)["id"] != first["id"]
 
 
+def test_new_desktop_follows_member_default_until_a_personal_model_is_configured(tmp_path):
+    from core.config_manager import ConfigManager
+    from core.desktop_service import DesktopService
+
+    with patch("core.config_manager.get_app_data_dir", return_value=str(tmp_path)), patch("core.config_manager.get_base_dir", return_value=str(tmp_path)):
+        config = ConfigManager()
+        personal = config.get_selected_model_id()
+        store = ready_store(tmp_path)
+        state = store.read()
+        member = {**state["member"], "default_model_id": "model-one"}
+        _, changed, _ = store.update_authorization(state, {"member": member, "models": state["models"]})
+        assert changed
+        media = SimpleNamespace(model_usage=lambda p: {"chat_supported": None}, connection_test=lambda p: None)
+        desktop = SimpleNamespace(config=config, media=media)
+        def selected():
+            return DesktopService.chat_model_settings(desktop)["selected_model_id"]
+        assert selected() == store.profiles()[0]["id"]
+        assert ConfigManager().get_selected_model_id() == personal
+        channels = config.get_model_channels()
+        channel = next(c for c in channels if any(m["id"] == personal for m in c["models"]))
+        channel["api_key"] = "fixture-only"
+        config.set_model_channels(channels, personal)
+        assert selected() == personal
+        store.write({"connection": CONNECTION, "generation": "logged-out"})
+        assert selected() == personal
+
+
 def test_config_manager_keeps_personal_models_and_does_not_fallback(tmp_path):
     from core.config_manager import ConfigManager
     with patch("core.config_manager.get_app_data_dir", return_value=str(tmp_path)), patch("core.config_manager.get_base_dir", return_value=str(tmp_path)):

@@ -150,13 +150,23 @@ class DesktopService:
             raise RuntimeError(result.get("error") or "后台操作失败。")
         return result
 
+    def chat_model_settings(self):
+        models = []
+        enterprise_default = ""
+        for profile in self.config.iter_model_profiles():
+            usage = self.media.model_usage(profile)
+            models.append({key: profile.get(key) for key in ("id", "display_name", "model_name", "channel_id", "channel_display_name", "provider_type", "base_url", "reasoning_effort", "reasoning_efforts")}
+                          | {"configured": bool(profile.get("api_key")), "label": self.config.get_model_label(profile["id"]), "connection_test": self.media.connection_test(profile), **usage})
+            if profile.get("member_default") and usage["chat_supported"] is not False:
+                enterprise_default = profile["id"]
+        selected = self.config.get_selected_model_id()
+        if enterprise_default and not any(m["id"] == selected and m["configured"] and m["chat_supported"] is not False for m in models):
+            selected = enterprise_default
+        return {"models": models, "selected_model_id": selected}
+
     def public_settings(self):
         from core.long_context import desktop_policy
-        models = []
-        for profile in self.config.iter_model_profiles():
-            models.append({key: profile.get(key) for key in ("id", "display_name", "model_name", "channel_id", "channel_display_name", "provider_type", "base_url", "reasoning_effort", "reasoning_efforts")}
-                          | {"configured": bool(profile.get("api_key")), "label": self.config.get_model_label(profile["id"]), "connection_test": self.media.connection_test(profile), **self.media.model_usage(profile)})
-        return {"models": models, "selected_model_id": self.config.get_selected_model_id(),
+        return {**self.chat_model_settings(),
                 "god_mode": self.config.get_god_mode(), "theme": self.management.themes.load_appearance()["mode"],
                 "data_dir": self.config.data_dir, "projects": self.config.get_projects(),
                 "project_workspace_root": self.config.get_project_workspace_root(),

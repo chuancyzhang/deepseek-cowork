@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import time
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 
 from .config import service_url
 from .database import DatabaseAccount, Department, LocalAdministrator, LoginSession, Member, Model, ModelGrant, ModelUsageDay, Platform
@@ -192,6 +192,22 @@ class Management:
             self.database.audit(db, "member.updated", member_id=actor, target=member_id)
             return member_view(member)
 
+    def _lock_model_settings(self, db):
+        if db.get_bind().dialect.name == "sqlite":
+            db.execute(text("BEGIN IMMEDIATE"))
+        return db.scalar(select(Platform).where(Platform.id == 1).with_for_update())
+
+    def set_default_model(self, model_id, actor):
+        with self.database.transaction() as db:
+            platform = self._lock_model_settings(db)
+            if model_id != "":
+                model = db.get(Model, model_id) if isinstance(model_id, str) else None
+                if not model or not model.enabled:
+                    raise PlatformError("invalid_default", "请选择已启用的企业模型。")
+            platform.default_model_id = model_id
+            self.database.audit(db, "model.default_changed", member_id=actor, target=model_id)
+            return {"default_model_id": model_id}
+
     def save_model(self, payload, actor, model_id=None):
         required = {"name", "provider", "protocol", "model_name", "base_url"}
         if not required <= set(payload):
@@ -211,6 +227,7 @@ class Management:
             raise PlatformError("invalid_options", "Anthropic 认证方式无效。")
         address = service_url(payload["base_url"], allow_local_http=self.settings.development, allow_http=self.settings.allow_model_http)
         with self.database.transaction() as db:
+            platform = self._lock_model_settings(db)
             model = db.get(Model, model_id) if model_id else None
             if model_id and model is None:
                 raise PlatformError("not_found", "模型不存在。", 404)
@@ -233,6 +250,9 @@ class Management:
             model.enabled = bool(payload.get("enabled"))
             if model.enabled and model.tested_revision != model.revision:
                 raise PlatformError("test_required", "请先保存并测试实际调用，再启用模型。")
+            if not model.enabled and platform.default_model_id == model.id:
+                platform.default_model_id = ""
+                self.database.audit(db, "model.default_cleared", member_id=actor, target=model.id)
             db.flush()
             self.database.audit(db, "model.saved", member_id=actor, target=model.id)
             return model_view(model, admin=True)
@@ -240,9 +260,9 @@ class Management:
     def models(self, member_id=None):
         with self.database.transaction() as db:
             query = select(Model).order_by(Model.name)
-            if member_id:
-                return [model_view(m) for m in available_models(db, member_id, enabled_only=True)]
-            return [model_view(m, admin=not member_id) for m in db.scalars(query)]
+            default_id = db.get(Platform, 1).default_model_id
+            rows = available_models(db, member_id, enabled_only=True) if member_id else db.scalars(query)
+            return [{**model_view(m, admin=not member_id), "enterprise_default": m.id == default_id} for m in rows]
 
     def update_model_grants(self, model_id, payload, actor):
         from .database import Platform
@@ -309,5 +329,5 @@ class Management:
         with self.database.transaction() as db:
             member, model = db.get(Member, member_id), db.get(Model, model_id)
             if not model_allowed(db, member, model):
-                raise PlatformError("model_forbidden", "当前账号未获此模型授权，或模型已停用。", 403)
+                raise PlatformError("model_forbidden", "当前企业模型未获授权或已停用，请重新选择对话模型。", 403)
             return {**model_view(model, admin=True), "api_key": self.vault.open(model.secret)["api_key"]}

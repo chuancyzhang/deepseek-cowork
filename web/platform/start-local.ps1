@@ -1,6 +1,6 @@
 param([switch]$VerifyOnly)
 $ErrorActionPreference = 'Stop'
-$expectedDatabaseSchema = 8
+$expectedDatabaseSchema = 9
 Set-Location -LiteralPath $PSScriptRoot
 docker info --format '{{.OSType}}' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Start Docker Desktop with Linux containers first.' }

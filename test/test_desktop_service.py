@@ -744,6 +744,7 @@ class DesktopIntegrationTests(unittest.TestCase):
         result = self.client.wait_run(first["id"])
         self.assertEqual(result["id"], first["id"])
         self.assertEqual(result["title"], "普通验证")
+        self.assertEqual(result["meta"]["selected_model_id"], self.model_id)
         self.assertEqual(result["meta"]["workspace_dir"], first["meta"]["workspace_dir"])
         self.assertEqual(result["run"]["status"], "completed", result["run"])
         self.assertEqual(sum(m["id"] == params["message_id"] for m in result["messages"]), 1)

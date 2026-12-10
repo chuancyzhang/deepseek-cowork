@@ -284,6 +284,37 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return item["id"]
 
+    def test_enterprise_default_for_new_employee_switch_and_disable(self):
+        owner = self.web_login()["member"]["id"]
+        first = self.model(owner)
+        second = self.model(owner)
+        path = "/api/v1/admin/models"
+        def set_default(model_id):
+            return self.client.put(path + "/default", headers=self.headers(), json={"default_model_id": model_id})
+
+        self.assertEqual(set_default(first).status_code, 200)
+        employee = self.desktop_login("new-employee")
+        def profile():
+            return self.client.get("/api/v1/me", headers=employee).json()
+        def send(model_id):
+            return self.client.post(f"/api/v1/gateway/models/{model_id}/chat/completions",
+                                    headers=employee, json=self.submission())
+
+        self.assertEqual(profile()["member"]["default_model_id"], first)
+        self.assertIn("OK", send(first).text)
+        self.assertEqual(set_default(second).status_code, 200)
+        self.assertEqual([m["id"] for m in profile()["models"]], [second])
+        self.assertEqual(send(first).status_code, 403)
+        self.assertIn("OK", send(second).text)
+        saved = self.client.put(f"{path}/{second}", headers=self.headers(),
+                                json={**profile()["models"][0], "enabled": False})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(profile()["models"], [])
+        self.assertEqual(set_default(second).status_code, 400)
+        self.assertEqual(set_default(first).status_code, 200)
+        self.assertEqual(set_default("").status_code, 200)
+        self.assertEqual(profile()["member"]["default_model_id"], "")
+
     def test_model_grants_share_member_state_and_detect_stale_changes(self):
         owner_id = self.web_login()["member"]["id"]
         first_token = self.desktop_login("model-staff-one")
@@ -1017,7 +1048,7 @@ class PlatformTests(unittest.TestCase):
         self.assertIsNone(self.client.get("/api/v1/client-releases/recommended").json()["release"])
         self.assertIsNone(self.client.get("/api/v1/client-releases/recommended?app_layout=electron").json()["release"])
         with self.db.transaction() as db:
-            self.assertEqual(db.get(Platform, 1).schema_version, 8)
+            self.assertEqual(db.get(Platform, 1).schema_version, 9)
             self.assertEqual(db.get(Platform, 1).catalog_revision, 1)
             self.assertIsNotNone(db.get(Member, actor))
             record = db.get(ClientRelease, release["id"])
@@ -1085,7 +1116,7 @@ class PlatformTests(unittest.TestCase):
             CapabilityVersion.__table__.drop(connection)
             Capability.__table__.drop(connection)
         self.db.migrate(self.settings)
-        self.assertEqual(self.client.get("/healthz").json()["schema_version"], 8)
+        self.assertEqual(self.client.get("/healthz").json()["schema_version"], 9)
         self.assertEqual(self.client.get("/api/v1/admin/capabilities").json()["items"], [])
         with self.db.transaction() as db:
             self.assertEqual(db.get(Platform, 1).catalog_revision, 2)

@@ -253,7 +253,7 @@ class DesktopStore:
                    "status": "queued", "payload": raw, "created_at": now, "updated_at": now, "error": ""}
             operation = {"kind": "submission", "run": run, "message": message, "position": position,
                          "title": payload["display_text"][:32] or "附件任务", "retained": retained, "meta": meta,
-                         "undo": undo, "draft_revision": payload.get("draft_revision")}
+                         "undo": undo, "draft_revision": payload.get("draft_revision"), "model_id": payload.get("model_id")}
             if journal:
                 journal.stage(operation)
             else:
@@ -268,6 +268,9 @@ class DesktopStore:
             storage._invalidate_context_for_rewrite(db, cid, operation["retained"])
             storage._replace_messages_in_connection(db, cid, operation["retained"])
             db.execute("UPDATE conversations SET meta=? WHERE id=?", (json.dumps(operation["meta"], ensure_ascii=False), cid))
+        if operation.get("model_id"):
+            db.execute("""UPDATE conversations SET meta=json_set(meta, '$.selected_model_id', ?)
+                WHERE id=? AND COALESCE(json_extract(meta, '$.selected_model_id'), '')=''""", (operation["model_id"], cid))
         db.execute("""UPDATE conversations SET meta=json_set(meta, '$.sidebar_visibility', 'visible')
             WHERE id=? AND json_extract(meta, '$.sidebar_visibility')='schedule_only'
             AND COALESCE(json_extract(meta, '$.automation_initial_run_id'), '') != ?""", (cid, run["id"]))

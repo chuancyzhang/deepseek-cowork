@@ -10,7 +10,7 @@ from sqlalchemy import Boolean, Float, Integer, JSON, String, Text, UniqueConstr
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 log = logging.getLogger(__name__)
 
 
@@ -30,6 +30,7 @@ class Platform(Base):
     public_url: Mapped[str] = mapped_column(Text)
     config_version: Mapped[int] = mapped_column(default=1)
     session_seconds: Mapped[int | None] = mapped_column(Integer)
+    default_model_id: Mapped[str] = mapped_column(String(32), default="", server_default="")
     catalog_revision: Mapped[int] = mapped_column(default=0)
     schema_version: Mapped[int] = mapped_column(default=1)
 
@@ -272,11 +273,12 @@ class Database:
                                                      Platform.public_url, Platform.config_version).where(Platform.id == 1)).mappings().first()
             if platform and platform["platform_id"] != settings.platform_id:
                 raise ValueError("数据库属于其他 platform_id；不得复用为新企业实例。")
-            if platform and platform["schema_version"] not in {1, 2, 3, 4, 5, 6, 7, SCHEMA_VERSION}:
+            if platform and platform["schema_version"] not in {1, 2, 3, 4, 5, 6, 7, 8, SCHEMA_VERSION}:
                 raise ValueError("数据库结构版本不兼容，需执行对应版本迁移。")
             Base.metadata.create_all(connection, tables=[t for t in Base.metadata.sorted_tables if t not in SPACE_TABLES])
             for table, column, definition in [
                 ("platform", "session_seconds", "INTEGER"),
+                ("platform", "default_model_id", "VARCHAR(32) NOT NULL DEFAULT ''"),
                 ("client_releases", "brand_snapshot", "JSON NOT NULL DEFAULT '{}'"),
                 ("members", "department_id", "VARCHAR(32) NOT NULL DEFAULT ''"),
                 ("models", "department_ids", "JSON NOT NULL DEFAULT '[]'"),

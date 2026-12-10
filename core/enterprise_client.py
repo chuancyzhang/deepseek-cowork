@@ -164,7 +164,9 @@ class EnterpriseStore:
             if updated != current:
                 db.execute("UPDATE connection SET public=? WHERE id=1", (json.dumps(updated, ensure_ascii=False),))
             account_changed = current.get("member") != updated["member"] or previous != policy
-            return updated, current.get("models", []) != updated["models"], account_changed
+            models_changed = (current.get("models", []) != updated["models"] or
+                              current["member"].get("default_model_id") != updated["member"].get("default_model_id"))
+            return updated, models_changed, account_changed
 
     def connection(self):
         status = self.connection_status()
@@ -195,6 +197,7 @@ class EnterpriseStore:
         return [{**m.get("options", {}), "id": MODEL_PREFIX + connection["platform_id"] + ":" + m["id"],
                  "display_name": m["name"], "model_name": m["model_name"], "provider": m["provider"],
                  "provider_type": m["provider"], "channel_id": MODEL_PREFIX + connection["platform_id"],
+                 "member_default": m["id"] == state["member"].get("default_model_id"),
                  "provider_display_name": connection["platform_name"], "channel_display_name": connection["platform_name"] + " · 企业",
                  "base_url": m["base_url"], "api_protocol": m["protocol"], "api_key": "enterprise-session",
                  "enterprise": {**binding, "model_id": m["id"], "model_revision": m.get("revision", 1)}} for m in state.get("models", [])]

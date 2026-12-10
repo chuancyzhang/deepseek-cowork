@@ -163,9 +163,10 @@ class EnterpriseStore:
                        "chat_audit_version": me.get("chat_audit_version", 0)}
             if updated != current:
                 db.execute("UPDATE connection SET public=? WHERE id=1", (json.dumps(updated, ensure_ascii=False),))
-            account_changed = current.get("member") != updated["member"] or previous != policy
+            previous_member = current.get("member") or {}
+            account_changed = previous_member != updated["member"] or previous != policy
             models_changed = (current.get("models", []) != updated["models"] or
-                              current["member"].get("default_model_id") != updated["member"].get("default_model_id"))
+                              previous_member.get("default_model_id") != updated["member"].get("default_model_id"))
             return updated, models_changed, account_changed
 
     def connection(self):

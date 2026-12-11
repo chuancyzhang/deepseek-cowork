@@ -375,6 +375,21 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertEqual(summaries[project_chat["id"]]["meta"]["workspace_dir"], str(workspace.resolve()))
         self.assertEqual(self.client.call("app.bootstrap")["sidebar"], pinned)
 
+        call = self.client.call
+        other = uuid.uuid4().hex
+        call("sidebar.create_group", group_id=other, name="其他")
+        call("sidebar.rename_group", group_id=group_id, name=" 本周 ")
+        ordered = call("sidebar.reorder_group", group_id=group_id, direction="down")
+        self.assertEqual(ordered["value"]["groups"], [{"id": other, "name": "其他"}, {"id": group_id, "name": "本周"}])
+        deleted = call("sidebar.delete_group", group_id=group_id)["value"]
+        self.assertEqual(deleted["groups"], [{"id": other, "name": "其他"}])
+        self.assertNotIn(project_chat["id"], deleted["chats"])
+        placement, = deleted["projects"].values()
+        self.assertNotIn("group_id", placement)
+        self.assertGreater(placement["pinned_at"], 0)
+        self.assertEqual(call("conversation.get", conversation_id=project_chat["id"])["meta"]["workspace_dir"],
+                         str(workspace.resolve()))
+
     def test_project_save_accepts_a_name_or_an_existing_folder(self):
         root = Path(self.client.call("settings.get")["project_workspace_root"])
         created = self.client.call("project.save", name="运营资料")

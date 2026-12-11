@@ -36,11 +36,12 @@
 
 .sidebar-group-heading {
   display: flex;
+  align-items: center;
   border-radius: 7px;
 }
-.sidebar-group-heading > button {
+.sidebar-group-heading > button:first-child {
   min-width: 0;
-  width: 100%;
+  flex: 1;
   min-height: 36px;
   padding: 6px;
   justify-content: flex-start;
@@ -64,6 +65,7 @@
   .sidebar-section-actions:has([aria-expanded="true"]) {opacity: 1}
 }
 .sidebar-group-members > .history-row .history-select {padding-inline-start: 25px}
+.sidebar .batch-actions .primary {min-width: 0; overflow-wrap: anywhere}
 .sidebar-group-form {padding: 3px 2px 7px}
 .sidebar-group-form > div {display: flex; align-items: center; gap: 2px}
 .sidebar-group-form input {width: 100%; min-width: 0; flex: 1; padding: 5px 7px; font-size: 13px}
@@ -71,9 +73,9 @@
 .sidebar-group-form p {margin: 5px 3px; overflow-wrap: anywhere}
 .sidebar .project-heading {border-radius: 7px}
 .sidebar .project-heading:hover,
-.sidebar :is(.project-heading, .history-row):has([data-sidebar-more][aria-expanded="true"]) {background: var(--hover)}
+.sidebar :is(.project-heading, .history-row, .sidebar-group-heading):has([data-sidebar-more][aria-expanded="true"]) {background: var(--hover)}
 .sidebar .project-new-chat {opacity: 0; flex-shrink: 0}
-.sidebar :is(.project-heading, .history-row):is(:hover, :focus-within) > :is(.row-more, .project-new-chat),
+.sidebar :is(.project-heading, .history-row, .sidebar-group-heading):is(:hover, :focus-within) > :is(.row-more, .project-new-chat),
 .sidebar .project-heading:has([data-sidebar-more][aria-expanded="true"]) > .project-new-chat,
 .sidebar .project-new-chat[aria-busy="true"],
 .sidebar .row-more[aria-expanded="true"] {opacity: 1}

@@ -606,8 +606,9 @@ export function useWorkbenchController() {
       if (target && pendingReveal.current === target && selectedId.current === id) setReadyToReveal(target);
     } catch (failure) { pendingReveal.current = null; error((failure as Error).message); } finally { setLoading(false); }
   }
-  async function newConversation(workspace?: string, homeSource?: string) {
-    const fromSameHome = () => homeSource === undefined || (
+  async function newConversation(workspace?: string, homeSource?: string, groupId?: string) {
+    const origin = selectedId.current;
+    const fromSameHome = () => homeSource === undefined ? (!groupId || selectedId.current === origin) : (
       selectedId.current === homeSource && host.get('navigation:route', 'chat') === 'chat' &&
       !host.get(host.sessionKey('sending', homeSource), false) && !isActive(conversationAt(host, homeSource)?.run?.status)
     );
@@ -617,11 +618,17 @@ export function useWorkbenchController() {
     if (!fromSameHome()) return;
     const sourceId = selectedId.current;
     const blank = stateRef.current.current;
-    if (blank && !blank.meta.workspace_roots?.length && !blank.meta.creation_session && homeSource === undefined && !workspace && !blank.has_messages && !blank.messages?.length && !drafts.get(blank.id).pending && !blank.meta.manual_title && !blank.meta.has_file_changes && !blank.meta.conversation_agent && !blank.meta.selected_skill_names?.length && !blank.meta.knowledge_refs?.length && !blank.meta.conversation_refs?.length && blank.meta.mode !== 'grilling' && !editorsRef.current.length && !isActive(blank.run?.status)) {
+    const sourceGroup = sidebarSnapshot?.value.chats[sourceId];
+    const destinationGroup = groupId ?? (homeSource !== undefined ? sourceGroup : undefined);
+    if (destinationGroup === sourceGroup && blank && !blank.meta.workspace_roots?.length && !blank.meta.creation_session && homeSource === undefined && !workspace && !blank.has_messages && !blank.messages?.length && !drafts.get(blank.id).pending && !blank.meta.manual_title && !blank.meta.has_file_changes && !blank.meta.conversation_agent && !blank.meta.selected_skill_names?.length && !blank.meta.knowledge_refs?.length && !blank.meta.conversation_refs?.length && blank.meta.mode !== 'grilling' && !editorsRef.current.length && !isActive(blank.run?.status)) {
       setRoute('chat'); composer.current?.focus(); return blank;
     }
     const value = await call<Conversation>('conversation.create',
       homeSource !== undefined && workspace ? {project_path: workspace} : {workspace_dir: workspace});
+    if (destinationGroup) {
+      if (!fromSameHome()) return;
+      await changeSidebar('sidebar.move', {entry: {kind: 'chat', id: value.id}, group_id: destinationGroup});
+    }
     if (!fromSameHome()) return;
     await drafts.carry(sourceId, value.id, async input => {
       const copied = input.attachments.length ? await call<Attachment[]>('workspace.attach', {

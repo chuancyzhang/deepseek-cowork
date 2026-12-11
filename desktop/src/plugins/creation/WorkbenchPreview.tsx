@@ -74,7 +74,7 @@ export function WorkbenchPreview({theme, page = '对话', scope, picking = false
   function toggleUsage() { if (usageView) closeUsage(); else setUsageView('overview'); }
   return <div className={'creation-sample app-shell' + (picking ? ' is-picking' : '')} style={themeStyle(theme)}>
     <div {...region('侧栏导航')} className={region('侧栏导航').className+' creation-sample-sidebar'}>
-      <StoreContext.Provider value={store}><Sidebar account={sampleAccount} conversations={[conversation]} supplemental={[]} projects={[]} layout={null}
+      <StoreContext.Provider value={store}><Sidebar confirm={async () => 0} account={sampleAccount} conversations={[conversation]} supplemental={[]} projects={[]} layout={null}
         selected={inChat ? conversation.id : ''} route={inChat ? 'chat' : page==='管理页面' ? 'capabilities' : 'chat'}
         running={new Set(activeRunId ? [conversation.id] : [])} toolsRef={null} hasMore={false}
         onSelect={() => changePage?.('对话')} onNew={() => changePage?.('首页布局')}

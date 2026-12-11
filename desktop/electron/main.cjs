@@ -38,7 +38,8 @@ const allowed = new Set(['app.bootstrap', 'conversation.create', 'conversation.l
   'settings.get', 'settings.save_model', 'settings.select_model', 'settings.permission', 'settings.theme', 'settings.context', 'workspace.list', 'workspace.changes', 'workspace.diff', 'workspace.file_history',
   'workspace.create', 'workspace.attach', 'workspace.attach_data', 'workspace.read_pasted_text', 'file.open', 'file.save', 'skills.list', 'workbench.result']);
 for (const method of ['project.list', 'project.save', 'project.edit', 'project.archive', 'project.restore', 'conversation.search',
-  'sidebar.create_group', 'sidebar.move', 'sidebar.move_many', 'sidebar.pin_project',
+  'sidebar.create_group', 'sidebar.rename_group', 'sidebar.delete_group', 'sidebar.reorder_group',
+  'sidebar.move', 'sidebar.move_many', 'sidebar.pin_project',
   'conversation.pin', 'conversation.restore', 'conversation.delete', 'conversation.preferences', 'conversation.export',
   'conversation.reference', 'conversation.branch', 'conversation.side_open', 'conversation.side_list', 'conversation.location', 'history.prepare', 'history.edit', 'history.delete', 'history.undo',
   'agent.list', 'agent.get', 'agent.send', 'agent.stop', 'agent.resume', 'conversation.receipt', 'conversation.workspace']) allowed.add(method);

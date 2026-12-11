@@ -21,7 +21,8 @@ export type SidebarLayout = {
   projects: Record<string, { path: string; group_id?: string; pinned_at?: number }>;
 };
 export type SidebarSnapshot = { value: SidebarLayout; revision: number };
-export type SidebarMethod = 'sidebar.create_group' | 'sidebar.move_many' | 'sidebar.move' | 'sidebar.pin_project';
+export type SidebarMethod = 'sidebar.create_group' | 'sidebar.rename_group' | 'sidebar.delete_group' | 'sidebar.reorder_group'
+  | 'sidebar.move_many' | 'sidebar.move' | 'sidebar.pin_project';
 export type WorkspaceChange = {
   path: string; absolute_path: string;
   status: 'added' | 'modified' | 'deleted' | 'submodule' | 'untracked_after_delete';

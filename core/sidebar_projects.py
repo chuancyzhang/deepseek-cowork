@@ -22,7 +22,8 @@ def project_layout_path(project):
 
 
 class DesktopSidebar:
-    methods = frozenset({"sidebar.create_group", "sidebar.move", "sidebar.move_many", "sidebar.pin_project"})
+    methods = frozenset({"sidebar.create_group", "sidebar.rename_group", "sidebar.delete_group",
+                         "sidebar.reorder_group", "sidebar.move", "sidebar.move_many", "sidebar.pin_project"})
 
     def __init__(self, service):
         self.service = service
@@ -75,6 +76,13 @@ class DesktopSidebar:
         layout_path = project_layout_path(project)
         return self.config._project_key(layout_path), layout_path
 
+    @staticmethod
+    def _group_name(params):
+        name = params.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 60:
+            raise ValueError("请输入 1 至 60 个字符的分组名称。")
+        return name.strip()
+
     def _move(self, layout, entry, group_id):
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not entry["id"]:
             raise ValueError("请选择要移动的项目或聊天。")
@@ -103,7 +111,9 @@ class DesktopSidebar:
             snapshot = self.read()
             layout = snapshot["value"]
             group_id = params.get("group_id")
-            entries = params.get("entries", [params["entry"]] if params.get("entry") is not None else [])
+            entries = []
+            if method in {"sidebar.create_group", "sidebar.move", "sidebar.move_many"}:
+                entries = params.get("entries", [params["entry"]] if params.get("entry") is not None else [])
             if method == "sidebar.create_group":
                 try:
                     group_id = UUID(group_id).hex
@@ -111,10 +121,30 @@ class DesktopSidebar:
                     raise ValueError("分组标识无效，请重新新建。") from exc
                 if any(group["id"] == group_id for group in layout["groups"]):
                     return snapshot
-                name = params.get("name")
-                if not isinstance(name, str) or not name.strip() or len(name.strip()) > 60:
-                    raise ValueError("请输入 1 至 60 个字符的分组名称。")
-                layout["groups"].append({"id": group_id, "name": name.strip()})
+                layout["groups"].append({"id": group_id, "name": self._group_name(params)})
+            elif method in {"sidebar.rename_group", "sidebar.delete_group", "sidebar.reorder_group"}:
+                groups = layout["groups"]
+                index = next((i for i, group in enumerate(groups) if group["id"] == group_id), None)
+                if index is None:
+                    raise ValueError("分组已不可用，请重新选择。")
+                if method == "sidebar.rename_group":
+                    groups[index]["name"] = self._group_name(params)
+                elif method == "sidebar.delete_group":
+                    groups.pop(index)
+                    layout["chats"] = {key: value for key, value in layout["chats"].items() if value != group_id}
+                    for key, placement in list(layout["projects"].items()):
+                        if placement.get("group_id") == group_id:
+                            del placement["group_id"]
+                            if "pinned_at" not in placement:
+                                del layout["projects"][key]
+                else:
+                    direction = params.get("direction")
+                    if direction not in ("up", "down"):
+                        raise ValueError("请选择上移或下移。")
+                    target = index + (-1 if direction == "up" else 1)
+                    if not 0 <= target < len(groups):
+                        return snapshot
+                    groups[index], groups[target] = groups[target], groups[index]
             elif method in {"sidebar.move", "sidebar.move_many"}:
                 if group_id is not None and not any(group["id"] == group_id for group in layout["groups"]):
                     raise ValueError("分组已不可用，请重新选择。")

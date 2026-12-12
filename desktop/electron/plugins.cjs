@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {atomicWrite} = require('./platform.cjs');
+const {WorkbenchApps,isApp} = require('./workbench-apps.cjs');
 
 const validId = /^[a-z][a-z0-9.-]{1,80}$/;
 const kinds = new Set(['workbench','page','panel','editor','command','menu','toolbar']);
@@ -16,6 +17,7 @@ class PluginHost {
     this.root = path.join(dataDir,'plugins'); this.bundled = bundled;
     this.previews = new Map(); this.packages = new Map(); this.serial = Promise.resolve();
     this.previewPackages = new Map();
+    this.apps = new WorkbenchApps(this);
   }
   async inspect(directory, {cache=true, stayInDirectory=false} = {}) {
     const real = await fs.realpath(directory), files = new Map(); let total = 0;
@@ -85,27 +87,42 @@ class PluginHost {
     return list;
   }
   async state() {
-    try { const value = JSON.parse(await fs.readFile(path.join(this.root,'state.json'),'utf8')); return value.schemaVersion === 2 ? value : {schemaVersion:2,versions:value,selected:{}}; }
-    catch (error) { if (error.code === 'ENOENT') return {schemaVersion:2,versions:{},selected:{}}; throw error; }
+    let value;
+    try { value = JSON.parse(await fs.readFile(path.join(this.root,'state.json'),'utf8')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; value = {}; }
+    return this.apps.migrate(value.schemaVersion === 2 ? value : {schemaVersion:2,versions:value,selected:{}});
+  }
+  mutate(change) {
+    const operation=this.serial.catch(()=>undefined).then(async()=>change(await this.state()));
+    this.serial=operation;
+    return operation;
   }
   async writeState(state) { await fs.mkdir(this.root,{recursive:true}); await atomicWrite(path.join(this.root,'state.json'),JSON.stringify(state,null,2)); }
   describe(plugin,extra={}) {
     const entry = plugin.files.get(plugin.manifest.entry);
     return {...plugin.manifest,hash:plugin.hash,html:entry && this.document(entry.toString('utf8')),...extra};
   }
-  async list() {
-    const state = await this.state(), list = (await this.bundledPlugins()).map(plugin=>({...plugin.manifest,hash:plugin.hash,builtin:true,enabled:true}));
+  async list(state) {
+    state ??= await this.state();
+    const list = (await this.bundledPlugins()).map(plugin=>({...plugin.manifest,hash:plugin.hash,builtin:true,enabled:true}));
     for (const [id,item] of Object.entries(state.versions)) {
       if (!validId.test(id) || !/^[a-f0-9]{64}$/.test(item.active)) throw new Error('插件索引损坏。请通过恢复入口停用自定义界面。');
-      const plugin = await this.inspect(path.join(this.root,id,item.active));
-      if (plugin.hash !== item.active || plugin.manifest.id !== id) throw new Error('插件包已在安装后改变，请重新预览并应用。');
+      let plugin;
+      try {
+        plugin = await this.inspect(path.join(this.root,id,item.active));
+        if (plugin.hash !== item.active || plugin.manifest.id !== id) throw new Error('插件包已在安装后改变，请重新预览并应用。');
+      } catch (error) {
+        if (item.enabled !== false) throw error;
+        console.warn('disabled_plugin_unavailable',id,error.code || error.name);
+        continue;
+      }
       const record = {...plugin.manifest,hash:plugin.hash,builtin:false,previous:Boolean(item.previous),enabled:item.enabled!==false};
       const index = list.findIndex(p=>p.id===id); index>=0 ? list.splice(index,1,record) : list.push(record);
     }
     return list;
   }
   async inventory() {
-    const state = await this.state(), listed = await this.list(), selected = {};
+    const state = await this.state(), listed = await this.list(state), selected = {};
     const bundled=(await this.bundledPlugins()).map(plugin=>({...plugin.manifest,hash:plugin.hash,builtin:true,enabled:true}));
     const plugins=listed.map(plugin=>plugin.enabled===false && bundled.some(item=>item.id===plugin.id) ? bundled.find(item=>item.id===plugin.id) : plugin);
     for (const plugin of bundled) for (const extension of plugin.contributes) {
@@ -119,7 +136,7 @@ class PluginHost {
     // a dedicated code editor. Only the bundled writing default is narrowed.
     const legacy = state.selected['editor:text'];
     if (!state.selected['editor:code']?.length && legacy?.some(ref => ref !== 'cowork.writing/writing' || plugins.some(plugin=>plugin.id==='cowork.writing'&&!plugin.builtin))) selected['editor:code'] = selected['editor:text'];
-    this.checkCommands(plugins); return {plugins,selected,catalog:listed};
+    this.checkCommands(plugins); return {plugins,selected,catalog:listed,...this.apps.summary(state)};
   }
   checkCommands(plugins) {
     const commands = new Map();
@@ -152,6 +169,7 @@ class PluginHost {
     return this.describe(plugin,{token});
   }
   async install(token) {
+    if (isApp(this.previews.get(token)?.manifest || {})) throw new Error('请通过「保存为应用」保留完整工作台。');
     const operation=this.serial.catch(()=>undefined).then(async()=>{
       const plugin=this.previews.get(token); if (!plugin) throw new Error('预览已失效，请重新选择插件。');
       await this.stage(token);
@@ -186,8 +204,32 @@ class PluginHost {
     delete state.versions[id]; for (const [slot,refs] of Object.entries(state.selected)) state.selected[slot]=refs.filter(ref=>!ref.startsWith(id+'/'));
     await this.writeState(state); return this.list();
   }
-  async recover() { await this.writeState({schemaVersion:2,versions:{},selected:{}}); return this.inventory(); }
-  async disable(id) { const state=await this.state(); if (!state.versions[id]) throw new Error('内置界面不能停用。'); state.versions[id].enabled=false; await this.writeState(state); return this.inventory(); }
+  async recover({appId,chatId}={}) {
+    const operation=this.serial.catch(()=>undefined).then(async()=>{
+      let state;
+      try {
+        state=await this.state();
+        for(const [id,item] of Object.entries(state.versions)){
+          if(!validId.test(id)||!/^[a-f0-9]{64}$/.test(item.active))throw new Error('插件索引损坏。');
+          item.enabled=false;
+        }
+      } catch(error) {
+        if(error.code)throw error;
+        await fs.copyFile(path.join(this.root,'state.json'),path.join(this.root,'state-recovery-'+crypto.randomUUID()+'.json'));
+        console.warn('plugin_index_recovery_backup',error.name);
+        state={schemaVersion:2,versions:{},apps:Array.isArray(state?.apps)?state.apps:[]};
+      }
+      const active=state.apps.find(app=>app.id===appId);
+      if(active&&chatId)active.chatId=chatId;
+      state.selected={};state.startup='home';
+      await this.writeState(state);
+      console.info('plugins_recovered',state.apps.length);
+      return this.inventory();
+    });
+    this.serial=operation;
+    return operation;
+  }
+  async disable(id) { return this.mutate(async state=>{if (!state.versions[id]) throw new Error('内置界面不能停用。'); state.versions[id].enabled=false; await this.writeState(state); return this.inventory();}); }
   async load(id) {
     if (!validId.test(id)) throw new Error('无效插件。');
     const state=await this.state(),item=state.versions[id];
@@ -196,7 +238,10 @@ class PluginHost {
     return this.describe(plugin,{builtin:!item || item.enabled===false});
   }
   async export(id,destination) {
-    const loaded=await this.load(id),plugin=this.packages.get(loaded.hash),target=path.join(destination,`${id}-${Date.now()}`); await fs.mkdir(target,{recursive:false});
+    if(!validId.test(id))throw new Error('无效插件。');
+    const app=(await this.state()).apps.find(item=>item.id===id);
+    const plugin=app?await this.apps.snapshot(app.versions[0]):this.packages.get((await this.load(id)).hash);
+    const target=path.join(destination,`${id}-${Date.now()}`); await fs.mkdir(target,{recursive:false});
     for (const [name,bytes] of plugin.files) { const file=path.join(target,name); await fs.mkdir(path.dirname(file),{recursive:true}); await fs.writeFile(file,bytes); }
     return {path:target};
   }

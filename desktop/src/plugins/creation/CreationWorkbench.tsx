@@ -4,6 +4,9 @@ import {useWorkbench} from '../../host/Host';
 import {useHostField} from '../../host/context';
 import type {Plugin} from '../../types';
 import PluginManager from '../PluginManager';
+import {AppNameDialog} from '../AppLibrary';
+import {isWorkbenchApp} from '../registry';
+import {useApps} from '../useApps';
 import {Appearance} from '../../management/Preferences';
 import {CandidateView, previewPages, WorkbenchPreview} from './WorkbenchPreview';
 import {useDesignLab} from './useDesignLab';
@@ -15,12 +18,15 @@ const call = <T=any,>(method:string, params?:unknown) => window.cowork.call<T>(m
 export const creationScopes = ['整个界面','首页布局','侧栏导航','顶部工具栏','对话输入区','工作区','管理页面','主题'];
 type PreviewState = {revision:number; plugin:Plugin|null; checking:boolean; error:string};
 const emptyPreview:PreviewState = {revision:0,plugin:null,checking:false,error:''};
-const defaultStatus = '设计会话单独保存，应用后才会改变日常工作台。';
+const defaultStatus = '设计会话单独保存。完整工作台可保存到「我的应用」。';
 
 export default function CreationWorkbench({children}:{children:ReactNode}) {
   const c = useWorkbench();
   const {current,registry,creationTab:tab,setCreationTab:setTab,creationScope:scope,setCreationScope:setScope,selectedId} = c;
   const cid = current!.id;
+  const apps=useApps();
+  const [copying,setCopying]=useState(false);
+  const editing=apps.list.find(a=>a.designId===cid);
   const [picking,setPicking] = useState(false);
   const [comparing,setComparing] = useState(false);
   const [busy,setBusy] = useState(false);
@@ -42,8 +48,23 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
   const alive = useRef(true),generation = useRef(0),candidateIdentity = useRef('');
   const localPlugin = c.pluginPreview;
   const plugin = localPlugin || preview.plugin;
+  const designingApp=plugin&&isWorkbenchApp(plugin);
+  const updateApp=localPlugin?undefined:editing;
   const selected = plugin?.contributes[extension] || plugin?.contributes[0];
-  const activeWorkbench = registry.resolve('workbench','main').find(item => !item.plugin.builtin);
+  const [saved,setSaved]=useState<Plugin>();
+  const savedHash=editing?.versions[0].hash;
+  useEffect(()=>{
+    if(!editing)return;
+    let live=true;
+    void apps.preview(editing.versions[0],editing).then(async value=>{
+      if(live)setSaved(value);
+      await apps.discard(value);
+    }).catch(reason=>{if(live)setFailure('读取已保存的应用失败。'+reason.message);});
+    return ()=>{live=false;};
+  },[editing?.id,savedHash]);
+  const activeWorkbench = saved&&saved.hash===savedHash
+    ? registry.contributions(saved,'workbench','main')[0]
+    : registry.resolve('workbench','main').find(item => !item.plugin.builtin);
   const activeToolbar = registry.resolve('toolbar','chat')[0]?.extension;
   const target=plugin?.hash || (candidate ? 'theme:'+candidate.preview.preview_id+':'+candidate.preview.revision :
     'active:'+activeTheme+':'+(activeWorkbench?.plugin.hash||registry.resolve('toolbar','chat')[0]?.plugin.hash||'builtin')+':'+practiceInstructions(plan));
@@ -156,6 +177,23 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
       }
     });
   }
+  async function saveApp(open:boolean,copyName?:string){
+    if(!plugin||!designingApp||!enabled())return;
+    if(!copyName&&mismatch&&(await c.confirm('还有未通过的例子',mismatch+' 项检查不符合预期，仍要保存吗？',['返回','仍然保存'])!==1||!enabled()))return;
+    const exact=localPlugin||await call<Plugin>('creation.preview_use',{...session,hash:plugin.hash});
+    try {
+      await apps.save(exact,{open,name:copyName,target:copyName?undefined:updateApp,designId:copyName||localPlugin?undefined:cid});
+    }catch(reason){
+      if(!localPlugin)await call('plugins.discard',{token:exact.token});
+      throw reason;
+    }
+    if(localPlugin)clearLocalPlugin();
+    else await call('creation.preview_clear',{...session,hash:plugin.hash});
+    if(enabled()){
+      setComparing(false);
+      setStatus('已保存「'+(copyName||updateApp?.name||plugin.name)+'」。退出创造后可从左侧「我的应用」打开。');
+    }
+  }
   function seed(text:string, region=scope) {
     void perform(async()=>{
       if(c.route!=='chat'&&!await c.goRoute('chat'))return;
@@ -215,8 +253,8 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
   }
   async function recover() {
     await perform(async () => {
-      if (await c.confirm('恢复界面？','恢复内置工作台和上次应用前的主题。对话、设计草稿与生成文件保留。',['取消','恢复界面']) !== 1 || !enabled()) return;
-      await registry.recover(c.saves);
+      if (await c.confirm('恢复界面？','恢复内置工作台和上次应用前的主题，启动时回到聊天首页。我的应用、历史版本、对话和设计草稿都会保留。',['取消','恢复界面']) !== 1 || !enabled()) return;
+      await apps.recover();
       if (lastTheme) await call('themes.activate',{id:lastTheme});
       if (enabled()) {
         setSelectedTheme(null);setComparing(false);await refresh();
@@ -246,7 +284,7 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
   };
   const simplify=()=>seed(designRequest(plan,'simplify'));
   return <div className={'creation-workbench'+(panelOpen?' panel-open':'')+(collapsed?' panel-closed':'')}>
-    <header className="creation-header"><div><Sparkles size={18}/><strong>创造模式</strong></div><div>
+    <header className="creation-header"><div><Sparkles size={18}/><strong>创造模式</strong>{editing&&<span className="editing-app-name" title={editing.name}>{editing.name}</span>}</div><div>
       <button className="secondary creation-panel-toggle" onClick={togglePanel}><PanelRight size={15}/>
         <span className="creation-narrow">{panelOpen?'返回对话':ready?'查看候选':'查看预览'}</span>
         <span className="creation-wide">{collapsed?'展开预览':'收起预览'}</span>
@@ -297,7 +335,7 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
         </div>}
         {preview.checking && <div className="creation-generated" role="status"><LoaderCircle size={14} className="spin"/>正在试跑新版本…</div>}
         <section className="creation-canvas" aria-label="界面设计预览" hidden={tab!=='design'&&tab!=='themes'}>
-        <div className="creation-preview-toolbar"><span>{showCandidate || !comparing && tab === 'design' && candidate ? '候选预览' : '工作台预览'}</span><div>
+        <div className="creation-preview-toolbar"><span>{showCandidate || !comparing && tab === 'design' && candidate ? '候选预览' : editing&&external?'已保存的版本':'工作台预览'}</span><div>
           {showCandidate && plugin!.contributes.length > 1 && <select aria-label="候选预览区域" value={extension}
             onChange={event => setExtension(Number(event.target.value))}>
             {plugin!.contributes.map((item,i) => <option value={i} key={item.id}>{item.title || item.target}</option>)}
@@ -317,16 +355,24 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
         </div>
         </section>
         {ready && tab === 'design' && <section className="creation-candidate">
-          <div className="creation-candidate-heading"><strong>{plugin ? plugin.name : candidate.preview.name}</strong>
+          <div className="creation-candidate-heading"><strong>{plugin ? (designingApp&&updateApp?.name)||plugin.name : candidate.preview.name}</strong>
             <span>{plugin && !localPlugin ? '试跑通过' : '仅预览'}</span></div>
           {!plugin && <label>主题名称<input aria-label="候选主题名称" value={candidateName} onChange={event => setCandidateName(event.target.value)}/></label>}
           <div className="button-row">
-            <button className="secondary" onClick={() => setComparing(!comparing)}>{comparing ? '回到候选' : '对照当前界面'}</button>
+            <button className="secondary" onClick={() => setComparing(!comparing)}>{comparing ? '回到候选' : editing?'对照已保存版本':'对照当前界面'}</button>
+            {designingApp&&<button className="secondary" disabled={locked} onClick={()=>{
+              setCompactPanel(false);requestAnimationFrame(()=>c.composer.current?.focus());
+            }}>继续调整</button>}
             <button className="secondary" disabled={locked || preview.checking} onClick={() => void discard()}>放弃</button>
-            <button className="primary" disabled={locked || preview.checking || comparing || !plugin && !candidateName.trim()} onClick={() => void apply()}>
+            {designingApp?<><button className="secondary" disabled={locked||comparing||preview.checking}
+              onClick={()=>updateApp?setCopying(true):void perform(()=>saveApp(false))}>{updateApp?'另存为新应用':'保存为应用'}</button>
+              <button className="primary" disabled={locked||comparing||preview.checking} onClick={()=>void perform(()=>saveApp(!updateApp))}>
+                {locked?<LoaderCircle size={14} className="spin"/>:<Check size={14}/>}{updateApp?'保存更新':'保存并打开'}
+              </button></>:<button className="primary" disabled={locked || preview.checking || comparing || !plugin && !candidateName.trim()} onClick={() => void apply()}>
               {locked ? <LoaderCircle size={14} className="spin"/> : <Check size={14}/>}应用
-            </button>
+            </button>}
           </div>
+          {copying&&updateApp&&<AppNameDialog title="另存为新应用" initial={updateApp.name.slice(0,75)+' 副本'} submit="保存" onClose={()=>setCopying(false)} onSave={name=>saveApp(false,name)}/>}
         </section>}
         {tab === 'design' && hasInterface && !plugin && !preview.checking && !previewError && <div className="creation-generated">
           <button className="secondary" disabled={locked} onClick={() => void tryPreview()}>试跑已有候选</button>

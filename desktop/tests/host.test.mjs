@@ -163,6 +163,22 @@ test('SDK enforces capability and instance boundaries before effects, and fences
   await assert.rejects(opened,/已失效/);assert.equal(store.get(store.sessionKey('editors','a')),undefined);
 });
 
+test('app probes see examples only, and a replaced app cannot read the next chat or write to it',async()=>{
+  const store=new HostStore(),sdk=new HostSDK(store),registry=new PluginRegistry();
+  const app={...plugin,id:'app.first',capabilities:['conversations.read','drafts.read','drafts.write']};
+  const lease={active:true,mode:'warm',plugin:app,scope:{extensionId:'main'}};
+  sdk.controller={registry,theme:'light',selectedId:{current:'second'},drafts:{get:()=>({value:{text:'private',attachments:[]}})},
+    conversations:[{id:'first',title:'title',display_title:'草稿 · earlier text',draft:{text:'earlier text'}}]};
+  assert.equal(sdk.snapshot(lease).preview,true);
+  assert.equal((await sdk.invoke(lease,'drafts.get')).text,'');
+  registry.activeApp=app;lease.mode='active';
+  assert.equal(sdk.snapshot(lease).draft.text,'private');
+  assert.ok(!JSON.stringify(sdk.snapshot(lease).conversations).includes('earlier text'));
+  registry.activeApp=null;
+  assert.equal((await sdk.invoke(lease,'drafts.get')).text,'');
+  await assert.rejects(sdk.invoke(lease,'drafts.change',{value:{text:'late',attachments:[]}}),/预览或切换/);
+});
+
 test('plugin activation drains in-flight mutations, waits for actual slot readiness and preserves before commit',async()=>{
   const registry=new PluginRegistry(),saves=new SaveCoordinator(),mutation=deferred(),calls=[];
   let saved=0;saves.register('work',async()=>{saved++;calls.push('save');});

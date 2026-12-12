@@ -567,7 +567,7 @@ export function useWorkbenchController() {
     host.values.delete(host.sessionKey('messageProjection',id));
     pages.current=[];restoreAnchor.current=null;steadyAnchor.current=null;
   }
-  async function switchConversation(id: string, target?: TaskTarget, fromHistory = false, resolved=false) {
+  async function switchConversation(id: string, target?: TaskTarget, fromHistory = false, resolved=false, appSwitch=false) {
     if(id&&!resolved){
       try{
         const location=await call<{owner_conversation_id?:string;archived:boolean}>('conversation.location',{conversation_id:id});
@@ -583,7 +583,7 @@ export function useWorkbenchController() {
         }
       }catch(failure){error((failure as Error).message);return}
     }
-    if (!await leaveManagement.current()) return;
+    if (!appSwitch && !await leaveManagement.current()) return;
     host.set('history:origin',fromHistory?id:'');
     pendingReveal.current = target || null;
     setReadyToReveal(null);
@@ -603,9 +603,14 @@ export function useWorkbenchController() {
       await saveDraft(); await saveView();
       releaseWindow(selectedId.current);
       selectedId.current = id; setLoading(true); setRoute('chat'); setInteraction(null); setEvents([]); setWorkspaceExpanded(false);
+      if (!id && appSwitch) {
+        loadGeneration.current++;
+        setCurrent(null);setFollowing(true);applyDraft(drafts.get('').value,false);
+        return;
+      }
       await loadConversation(id);
       if (target && pendingReveal.current === target && selectedId.current === id) setReadyToReveal(target);
-    } catch (failure) { pendingReveal.current = null; error((failure as Error).message); } finally { setLoading(false); }
+    } catch (failure) { pendingReveal.current = null; if(appSwitch)throw failure; error((failure as Error).message); } finally { setLoading(false); }
   }
   async function newConversation(workspace?: string, homeSource?: string, groupId?: string) {
     const origin = selectedId.current;
@@ -1134,7 +1139,7 @@ export function useWorkbenchController() {
     } finally {host.set('creation:opening',false);}
   }
   async function exitCreation() {
-    const id = selectedId.current, source = conversationAt(host,id)?.meta.creation_source_id;
+    const id = selectedId.current, source = host.get<string|undefined>(host.sessionKey('designReturn',id)) ?? conversationAt(host,id)?.meta.creation_source_id;
     await saveDraft(id); await saveView(id);
     if (selectedId.current !== id) return;
     if (source) await switchConversation(source);

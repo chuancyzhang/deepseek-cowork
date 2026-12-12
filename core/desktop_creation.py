@@ -101,13 +101,14 @@ class DesktopCreation:
         with s.lock:
             source = s.conversations.record(cid)
             restart = p.get("restart") is True
+            independent = p.get("new_design") is True
             if restart and not source["meta"].get("creation_session"):
                 raise ValueError("请打开要重新设计的创造会话。")
-            if source["meta"].get("creation_session") and not restart:
+            if source["meta"].get("creation_session") and not restart and not independent:
                 design_id = cid
             else:
                 origin = source["meta"].get("creation_source_id") if restart else cid
-                design_id = None if restart else source["meta"].get("creation_session_id")
+                design_id = None if restart or independent else source["meta"].get("creation_session_id")
                 existing = s.storage.get_conversation_record(design_id) if design_id else None
                 if (not existing or existing["meta"].get("archived")
                         or not existing["meta"].get("creation_session")
@@ -138,7 +139,7 @@ class DesktopCreation:
                         s.store.put_state("view:" + design_id, {
                             "creationOpen": True, "creationTab": "idea", "workspace": {"creationPlan": initial},
                         })
-                    if not restart or (origin and s.storage.get_conversation_record(origin)):
+                    if not independent and (not restart or (origin and s.storage.get_conversation_record(origin))):
                         s.storage.update_conversation_meta(origin, {"creation_session_id": design_id})
                     log.info("creation_session_created source=%s session=%s restart=%s", cid, design_id, restart)
             return {"conversation_id": design_id, "workspace": str(s.workspace(design_id)),

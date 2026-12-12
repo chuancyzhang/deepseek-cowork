@@ -13,6 +13,7 @@ import './sidebar.css';
 type Project = ProjectRecord & {sessions: Conversation[]; groupId?: string; pinnedAt: number};
 type Item = {kind: 'chat'; chat: Conversation} | {kind: 'project'; project: Project};
 type Props = {
+  apps?: React.ReactNode;
   account:SidebarIdentity;
   conversations: Conversation[];
   supplemental: Conversation[];
@@ -457,8 +458,9 @@ export default function Sidebar(props: Props) {
           <div className="sidebar-section">置顶</div>
           {model.pinned.map(item => item.kind === 'project' ? projectRow(item.project) : chatRow(item.chat))}
         </section>}
+        {props.apps}
         <section className="sidebar-group-section" aria-label="分组">
-          <div className={'sidebar-section' + (model.pinned.length ? ' spaced' : '')}><span>分组</span>
+          <div className={'sidebar-section' + (model.pinned.length || props.apps ? ' spaced' : '')}><span>分组</span>
             <div className="sidebar-section-actions">
               <button ref={groupAdd} title="新建分组" aria-expanded={Boolean(draft && !draft.rename)} disabled={!props.layout || saving} onClick={() => draft && !draft.rename ? cancelGroup() : beginGroup()}><Plus size={15}/></button>
             </div>

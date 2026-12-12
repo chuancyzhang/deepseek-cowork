@@ -62,3 +62,110 @@ test('external examples use the published SDK client',async()=>{
   const client=await fs.readFile('sdk/client.js','utf8');
   for(const example of ['workbench','panel'])assert.equal(await fs.readFile(`examples/${example}/client.js`,'utf8'),client);
 });
+
+async function appFixture(t){
+  const qa=process.env.COWORK_QA_ROOT||path.resolve('../.tmp/desktop/plugin-tests');
+  await fs.mkdir(qa,{recursive:true});
+  const dir=await fs.mkdtemp(path.join(qa,'apps-'));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true,maxRetries:3}));
+  const create=()=>new PluginHost(path.join(dir,'data'),path.resolve('plugins/writing'));
+  const src=path.join(dir,'source');
+  await fs.cp(path.resolve('examples/workbench'),src,{recursive:true});
+  return {host:create(),create,src,dir};
+}
+
+test('legacy main workbenches and previous snapshots survive recovery, restart and explicit rediscovery',async t=>{
+  const {host,create,src}=await appFixture(t);
+  const {id,token,hash}=await host.preview(src);
+  await host.stage(token);
+  await fs.appendFile(path.join(src,'style.css'),'\nbody{padding:0}');
+  const next=await host.preview(src);
+  await host.stage(next.token);
+  await host.writeState({schemaVersion:2,versions:{[id]:{active:next.hash,previous:hash,enabled:true}},selected:{'workbench:main':[id+'/focus']}});
+  const old=await create().inventory();
+  assert.deepEqual(old.apps[0].versions.map(v=>v.hash),[next.hash,hash]);
+  assert.deepEqual(old.selected['workbench:main'],['cowork.workbench/main']);
+  assert.equal(old.startup,'home');
+  await host.apps.change({action:'startup',id});
+  const recovery=await host.recover();
+  assert.equal(recovery.startup,'home');
+  assert.deepEqual((await create().inventory()).apps,old.apps);
+  assert.equal((await host.apps.preview({id,hash})).hash,hash);
+  assert.deepEqual(await host.apps.discover(),[]);
+  // A pre-upgrade recovery erased only the registry.
+  await host.writeState({schemaVersion:2,versions:{},selected:{}});
+  const found=await host.apps.discover();
+  assert.equal(found.length,2);
+  assert.equal((await host.inventory()).apps.length,0);
+  const restored=await host.apps.save({token:(await host.apps.preview(found[0])).token});
+  assert.equal((await create().inventory()).apps[0].versions[0].hash,found[0].hash);
+  await host.apps.change({action:'delete',id:restored.id});
+  assert.equal((await host.apps.discover()).length,1);
+});
+
+test('apps with identical source have independent versions, designs, order and startup settings',async t=>{
+  const {host,create,src,dir}=await appFixture(t);
+  const first=await host.apps.save({token:(await host.preview(src)).token,name:'市场研究',designId:'design-1'});
+  const copy=await host.apps.save({token:(await host.preview(src)).token,name:'研究副本'});
+  assert.notEqual(first.id,copy.id);
+  await host.apps.change({action:'open',id:first.id,chatId:'study',hash:first.versions[0].hash});
+  await host.apps.change({action:'startup',id:first.id});
+  await host.apps.change({action:'move',id:first.id,target:copy.id});
+  await host.apps.change({action:'rename',id:copy.id,name:'客户管理'});
+  await host.apps.change({action:'pin',id:copy.id});
+  const seed=path.join(dir,'design-copy');await fs.mkdir(seed);
+  await host.apps.seed(copy.id,copy.versions[0].hash,seed);
+  const exported=await host.export(copy.id,dir);
+  assert.equal((await host.inspect(exported.path)).hash,first.versions[0].hash);
+  assert.equal((await host.inspect(path.join(seed,'interface'))).hash,first.versions[0].hash);
+  await assert.rejects(host.apps.seed(copy.id,copy.versions[0].hash,seed),/EEXIST/);
+  await fs.appendFile(path.join(src,'main.js'),'\n// v2');
+  const next=await host.preview(src);
+  const updated=await host.apps.save({id:first.id,token:next.token,baseHash:first.versions[0].hash,designId:'design-1'});
+  const stale=await host.preview(src);
+  await assert.rejects(host.apps.save({id:first.id,token:stale.token,baseHash:first.versions[0].hash}),/应用已更新/);
+  const state=await create().inventory();
+  // The opened app was first in the visible list before being dragged below its copy.
+  assert.deepEqual(state.apps.map(a=>a.id),[copy.id,first.id]);
+  assert.equal(state.startup,first.id);
+  assert.equal(state.lastApp,first.id);
+  const [duplicate,original]=state.apps;
+  assert.equal(original.chatId,'study');
+  assert.equal(duplicate.chatId,undefined);
+  assert.equal(duplicate.name,'客户管理');
+  assert.equal(duplicate.pinned,true);
+  assert.equal(duplicate.designId,undefined);
+  assert.deepEqual(duplicate.versions,copy.versions);
+  assert.equal(updated.versions.length,2);
+  const restore=await host.apps.preview({id:first.id,hash:first.versions[0].hash});
+  const back=await host.apps.save({id:first.id,token:restore.token,baseHash:next.hash});
+  assert.deepEqual(back.versions.map(v=>v.hash),[first.versions[0].hash,next.hash]);
+  assert.equal(back.designId,undefined,'a restored app must not edit a newer draft as its base');
+  const remaining=await host.apps.change({action:'delete',id:first.id});
+  assert.equal(remaining.startup,'home');
+  assert.equal((await host.apps.preview({id:copy.id,hash:copy.versions[0].hash})).hash,copy.versions[0].hash);
+});
+
+test('broken workbench does not prevent startup, home recovery or selecting a known-good version',async t=>{
+  const {host,create,src}=await appFixture(t);
+  const first=await host.apps.save({token:(await host.preview(src)).token});
+  await fs.appendFile(path.join(src,'main.js'),'\n// new edition');
+  const next=await host.preview(src);
+  await host.apps.save({id:first.id,baseHash:first.versions[0].hash,token:next.token});
+  await host.apps.change({id:first.id,action:'open',chatId:'study',hash:next.hash});
+  await host.apps.change({id:'last',action:'startup'});
+  await fs.appendFile(path.join(host.root,next.id,next.hash,'main.js'),'\n// damaged');
+  await assert.rejects(host.apps.preview({id:first.id,hash:next.hash}),/不一致/);
+  await host.apps.change({id:first.id,action:'failed',hash:next.hash});
+  const startup=await create().inventory();
+  assert.ok(startup.apps[0].failure);
+  assert.equal(startup.startup,'home');
+  const after=await host.recover();
+  assert.equal(after.apps[0].versions.length,2);
+  const preview=await host.apps.preview({id:first.id,hash:first.versions[0].hash});
+  await host.apps.save({id:first.id,baseHash:next.hash,token:preview.token});
+  const restored=await create().inventory();
+  assert.equal(restored.apps[0].failure,undefined);
+  assert.equal(restored.apps[0].versions[0].hash,first.versions[0].hash);
+  assert.equal(restored.apps[0].chatId,'study');
+});

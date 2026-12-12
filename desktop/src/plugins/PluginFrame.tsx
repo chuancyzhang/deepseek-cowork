@@ -36,7 +36,7 @@ export default function PluginFrame({plugin,extension,scope,mode='active',readyK
     let raf=0,initialized=false,lastDocument='';
     const post=(value:unknown)=>{if(instance.active)frame.current?.contentWindow?.postMessage(value,'*');};
     const snapshot=()=>{
-      if(!initialized)return;
+      if(!initialized||instance.mode==='active'&&sdk?.isolatedApp(instance))return;
       const value=standalone?previewSnapshot(previewTheme!):sdk!.snapshot(instance);
       if(plugin.hostApi===1){
         const data={name:value.editor?.file.name||'文稿',text:value.editor?.text||'',theme:value.theme,saved:!value.editor?.file.payload.untitled&&value.editor?.text===value.editor?.saved,initialEditing:Boolean(value.editor?.file.payload.untitled||value.editor?.file.payload.start_edit)},signature=JSON.stringify(data);
@@ -51,7 +51,14 @@ export default function PluginFrame({plugin,extension,scope,mode='active',readyK
       if(instance.mode==='active'&&command?.pluginId===plugin.id&&command.extensionId===extension.id)post({channel:'cowork-host-v2',event:'command',data:command});
     });
     const draftUnsubscribe=standalone?undefined:scope.conversationId?sdk?.controller.drafts.subscribe(scope.conversationId,schedule):sdk?.controller.drafts.subscribeAll(schedule);
-    const fail=(message:string)=>{setFailure(message);if(readyKey)registry?.failed(message,plugin.hash);};
+    const fail=(message:string)=>{
+      setFailure(message);
+      if(readyKey)registry?.failed(message,plugin.hash);
+      if(instance.mode==='active'&&registry?.activeApp===plugin){
+        console.error('workbench_instance_failed',plugin.id,plugin.hash);
+        void registry.appChange('failed',plugin.id,{hash:plugin.hash}).catch(reason=>error?.(reason.message));
+      }
+    };
     const invoke=async(method:string,params?:unknown)=>standalone?previewInvoke(plugin,previewTheme!,method):sdk!.invoke(instance,method,params);
     const timer=setTimeout(()=>{if(!initialized)fail('界面未能就绪，可停用插件或恢复内置界面。');},15000);
     const listener=async(event:MessageEvent)=>{
@@ -66,7 +73,7 @@ export default function PluginFrame({plugin,extension,scope,mode='active',readyK
         if(typeof method!=='string'||typeof id!=='string')throw new Error('插件消息格式无效。');
         if(method==='reportError'){
           const message=String(params?.message||'插件操作未完成。').slice(0,2000);
-          if(instance.mode==='preview')fail(message);
+          if(instance.mode!=='active')fail(message);
           else error?.(plugin.name+'：'+message);
           console.error('plugin_command_failed',plugin.id,extension.id,message);reply({reported:true});return;
         }

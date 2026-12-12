@@ -801,6 +801,10 @@ class DesktopIntegrationTests(unittest.TestCase):
         cid = design["conversation_id"]
         self.assertNotEqual(cid, source)
         self.assertEqual(c.call("creation.open", conversation_id=source), design)
+        independent = c.call("creation.open", conversation_id=source, new_design=True)
+        self.assertNotEqual(independent["conversation_id"], cid)
+        self.assertNotEqual(independent["workspace"], design["workspace"])
+        self.assertEqual(c.call("creation.open", conversation_id=source), design)
         binding = c.call("studio.origin", conversation_id=cid)
         self.assertEqual(binding["id"], source)
         self.assertNotIn("messages", binding)

@@ -228,6 +228,116 @@ async function checkModelRouting(cid){
     console.log('MODEL_ROUTING_OK',received.map(rows=>rows.length));
   }finally{servers.forEach(server=>server.close());}
 }
+async function checkApplications(original){
+  const library=async()=>await rpc('plugins.inventory');
+  const back=async()=>{
+    await click('Cowork');
+    await until('document.querySelector("[aria-label=消息输入]")?.value==="保留原对话输入"');
+  };
+  const menu=async()=>{
+    await until('!!document.querySelector(".active-workbench:not(:disabled)")');
+    await read('document.querySelector(".active-workbench").click()');
+    await until('!!document.querySelector(".switch-app-menu")');
+  };
+  await click('查看全部');
+  await until('!!document.querySelector(".saved-app-card")');
+  await click('另存为新应用');await field('.app-name-dialog input','收盘复盘');
+  await read('document.querySelector(".app-name-dialog button[type=submit]").click()');
+  await until('document.querySelectorAll(".saved-app-card").length===2');
+  const copy=(await library()).apps.find(app=>app.id!==original.id);
+  assert.equal(copy.name,'收盘复盘');
+  assert.ok(!copy.designId);
+  await snapshot('workbench-library');
+  await read('[...document.querySelectorAll(".saved-app-card")].find(row=>row.textContent.includes("收盘复盘")).querySelector("button").click()');
+  await until('document.querySelector(".active-workbench")?.textContent==="收盘复盘"');
+  await menu();
+  await snapshot('workbench-switcher');
+  await click('专注工作台');
+  await until('document.querySelector(".active-workbench")?.textContent==="专注工作台"');
+  const apps=(await library()).apps;
+  assert.notEqual(apps[0].chatId,apps[1].chatId);
+  await back();
+  await click('收盘复盘');await menu();await click('继续设计');
+  await until('document.querySelector(".editing-app-name")?.textContent==="收盘复盘"');
+  await until('document.querySelector(".creation-preview-toolbar")?.textContent.includes("已保存的版本") && !!document.querySelector(".creation-preview-content iframe")');
+  const design=(await library()).apps.find(app=>app.id===copy.id).designId;
+  assert.notEqual(design,original.designId);
+  const dir=(await rpc('conversation.get',{conversation_id:design})).meta.workspace_dir;
+  await fs.appendFile(path.join(dir,'interface/style.css'),'\nbody {line-height:1.6}');
+  await click('试跑已有候选');await click('保存更新');
+  await until('document.querySelector(".creation-tools-footer")?.textContent.includes("已保存")');
+  await click('退出创造');
+  await until('!!document.querySelector(".sidebar-apps")');
+  await click('收盘复盘');await menu();await click('历史版本');
+  await until('document.querySelectorAll(".app-revision-row").length===2');
+  await read('document.querySelectorAll(".app-revision-row button")[1].click()');
+  await until('!!document.querySelector(".app-version-preview .plugin-surface[data-ready=true]")');
+  await click('恢复这个版本');
+  await until('!document.querySelector(".app-version-preview")');
+  const restored=(await library()).apps.find(app=>app.id===copy.id);
+  assert.equal(restored.versions.length,2);
+  assert.equal(restored.versions[0].hash,original.versions[0].hash);
+  await menu();await click('设为启动应用');
+  await until('window.cowork.call("plugins.inventory").then(value=>value.startup===value.lastApp)');
+  await back();
+  await rpc('themes.appearance',{value:{mode:'dark',reading:{}}});
+  window.setSize(900,760);window.webContents.setZoomFactor(1.25);
+  await until('document.documentElement.dataset.theme==="dark"');
+  await click('专注工作台');await menu();
+  assert.ok(await read('document.querySelector(".app-navigation").scrollWidth<=innerWidth+1'));
+  await snapshot('workbench-switcher-narrow');
+  await click('返回 Cowork');
+  await until('!!document.querySelector(".sidebar-apps")');
+  window.setSize(1400,930);window.webContents.setZoomFactor(1);
+  const reloaded=new Promise(resolve=>window.webContents.once('did-finish-load',resolve));
+  await read('window.history.replaceState({conversationId:""},"")');
+  window.webContents.reload();await reloaded;
+  await until('document.querySelector(".active-workbench")?.textContent==="收盘复盘"');
+  await read('document.querySelector(".host-recovery-toggle").click()');
+  await click('恢复内置界面');
+  await until('document.querySelectorAll(".saved-app-row").length===2&&!document.querySelector(".active-workbench")&&!document.querySelector("dialog[open]")');
+  assert.equal((await library()).startup,'home');
+  await input('未发送的首页草稿');
+  await click('专注工作台');
+  await until('document.querySelector(".active-workbench")?.textContent==="专注工作台"');
+  await click('Cowork');
+  await until('document.querySelector("[aria-label=消息输入]")?.value==="未发送的首页草稿"');
+  await read(`(()=>{
+    const items=document.querySelectorAll(".saved-app-row"), transfer=new DataTransfer();
+    for (const [i,type] of [[0,"dragstart"],[1,"dragover"],[1,"drop"],[0,"dragend"]])
+      items[i].dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:transfer}));
+  })()`);
+  await until('document.querySelector(".saved-app-open")?.textContent==="收盘复盘"');
+  assert.equal((await library()).arranged,true);
+  await read('document.querySelector(".sidebar-apps [title=创建应用]").click()');
+  await until('!!document.querySelector(".creation-workbench") && !!history.state?.conversationId');
+  const fresh=await rpc('conversation.get',{conversation_id:await read('history.state.conversationId')});
+  assert.ok(fresh.meta.creation_session);
+  const source=path.join(fresh.meta.workspace_dir,'interface');
+  await fs.cp(path.resolve(__dirname,'../examples/workbench'),source,{recursive:true});
+  const manifest=JSON.parse(await fs.readFile(path.join(source,'manifest.json'),'utf8'));
+  await fs.writeFile(path.join(source,'manifest.json'),JSON.stringify({...manifest,name:'周报助手'}));
+  await rpc('themes.appearance',{value:{mode:'light',reading:{}}});
+  await click('试跑已有候选');await click('保存并打开');
+  await until('document.querySelector(".active-workbench")?.textContent==="周报助手"');
+  await click('Cowork');
+  await until('document.querySelector("[aria-label=消息输入]")?.value==="未发送的首页草稿"');
+
+  // Stage an unregistered snapshot as left behind by the old recovery command.
+  const {PluginHost}=require('../electron/plugins.cjs');
+  const host=new PluginHost(process.env.COWORK_APP_DATA_DIR,path.resolve(__dirname,'../plugins/writing'));
+  await fs.writeFile(path.join(source,'manifest.json'),JSON.stringify({...manifest,name:'找回旧工作台'}));
+  const orphan=await host.preview(source);
+  await host.stage(orphan.token);
+  await click('查看全部');await click('从本机找回');
+  await until('document.querySelector(".app-recovery-list")?.textContent.includes("找回旧工作台")');
+  assert.equal((await library()).apps.length,3);
+  await read('[...document.querySelectorAll(".app-recovery-list .app-revision-row")].find(row=>row.textContent.includes("找回旧工作台")).querySelector("button").click()');
+  await click('找回到我的应用');
+  await until('document.querySelectorAll(".saved-app-card").length===4');
+  assert.equal((await library()).apps.find(app=>app.name==="找回旧工作台").versions[0].hash,orphan.hash);
+  console.log('WORKBENCH_APPS_OK');
+}
 async function run(){
   await until('Boolean(document.querySelector("[aria-label=消息输入]"))');
   await input('保留原对话输入');
@@ -318,13 +428,27 @@ async function run(){
   await click('重新试跑');await until('Boolean(document.querySelector(".creation-preview-content iframe"))');
   await until('!document.querySelector(".creation-preview-content .editor-loading")');
   await snapshot('creation-candidate');
-  await click('应用');
-  await until('window.cowork.call("plugins.inventory").then(value=>value.plugins.some(plugin=>plugin.id==="example.focus"&&plugin.enabled))');
-  await until('document.querySelector(".creation-tools-footer").textContent.includes("已应用")');
+  await click('保存为应用');
+  await until('document.querySelector(".creation-tools-footer")?.textContent.includes("已保存")');
+  const workbench=(await rpc('plugins.inventory')).apps[0];
+  assert.equal(workbench.versions[0].source,'example.focus');
+  assert.equal(workbench.designId,cid);
   slowDesign=source;
   await click('退出创造');await until('!document.querySelector(".creation-workbench")');
   assert.equal(await read('Boolean(document.querySelector(".host-creation-toggle"))'),false,'creation entry must wait for the source view revision');
+  await until('document.querySelector("[aria-label=消息输入]")?.value==="保留原对话输入"');
+  slowDesign='';
+  await click('专注工作台');
   await until('Boolean(document.querySelector(".host-creation-toggle"))');
+  await until('!!document.querySelector(".plugin-surface[data-ready=true] iframe")');
+  const opened=(await rpc('plugins.inventory')).apps[0];
+  assert.ok(opened.chatId && opened.chatId!==source && opened.chatId!==cid);
+  await snapshot('workbench-app');
+  await click('Cowork');
+  await until('document.querySelector("[aria-label=消息输入]")?.value==="保留原对话输入"');
+  await snapshot('workbench-sidebar');
+  await click('专注工作台');await until('!!document.querySelector(".host-creation-toggle")');
+  assert.equal((await rpc('plugins.inventory')).apps[0].chatId,opened.chatId);
   slowDesign=cid;
   await click('创造模式');await delay(100);
   assert.equal(await read('Boolean(document.querySelector(".creation-workbench"))'),false,'design actions must wait for session restoration');
@@ -332,6 +456,7 @@ async function run(){
   await click('恢复界面');await until('Boolean(document.querySelector(".modal"))');
   await read('[...document.querySelectorAll(".modal button")].find(el=>el.textContent.trim()==="恢复界面").click()');
   await until('document.querySelector(".creation-tools-footer").textContent.includes("界面已恢复")');
+  assert.equal((await rpc('plugins.inventory')).apps[0].id,workbench.id,'recovery must retain saved apps');
   assert.equal((await rpc('themes.list')).active,originalTheme);
   if(!await read('document.querySelector(".creation-tabs button[aria-expanded=true]")!==null'))await click('更多工具');
   await click('插件');await until('document.querySelector(".creation-management").textContent.includes("拷问模式")');
@@ -368,6 +493,7 @@ async function run(){
   assert.ok(await read('document.querySelector(".project-board").innerText.includes("星辰")'));
   await snapshot('home-board');
   await checkModelRouting(source);
+  await checkApplications(workbench);
   assert.equal(errors.filter(error=>/workbench_render_failed|Uncaught|Maximum update/.test(error)).length,0,errors.join('\n'));
   clearTimeout(deadline);console.log('CREATION_MODE_OK', {platform:process.platform, displayScale:electron.screen.getPrimaryDisplay().scaleFactor, testedZoom:1.25});await rpc('app.quit');
 }

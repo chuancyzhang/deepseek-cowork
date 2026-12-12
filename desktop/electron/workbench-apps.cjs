@@ -1,0 +1,204 @@
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const isApp = manifest => manifest.contributes?.some(e => e.kind === 'workbench' && e.target === 'main');
+const validSource = id => typeof id === 'string' && /^[a-z][a-z0-9.-]{1,80}$/.test(id);
+const validHash = hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash);
+const revision = (pkg, savedAt = Date.now()) => ({
+  source:pkg.manifest.id, hash:pkg.hash, version:pkg.manifest.version, savedAt,
+});
+function findApp(state, id) {
+  const app = state.apps.find(a => a.id === id);
+  if (!app) throw new Error('应用已不在列表中，请重新打开应用管理。');
+  return app;
+}
+function nameOf(value) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > 80) throw new Error('请填写 1 到 80 个字的应用名称。');
+  return value.trim();
+}
+
+// Installed packages are immutable. Multiple named apps can reference the same
+// snapshot without sharing their navigation, draft, design or version history.
+class WorkbenchApps {
+  constructor(host) { this.host = host; }
+
+  async snapshot({source, hash}) {
+    if (!validSource(source) || !validHash(hash)) throw new Error('应用版本记录无效。');
+    const dir = path.join(this.host.root, source, hash);
+    const pkg = await this.host.inspect(dir, {cache:false, stayInDirectory:true});
+    if (pkg.hash !== hash || pkg.manifest.id !== source || !isApp(pkg.manifest)) {
+      throw new Error('应用文件与保存时不一致，请选择历史版本。');
+    }
+    return pkg;
+  }
+
+  // Read old v2 indexes in place. Persist the migration with the next explicit
+  // operation. Never interpret an installed workbench as a startup preference.
+  async migrate(state) {
+    state.apps ??= [];
+    const selected = state.selected['workbench:main'] || [];
+    for (const [id, item] of Object.entries(state.versions)) {
+      if (item.component || !validSource(id) || !validHash(item.active)) continue;
+      let pkg;
+      try {
+        pkg = await this.host.inspect(path.join(this.host.root,id,item.active), {cache:false,stayInDirectory:true});
+        if (!isApp(pkg.manifest)) { item.component = true; continue; }
+        if (pkg.hash !== item.active || pkg.manifest.id !== id) throw new Error('版本校验失败');
+      } catch (error) {
+        if (!selected.some(ref=>ref.startsWith(id+'/'))) continue;
+        console.warn('workbench_migration_unavailable', id, error.code || error.name);
+        pkg = null;
+      }
+      const versions = [{source:id,hash:item.active,version:pkg?.manifest.version || '',savedAt:0}];
+      if (validHash(item.previous) && item.previous !== item.active) {
+        versions.push({source:id,hash:item.previous,version:'',savedAt:0});
+      }
+      state.apps.push({id,name:pkg?.manifest.name || id,versions});
+      delete state.versions[id];
+      for (const [slot,refs] of Object.entries(state.selected)) {
+        state.selected[slot] = refs.filter(ref => !ref.startsWith(id+'/'));
+      }
+    }
+    return state;
+  }
+
+  // Only enumerate local remnants when the user asks. Never run a discovered
+  // package, or bring back a deliberately removed app automatically.
+  async discover() {
+    const state = await this.host.state();
+    const known = new Set([...state.apps.flatMap(a => a.versions.map(v=>v.hash)), ...state.removedApps || []]);
+    const entries = await fs.readdir(this.host.root,{withFileTypes:true}).catch(e=>{
+      if (e.code === 'ENOENT') return [];
+      throw e;
+    });
+    const found = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !validSource(entry.name)) continue;
+      const dir = path.join(this.host.root, entry.name);
+      for (const folder of await fs.readdir(dir,{withFileTypes:true})) {
+        if (!folder.isDirectory() || !validHash(folder.name) || known.has(folder.name)) continue;
+        try {
+          const pkg = await this.host.inspect(path.join(dir,folder.name),{cache:false,stayInDirectory:true});
+          if (!isApp(pkg.manifest) || pkg.hash !== folder.name || pkg.manifest.id !== entry.name) continue;
+          const stat = await fs.stat(path.join(dir,folder.name,'manifest.json'));
+          found.push({...revision(pkg,stat.mtimeMs),name:pkg.manifest.name});
+        } catch (error) { console.warn('workbench_discovery_skipped',entry.name, error.code || error.name); }
+      }
+    }
+    return found.sort((a,b)=>b.savedAt-a.savedAt);
+  }
+
+  async preview({id,hash,source}) {
+    const state = await this.host.state();
+    const version = id ? findApp(state,id).versions.find(v => v.hash === hash) : {source,hash};
+    if (!version) throw new Error('没有找到该版本。');
+    const pkg = await this.snapshot(version);
+    this.host.packages.set(pkg.hash,pkg);
+    return this.host.previewSnapshot(pkg.hash);
+  }
+
+  async seed(id, hash, workspace) {
+    const app = findApp(await this.host.state(),id);
+    if (app.versions[0].hash !== hash) throw new Error('应用已更新，请重新打开设计。');
+    const pkg = await this.snapshot(app.versions[0]);
+    const root = path.join(workspace,'interface');
+    // Only seed a new design workspace. Never replace work from an earlier edit.
+    await fs.mkdir(root);
+    for (const [name,bytes] of pkg.files) {
+      const dest = path.join(root,name);
+      await fs.mkdir(path.dirname(dest),{recursive:true});
+      await fs.writeFile(dest,bytes,{flag:'wx'});
+    }
+  }
+
+  save({token,id,name,baseHash,designId}) {
+    return this.host.mutate(async state=>{
+      const pkg = this.host.previews.get(token);
+      if (!pkg || !isApp(pkg.manifest)) throw new Error('应用预览已过期，请重新预览。');
+      const item = id ? findApp(state,id) : null;
+      if (item && item.versions[0].hash !== baseHash) throw new Error('应用已更新，请核对新版或另存为新应用。');
+      const app = item || {id:'app.'+crypto.randomUUID(),name:nameOf(name ?? pkg.manifest.name),versions:[]};
+      // A history selection or copy can reuse immutable bytes. In particular,
+      // don't rewrite a package that another app is still displaying.
+      const stored = revision(pkg);
+      try { await this.snapshot(stored); }
+      catch(error) {
+        if (error.code !== 'ENOENT') throw error;
+        await this.host.stage(token);
+      }
+      if (!item) state.apps.unshift(app);
+      if (app.versions[0]?.hash !== pkg.hash) {
+        app.versions = [stored,...app.versions.filter(v=>v.hash!==pkg.hash)];
+        delete app.designId;
+      }
+      if (designId) {
+        for (const other of state.apps) if (other.designId === designId) delete other.designId;
+        app.designId = designId;
+      }
+      delete app.failure;
+      await this.host.writeState(state);
+      this.host.discard(token);
+      console.info('workbench_saved',app.id,pkg.hash);
+      return app;
+    });
+  }
+
+  change({action,id,name,target,chatId,designId,hash,previous}) {
+    return this.host.mutate(async state=>{
+      if (action === 'startup') {
+        if (id !== 'home' && id !== 'last') findApp(state,id);
+        state.startup = id;
+      } else {
+        const app = findApp(state,id);
+        switch (action) {
+          case 'rename': app.name = nameOf(name); break;
+          case 'pin': app.pinned = !app.pinned; break;
+          case 'move': {
+            const to = findApp(state,target);
+            state.apps.sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(state.arranged?0:(b.openedAt||0)-(a.openedAt||0)));
+            const index = state.apps.indexOf(to);
+            app.pinned = Boolean(to.pinned);
+            state.apps.splice(state.apps.indexOf(app),1);
+            state.apps.splice(index,0,app);
+            state.arranged = true;
+            break;
+          }
+          case 'design':
+            if (app.versions[0].hash !== hash) throw new Error('应用已更新，请重新打开设计。');
+            app.designId = designId;
+            break;
+          case 'open':
+            if (app.versions[0].hash !== hash) throw new Error('应用版本已改变，请重新打开。');
+            if (previous && previous.id !== id) findApp(state,previous.id).chatId = previous.chatId;
+            state.lastApp = id;
+            app.chatId = chatId;
+            app.openedAt = Date.now();
+            delete app.failure;
+            break;
+          case 'failed':
+            if(hash && app.versions[0].hash !== hash) return this.summary(state);
+            app.failure = '上次打开失败，可重试或选择历史版本。';
+            if (state.startup === id || state.startup === 'last' && state.lastApp === id) state.startup = 'home';
+            break;
+          case 'leave': app.chatId = chatId; break;
+          case 'delete':
+            state.apps = state.apps.filter(a=>a!==app);
+            state.removedApps = [...new Set([...state.removedApps || [], ...app.versions.map(v=>v.hash)])];
+            if (state.startup === id) state.startup = 'home';
+            if (state.lastApp === id) delete state.lastApp;
+            break;
+          default: throw new Error('未知应用操作。');
+        }
+      }
+      await this.host.writeState(state);
+      console.info('workbench_changed',action,id);
+      return this.summary(state);
+    });
+  }
+
+  summary(state) {
+    return {apps:state.apps, startup:state.startup || 'home', lastApp:state.lastApp, arranged:state.arranged};
+  }
+}
+module.exports = {WorkbenchApps,isApp};

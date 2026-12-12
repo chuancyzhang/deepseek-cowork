@@ -47,14 +47,23 @@ export class HostSDK {
   constructor(store:HostStore){this.store=store;}
   snapshot(lease:Lease) {
     const c=this.controller,caps=lease.plugin.capabilities,id=lease.scope.conversationId??c.selectedId.current;
-    if(lease.mode==='preview')return previewSnapshot(c.theme);
+    if(lease.mode==='preview'||this.isolatedApp(lease))return previewSnapshot(c.theme);
+    // The chat picker should not carry another chat's draft summary or attachments.
+    const conversations=c.registry.activeApp===lease.plugin&&caps.includes('conversations.read')
+      ? c.conversations.map(({id,title,updated_at,meta,has_messages})=>({id,title,updated_at,meta,has_messages}))
+      : c.conversations;
     return {conversationId:id,route:c.route,theme:c.theme,
-      ...(caps.includes('conversations.read')?{conversations:c.conversations,conversation:conversationAt(this.store,id),events:this.store.get(this.store.sessionKey('events',id),[])}:{}),
+      ...(caps.includes('conversations.read')?{conversations,conversation:conversationAt(this.store,id),events:this.store.get(this.store.sessionKey('events',id),[])}:{}),
       ...(caps.includes('drafts.read')?{draft:c.drafts.get(id).value}:{}),
       ...(caps.includes('document.read')?{editor:this.editor(lease)}:{}),
       state:this.store.get(this.stateKey(lease),{})};
   }
   stateKey(lease:Lease){return `plugin-state:${lease.plugin.id}:${lease.plugin.stateVersion||1}:${lease.scope.extensionId}`;}
+  isolatedApp(lease:Lease){
+    const registry=this.controller.registry;
+    return lease.plugin.contributes.some(e=>e.kind==='workbench'&&e.target==='main')&&
+      (lease.mode==='warm'||registry.switching||('activeApp' in registry&&registry.activeApp!==lease.plugin));
+  }
   editor(lease:Lease,params:any={}){
     const id=params.conversationId??lease.scope.conversationId??this.controller.selectedId.current;
     const path=params.path??lease.scope.filePath??this.store.get(this.store.sessionKey('activeFile',id),'');
@@ -67,6 +76,10 @@ export class HostSDK {
   async invoke(lease:Lease,method:string,params:any={}) {
     this.assert(lease);
     if(lease.mode==='preview')return previewInvoke(lease.plugin,this.controller.theme,method);
+    if(this.isolatedApp(lease)){
+      if(method in writeMethods)throw new Error('界面预览或切换期间不能修改工作内容。');
+      return previewInvoke(lease.plugin,this.controller.theme,method);
+    }
     if(method==='snapshot')return this.snapshot(lease);
     const capability=readMethods[method]||writeMethods[method],mutation=method in writeMethods;
     if(!capability||!lease.plugin.capabilities.includes(capability))throw new Error('插件未声明此操作所需的能力：'+method);

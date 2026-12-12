@@ -10,6 +10,7 @@ import {elapsedTime, formatDuration, isActive, mergeEvents, unwrapEvents} from '
 import {chatWorkspace, pathKey, projectPaths} from './projects';
 import type {Conversation, ProjectRecord, Run, RuntimeEvent} from './types';
 import './navigation.css';
+import {AppSwitcher} from './plugins/AppNavigation';
 
 const call = <T = any,>(method: string, params?: unknown) => window.cowork.call<T>(method, params);
 const menuNames = [['file','文件'],['edit','编辑'],['view','视图'],['help','帮助']] as const;
@@ -20,7 +21,7 @@ export default function AppNavigation() {
   const c = useWorkbench();
   const [runs] = useHostField<Record<string,Run>>('runs',{});
   const [sidebarTarget] = useHostField<HTMLDivElement | null>('navigation:sidebarTools',null);
-  const [panel,setPanel] = useState<''|'search'|'tasks'|'shortcuts'>('');
+  const [panel,setPanel] = useState<''|'search'|'tasks'|'shortcuts'|'apps'>('');
   const [menu,setMenu] = useState('');
   const searchTrigger = useRef<HTMLButtonElement>(null), tasksTrigger = useRef<HTMLButtonElement>(null);
   const toolsTarget = c.sidebar ? sidebarTarget : null;
@@ -87,6 +88,7 @@ export default function AppNavigation() {
       <button className="icon-button navigation-sidebar" title="显示 / 隐藏侧边栏 · Ctrl+Shift+S" aria-label={c.sidebar?'收起侧边栏':'展开侧边栏'} aria-expanded={c.sidebar} onClick={()=>c.setSidebar(previous=>!previous)}><PanelLeft size={18}/></button>
       <span className="navigation-divider" aria-hidden="true"/>
       <nav className="application-menus" aria-label="应用菜单">{menuNames.map(([id,label])=><button key={id} aria-haspopup="menu" aria-expanded={menu===id} onMouseDown={event=>event.preventDefault()} onClick={event=>void openMenu(id,event.currentTarget)} onKeyDown={event=>{if(event.key==='ArrowDown'){event.preventDefault();void openMenu(id,event.currentTarget);}}}>{label}</button>)}</nav>
+      <AppSwitcher show={panel==='apps'} toggle={open=>setPanel(open?'apps':'')}/>
       <div className="navigation-space"/>
       {!toolsTarget && <><BrandLabel/>{tools}</>}
     </header>

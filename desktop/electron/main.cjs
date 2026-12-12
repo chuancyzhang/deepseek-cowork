@@ -461,8 +461,16 @@ else {
       if (method.startsWith('plugins.')) await backend.ready;
       if (method === 'plugins.list') return plugins.list();
       if (method === 'plugins.inventory') return {...await plugins.inventory(), modes:await backend.call('modes.list',{})};
+      if (method === 'plugins.apps_discover') return plugins.apps.discover();
+      if (method === 'plugins.apps_preview') return servePlugin(await plugins.apps.preview(params));
+      if (method === 'plugins.apps_save') return plugins.apps.save(params);
+      if (method === 'plugins.apps_change') return plugins.apps.change(params);
       if (method === 'creation.prepare') {
         const session = await backend.call('creation.open', params);
+        if (params.app_id && params.new_design === true) {
+          await plugins.apps.seed(params.app_id,params.app_hash,session.workspace);
+          await plugins.apps.change({action:'design',id:params.app_id,hash:params.app_hash,designId:session.conversation_id});
+        }
         const reference = path.join(session.workspace, 'reference');
         await fs.mkdir(reference, {recursive:true});
         // Seed SDK references without overwriting edited examples or candidates.
@@ -490,7 +498,7 @@ else {
       if (method === 'plugins.discard') { plugins.discard(params.token); return {discarded:true}; }
       if (method === 'plugins.rollback_preview') return servePlugin(await plugins.rollbackPreview(params.id));
       if (method === 'plugins.enable_preview') return servePlugin(await plugins.enablePreview(params.id));
-      if (method === 'plugins.recover') return plugins.recover();
+      if (method === 'plugins.recover') return plugins.recover(params);
       if (method === 'plugins.disable') return plugins.disable(params.id);
       if (method === 'plugins.rollback') return plugins.rollback(params.id);
       if (method === 'plugins.export') {

@@ -1,7 +1,11 @@
 import type {Extension,Plugin,ModePlugin} from '../types';
 import type {SaveCoordinator} from '../host/saveCoordinator';
 export type Contribution={plugin:Plugin;extension:Extension};
-export type Inventory={plugins:Plugin[];selected:Record<string,string[]>;catalog?:Plugin[];modes?:ModePlugin[]};
+export type AppVersion={hash:string;source:string;version:string;savedAt:number};
+export type SavedApp={id:string;name:string;versions:AppVersion[];pinned?:boolean;failure?:string;openedAt?:number;chatId?:string;designId?:string};
+export type AppLibrary={apps:SavedApp[];startup:string;lastApp?:string;arranged?:boolean};
+export type Inventory={plugins:Plugin[];selected:Record<string,string[]>;catalog?:Plugin[];modes?:ModePlugin[]}&Partial<AppLibrary>;
+export const isWorkbenchApp=(plugin:Plugin)=>!plugin.builtin&&plugin.contributes.some(e=>e.kind==='workbench'&&e.target==='main');
 type Candidate={plugin:Plugin;ready:Set<string>;expected:Set<string>;failure:string};
 const call=<T=any>(method:string,params?:unknown)=>window.cowork.call<T>(method,params);
 
@@ -14,14 +18,28 @@ export class PluginRegistry {
   listeners=new Set<()=>void>();
   pending=new Set<Promise<unknown>>();
   switching=false;
+  activeApp:Plugin|null=null;
+  private refreshId=0;
   changed() {this.version++; for(const listener of this.listeners) listener();}
   subscribe=(listener:()=>void)=>{this.listeners.add(listener);return ()=>{this.listeners.delete(listener);};};
   snapshot=()=>this.version;
-  async refresh(){this.inventory=await call<Inventory>('plugins.inventory');this.changed();}
+  async refresh(){
+    const id=++this.refreshId,inventory=await call<Inventory>('plugins.inventory');
+    if(id===this.refreshId){this.inventory=inventory;this.changed();}
+  }
+  updateLibrary(library:Partial<AppLibrary>){
+    this.refreshId++;
+    this.inventory={...this.inventory,...library};
+    this.changed();
+  }
+  async appChange(action:string,id:string,fields:Record<string,unknown>={}){
+    this.updateLibrary(await call<AppLibrary>('plugins.apps_change',{action,id,...fields}));
+  }
   async enableMode(id:string,enabled:boolean){
     this.inventory={...this.inventory,modes:await call<ModePlugin[]>('modes.enable',{id,enabled})};this.changed();
   }
   resolve(kind:Extension['kind'],target:string):Contribution[] {
+    if(this.activeApp&&kind==='workbench'&&target==='main')return this.contributions(this.activeApp,kind,target);
     const refs=this.inventory.selected[`${kind}:${target}`]||this.inventory.selected[`${kind}:*`]||[];
     return refs.flatMap(ref=>this.inventory.plugins.flatMap(plugin=>plugin.contributes.filter(extension=>`${plugin.id}/${extension.id}`===ref).map(extension=>({plugin,extension}))));
   }
@@ -32,13 +50,14 @@ export class PluginRegistry {
   failed(message:string,hash:string){if(this.candidate?.plugin.hash===hash){this.candidate.failure=message;this.changed();}}
   expect(key:string,hash:string){if(this.candidate?.plugin.hash===hash)this.candidate.expected.add(key);}
   track<T>(operation:Promise<T>):Promise<T>{this.pending.add(operation);void operation.finally(()=>this.pending.delete(operation)).catch(()=>{});return operation;}
-  async apply(plugin:Plugin,saves:SaveCoordinator) {
+  async apply(plugin:Plugin,saves:SaveCoordinator,commitApp?:()=>Promise<void>) {
     if(this.switching)throw new Error('另一个界面正在切换，请稍候。');
     if(!plugin.token)throw new Error('请先预览候选版本。');
-    this.switching=true;
+    this.switching=true;this.changed();
     try {
       await Promise.all([...this.pending]);await saves.preserve('plugin');
-      const staged=await call<Plugin>('plugins.stage',{token:plugin.token});
+      // Application previews already hold the verified snapshot. Write files only on save.
+      const staged=commitApp?plugin:await call<Plugin>('plugins.stage',{token:plugin.token});
       if (staged.contributes.some(extension=>extension.kind!=='toolbar')) {
         this.candidate={plugin:staged,ready:new Set(),expected:new Set(),failure:''};this.changed();
         // Slots and offscreen probes register before readiness is evaluated.
@@ -55,20 +74,36 @@ export class PluginRegistry {
         });
       }
       await saves.preserve('plugin');
+      if(commitApp){await commitApp();return;}
       await call('plugins.install',{token:plugin.token});
       await this.refresh();
     } finally {this.candidate=null;this.switching=false;this.changed();}
   }
-  private async changeSelection(method:string,params:unknown,saves:SaveCoordinator){
+  async leaveApp(saves:SaveCoordinator,leave:()=>Promise<void>){
     if(this.switching)throw new Error('另一个界面正在切换，请稍候。');
-    this.switching=true;
+    this.switching=true;this.changed();
     try{
       await Promise.all([...this.pending]);await saves.preserve('plugin');
-      this.inventory={...await call<Inventory>(method,params),modes:this.inventory.modes};
-      if(method==='plugins.recover')this.recoveryEpoch++;
+      await leave();
+      this.activeApp=null;
     }finally{this.switching=false;this.changed();}
   }
-  async recover(saves:SaveCoordinator){await this.changeSelection('plugins.recover',{},saves);}
+  private async changeSelection(method:string,params:unknown,saves:SaveCoordinator,restoreChat?:()=>Promise<void>){
+    if(this.switching)throw new Error('另一个界面正在切换，请稍候。');
+    this.switching=true;this.changed();
+    try{
+      await Promise.all([...this.pending]);await saves.preserve('plugin');
+      this.refreshId++;
+      this.inventory={...await call<Inventory>(method,params),modes:this.inventory.modes};
+      if(method==='plugins.recover'){
+        this.recoveryEpoch++;this.activeApp=null;
+        await restoreChat?.();
+      }
+    }finally{this.switching=false;this.changed();}
+  }
+  async recover(saves:SaveCoordinator,chatId?:string,restoreChat?:()=>Promise<void>){
+    await this.changeSelection('plugins.recover',{appId:this.activeApp?.id,chatId},saves,restoreChat);
+  }
   async disable(id:string,saves:SaveCoordinator){await this.changeSelection('plugins.disable',{id},saves);}
   command(id:string){
     for(const plugin of this.inventory.plugins.filter(plugin=>plugin.enabled)){

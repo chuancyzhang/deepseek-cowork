@@ -5,6 +5,7 @@ import {Empty, ErrorState, managementNames, PageToolbar} from '../Management';
 import {rpc} from '../managementApi';
 import type {Plugin} from '../types';
 import './pluginManager.css';
+import {AppLibrary} from './AppLibrary';
 
 const Appearance = lazy(() => import('../management/Preferences').then(module => ({default: module.Appearance})));
 const permissions: Record<string, string> = {
@@ -56,11 +57,12 @@ function PluginCatalog({apps}: {apps: boolean}) {
   return <section className="plugin-manager" aria-label={apps ? '应用' : '界面插件'}>
     <PageToolbar title={title}>
       <div className="page-search"><Search size={16}/><input aria-label={'搜索' + title} placeholder={'搜索' + title + '名称或用途'} value={query} onChange={event => setQuery(event.target.value)}/></div>
-      <button className="primary" disabled={pending} onClick={() => void perform(() => preview('plugins.preview'))}><Plus size={15}/>添加本地插件</button>
+      <button className={apps?'secondary':'primary'} disabled={pending} onClick={() => void perform(() => preview('plugins.preview'))}><Plus size={15}/>添加本地插件</button>
     </PageToolbar>
     {failure && <ErrorState message={failure} retry={load}/>}
     {busy && <p role="status" className="muted">正在处理…</p>}
-    {!failure && !busy && !plugins.length && !modes.length && !actions.length &&
+    {apps && <AppLibrary query={query}/>}
+    {!failure && !busy && !plugins.length && !modes.length && !actions.length && (!apps || !!query && !registry.inventory.apps?.some(app=>matches(app.name))) &&
       <Empty icon={LayoutGrid} title={query ? '没有匹配的' + title : '还没有应用'} detail={query ? '换个名称试试。' : '添加提供独立页面的本地插件，预览并启用后就能在这里打开。'}/>}
     <div className="plugin-list">
       {actions.map(action => <section className="plugin-card" key={action.id}>

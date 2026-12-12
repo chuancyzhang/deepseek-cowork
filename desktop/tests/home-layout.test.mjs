@@ -4,6 +4,17 @@ import {homeScope,homeChats,moveModule} from '../src/homeLayout.ts';
 import {availableRows,boardChanges,boardIssues} from '../src/board.ts';
 import {shareBoard,encodeShare,decodeShare,shareDiff} from '../src/management/studioTransfer.ts';
 import {exportTask,importTask} from '../src/management/expertMethod.ts';
+import {sameExample} from '../src/plugins/creation/designPlan.ts';
+
+test('validation accepts rebuilt rows but rejects edited input or newer results',()=>{
+  const row={id:'A',condition:'点击',expected:'详情',button:'展开',practice:{instructions:'核对',output:'旧结果'}};
+  const rebuilt=JSON.parse(JSON.stringify(row));
+  assert.ok(sameExample(rebuilt,row));
+  for(const difference of [{id:'B'},{condition:'其他'},{expected:'摘要'},{button:'收起'},
+    {result:{target:'new',ok:true,method:'manual'}},{practice:{instructions:'核对',output:'新结果'}}]){
+    assert.equal(sameExample({...rebuilt,...difference},row),false);
+  }
+});
 
 test('home follows moved projects without mixing independent, hidden or scheduled chats',()=>{
   const projects=[{path:'D:/Work',name:'新目录',previous_paths:['C:/Old']},{path:'X:/Old',archived:true}];
@@ -53,6 +64,13 @@ test('versioned team sharing binds no project, secret, automatic schedule, sampl
   const body=encodeShare(shareBoard(board));
   assert.ok(!body.includes('private'));
   assert.equal(decodeShare(body).options.length,1);
+  const {format,kind,payload}=JSON.parse(body);
+  const sorted=JSON.stringify({payload:{options:payload.options,name:payload.name,columns:payload.columns},kind,format},null,2);
+  assert.deepEqual(decodeShare(sorted),decodeShare(body));
+  assert.throws(()=>decodeShare(JSON.stringify({format,kind,payload:{...payload,private:'hidden'}})));
+  assert.equal(decodeShare(encodeShare({...draft,prompt:'统计 token: 数量'})).prompt,'统计 token: 数量');
+  assert.throws(()=>encodeShare({...draft,prompt:'access_token: confidential'}));
+  assert.throws(()=>encodeShare({...draft,prompt:'auth_token=confidential'}));
   assert.throws(()=>decodeShare(body.replace('summary','script')));
   assert.throws(()=>encodeShare({...draft,prompt:'token=private'}));
   const kit={kind:'kit',name:'审核',parts:[{kind:'expert',key:'private',name:'编辑'}]};

@@ -61,7 +61,7 @@ function checkMethod(method: Method) {
   if (typeof method.name !== 'string' || typeof method.instructions !== 'string'
     || !method.name.trim() || !method.instructions.trim()) throw Error('请填写名称和工作指引。');
   const text = method.name + '\n' + method.instructions;
-  const credentials = /(?:api[_-]?key|secret|password|access[_-]?token|token|cookie|authorization|密钥|密码|令牌|凭据)["']?\s*[:=：]|\bbearer\s+\S+|-----BEGIN [^\n]*PRIVATE KEY-----|\b(?:sk-|ghp_|github_pat_|xox[baps]-|AKIA)[\w-]{8,}|https?:\/\/[^/\s]+:[^/\s]+@/i;
+  const credentials = /(?:api[_-]?key|secret|password|access[_-]?token|cookie|authorization|密钥|密码|令牌|凭据)["']?\s*[:=：]|token["']?\s*[:=：](?![ \t]*(?:数量|总数|用量|消耗量|计数|长度|count|usage)(?=$|[\s，。；、,;]))|\bbearer\s+\S+|-----BEGIN [^\n]*PRIVATE KEY-----|\b(?:sk-|ghp_|github_pat_|xox[baps]-|AKIA)[\w-]{8,}|https?:\/\/[^/\s]+:[^/\s]+@/i;
   const localReference = /\bfile:\/\/|\b[a-z]:[\\/]|\\\\[^\\\n]+\\|\/(?:home|Users|mnt|private|root|tmp|var|etc)\//i;
   if (credentials.test(text) || localReference.test(text)) throw Error('做法里可能有凭据或本机路径，请删除后再试。');
 }

@@ -1,4 +1,5 @@
 """Version 2: collaboration facts, separate from private conversation storage."""
+import json
 import time
 
 from sqlalchemy import Boolean, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
@@ -149,6 +150,31 @@ class SpaceAssetRevision(Base):
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
 
 
+def is_shared_method(body):
+    """Recognize Cowork exports, including legacy snapshots stored as manual shares."""
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    if (not isinstance(data, dict) or set(data) != {"format", "kind", "payload"}
+            or data["format"] != "cowork.shared.v1"):
+        return False
+    kind, item = data["kind"], data["payload"]
+    if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
+        return False
+    if kind == "task":
+        return (item.get("kind") == "cowork-task" and item.get("version") == 1
+                and isinstance(item.get("requires_files"), bool) and isinstance(item.get("prompt"), str)
+                and bool(item["prompt"].strip()))
+    if kind == "expert":
+        return (item.get("format") == "cowork.expert.v1" and isinstance(item.get("instructions"), str)
+                and bool(item["instructions"].strip()))
+    if kind == "kit":
+        return isinstance(item.get("parts"), list) and bool(item["parts"])
+    return (kind == "board" and isinstance(item.get("columns"), list) and bool(item["columns"])
+            and isinstance(item.get("options"), list) and bool(item["options"]))
+
+
 class SpaceShare(Base):
     __tablename__ = "team_space_shares"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
@@ -156,6 +182,7 @@ class SpaceShare(Base):
     author_id: Mapped[str] = mapped_column(String(32))
     plan_id: Mapped[str] = mapped_column(String(32), default="")
     title: Mapped[str] = mapped_column(String(200))
+    content_type: Mapped[str] = mapped_column(String(16), default="result", server_default="result")
     state: Mapped[str] = mapped_column(String(16), default="active")
     revision: Mapped[int] = mapped_column(Integer, default=1)
     latest: Mapped[int] = mapped_column(Integer, default=1)

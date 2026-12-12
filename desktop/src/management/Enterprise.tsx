@@ -3,7 +3,7 @@ import {useEnterpriseAccount} from '../host/EnterpriseAccount';
 import { useEffect, useState } from 'react';
 import { ArrowUpRight, Building2, Check, ChevronRight, FileText, LoaderCircle, LogOut, Plus, RefreshCw, Users } from 'lucide-react';
 import { Empty, ErrorState, Field, JobProgress, PageHead, PageToolbar, useFormDraft } from '../Management';
-import {marker} from './studioTransfer';
+import {TeamPager,useTeamPage} from './TeamPage';
 import TeamMethods from './TeamMethods';
 import { operation, rpc } from '../managementApi';
 type Props = { kind: string; onError: (message: string) => void; onDirty: (value: boolean) => void; openConversation: (id: string) => void;
@@ -60,13 +60,14 @@ function ConnectionForm({ onDirty, submit, busy }: Props & { submit: (value: any
 }
 
 function TeamSpaces(props: Props) {
-  const [spaces, setSpaces] = useState<any[]>([]), [space, setSpace] = useState<any>(null), [tab, setTab] = useState('plans'), [items, setItems] = useState<any[]>([]);
+  const [spaces, setSpaces] = useState<any[]>([]), [space, setSpace] = useState<any>(null), [tab, setTab] = useState('plans');
   const [failure, setFailure] = useState(''), [busy, setBusy] = useState(false), [job, setJob] = useState<any>(null), [form, setForm] = useState<any>(null), [object, setObject] = useState<any>(null);
   async function act(method: string, params: any = {}) { setBusy(true); setFailure(''); try { return await operation(method, { space_id: space?.id, ...params }, setJob); } catch (error) { setFailure((error as Error).message); } finally { setBusy(false); setJob(null); } }
   async function load() { const result = await act('team.list'); if (result) setSpaces(result.items); }
   useEffect(() => { void load(); }, []);
   async function open(id: string) { const value = await act('team.detail', { space_id: id }); if (value) { setSpace(value); setTab('plans'); setObject(null); setForm(null); } }
-  useEffect(() => { if (space&&tab!=='methods') void act('team.collection', { collection: tab }).then(result => { if (result) setItems((result.items || []).filter((row:any)=>tab!=='shares'||!row.title?.startsWith(marker))); }); }, [space?.id, tab, space?.revision]);
+  const page=useTeamPage<any>(tab==='methods'?undefined:space?.id,tab,space?.revision);
+  const items=page.items;
   if (form) return <TeamForm {...props} item={form} space={space} back={() => setForm(null)} saved={async result => { setForm(null); await open(result.id || space.id); }}/ >;
   const createButton = <button className="primary" disabled={busy} onClick={() => setForm({ action: space ? 'conversation' : 'space.create' })}><Plus size={16}/>{space ? '新建任务' : '创建空间'}</button>;
   return <>{space ? <PageHead title={space.name} detail={space.description} back={() => { setSpace(null); setObject(null); void load(); }}>{createButton}</PageHead> : <PageToolbar title="团队空间">{createButton}</PageToolbar>}
@@ -75,8 +76,12 @@ function TeamSpaces(props: Props) {
       <div className="segmented">{[['plans','计划'],['assets','资料'],['shares','成果'],['methods','做法'],['snapshots','任务快照'],['members','成员'],['events','动态']].map(([id,label]) => <button key={id} className={tab === id ? 'selected' : ''} onClick={() => { setTab(id); setObject(null); }}>{label}</button>)}</div>
       {tab==='methods'?<TeamMethods key={space.id} space={space}/>:<>
       {tab === 'plans' && <button className="secondary" onClick={() => setForm({ action: 'plan.create' })}><Plus size={15}/>新建计划</button>}
-      {!items.length && !busy && <Empty title="这里还没有内容" detail="从创建一项计划或任务开始。"/>}
+      {page.legacy&&<p role="status">团队服务升级前，成果和做法会一起显示。</p>}
+      {page.loading&&<p role="status">正在读取…</p>}
+      {page.failure&&<ErrorState message={page.failure} retry={page.refresh}/>}
+      {!items.length && !busy && !page.loading && !page.failure && !page.index && <Empty title="这里还没有内容" detail="从创建一项计划或任务开始。"/>}
       <div className="resource-list">{items.map(item => <div className="model-row" key={item.id}><FileText size={19}/><div className="grow"><button className="resource-title" onClick={async () => { if (['members','events'].includes(tab)) return; const result = await act('team.object', { kind: ({ plans:'plan',assets:'asset',shares:'share',snapshots:'snapshot' } as any)[tab], id: item.id }); if (result) setObject(result); }}>{item.title || item.name || item.event || item.type}</button><small>{item.description || item.status || item.role || item.state}</small></div></div>)}</div>
+      <TeamPager page={page} disabled={busy} onChange={()=>setObject(null)}/>
       {object && <section className="object-detail"><div className="section-heading"><h3>{object.title || object.name}</h3><button className="secondary" onClick={() => setObject(null)}>收起</button></div><p className="preserve-lines">{object.description || object.body || object.content || object.snapshots?.[0]?.body}</p>
         {tab === 'plans' && <button className="secondary" onClick={() => setForm({ ...object, action: 'plan.update' })}>编辑计划</button>}
         {tab === 'assets' && object.revisions?.map((revision: any) => <div className="model-row" key={revision.id}><span>版本 {revision.number}</span><button className="secondary" onClick={async () => { const path = await rpc('dialog.save', { name: object.name }); if (path) await act('team.download', { revision_id: revision.id, path }); }}>下载</button></div>)}

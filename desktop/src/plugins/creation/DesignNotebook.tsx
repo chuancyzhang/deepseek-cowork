@@ -4,7 +4,7 @@ import {useState,useEffect,useRef,type ReactNode} from 'react';
 import {Check, ChevronRight, LoaderCircle, Plus, RotateCcw, X} from 'lucide-react';
 import {useWorkbench} from '../../host/Host';
 import {messageText} from '../../runtime';
-import {practiceInstructions,designRequest, emptyPlan, noteVersion, rememberResult, suggestions,
+import {practiceInstructions,designRequest, emptyPlan, noteVersion, sameExample, rememberResult, suggestions,
   type CheckResult, type Decision, type DesignPlan, type Example} from './designPlan';
 
 type Props = {
@@ -34,12 +34,12 @@ export function DesignNotebook({extra,tab,target,previewHash,busy,previousTheme,
     try{
       for(const [i,item] of items.entries()){
         setStep('正在试算例子 '+(i+1)+' / '+items.length+'…');
-        const result=await operation('studio.trial',{prompt:instructions,sample:item.condition,model_id:c.current?.meta.selected_model_id},undefined,ctrl.signal);
+        const result=await operation('studio.trial',{prompt:instructions,sample:item.condition,conversation_id:cid,model_id:c.current?.meta.selected_model_id||c.settings?.selected_model_id},undefined,ctrl.signal);
         if(ctrl.signal.aborted||c.selectedId.current!==cid)return;
         const latest=c.host.get<WorkspaceView>(c.host.sessionKey('workspaceView',cid)).creationPlan;
-        if(!latest||practiceInstructions(latest)!==instructions||!latest.cases.includes(item))
+        if(!latest||practiceInstructions(latest)!==instructions||!latest.cases.some(row=>sameExample(row,item)))
           throw Error('要求或例子已经修改，请按最新内容重新试算。');
-        c.changeWorkspace({creationPlan:{...latest,cases:latest.cases.map(row=>row===item?
+        c.changeWorkspace({creationPlan:{...latest,cases:latest.cases.map(row=>row.id===item.id?
           {...row,oldPractice:row.practice||row.oldPractice,practice:{instructions,output:result.after},
             previous:row.result||row.previous,result:undefined}:row)}});
       }
@@ -81,10 +81,13 @@ export function DesignNotebook({extra,tab,target,previewHash,busy,previousTheme,
   }
   function mark(item:Example, ok:boolean) {
     const result:CheckResult={target,ok,method:'manual',detail:ok?'手动核对符合预期':'手动核对不符合预期'};
-    change({cases:cases.map(entry=>entry===item?rememberResult(entry,result):entry)});
+    change({cases:cases.map(entry=>entry.id===item.id?rememberResult(entry,result):entry)});
   }
   async function saveVersion(next:DesignPlan){
-    change(next);
+    if(c.selectedId.current!==cid)return;
+    setLastSaved('');
+    // A restored version is a full snapshot. Absent optional fields clear later choices.
+    c.changeWorkspace({creationPlan:next});
     try {
       await c.saveView(cid);
       if(c.selectedId.current===cid)setLastSaved(tab==='versions'?'已恢复设计笔记，当前工作台未更改。':'已保存，可在「版本」中查看。');
@@ -92,7 +95,7 @@ export function DesignNotebook({extra,tab,target,previewHash,busy,previousTheme,
       if(c.selectedId.current===cid)c.error('笔记暂时未能保存，内容已保留。'+(error as Error).message);
     }
   }
-  const canSave=Boolean(goal.trim()||rules.some(r=>r.text.trim())||directions.some(d=>d.text.trim())||cases.length);
+  const canSave=Boolean(goal.trim()||rules.some(r=>r.text.trim())||directions.some(d=>d.text.trim())||cases.length||plan.study||plan.studyFile);
   if(tab==='idea')return <section className="creation-notebook" aria-label="目前的想法">
     <div className="creation-line"><h2>目前的想法</h2>
       <button className="secondary" onClick={()=>chooseDraft('outline')}>拟整理请求</button></div>
@@ -171,7 +174,7 @@ export function DesignNotebook({extra,tab,target,previewHash,busy,previousTheme,
         <button className="secondary" disabled={busy} onClick={()=>onPreview(p.id)}>预览上一版</button></div>):<p>更新过的界面插件可以在这里预览上一版，确认后再应用。</p>}
     <h3>设计笔记</h3>
     {!versions.length&&<p>在「想法」里保存笔记版本后，可以找回当时的目标、要求和例子。</p>}
-    {versions.map(({at,...version},index)=><details className="creation-version" key={at}>
+    {versions.map(({at,...version},index)=><details className="creation-version" key={at+'-'+(versions.length-index)}>
       <summary>{new Date(at).toLocaleString()} · {version.goal.slice(0,32)||'设计笔记'}</summary>
       <p>{version.goal}</p>
       {version.rules.map(rule=><p key={rule.id}>{states[rule.state]} · {rule.text}</p>)}

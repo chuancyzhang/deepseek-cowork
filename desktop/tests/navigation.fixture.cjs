@@ -62,11 +62,25 @@ Backend.prototype.call=async function(method,p={}){
     if(method==='team.list')return {items:[space]};
     assert.equal(p.space_id,space.id);
     if(method==='team.detail')return space;
-    if(method==='team.collection')return {items:p.collection==='shares'&&share?[share]:[]};
+    if(method==='team.collection'){
+      if(p.collection!=='shares')return {items:[]};
+      const {content_type,offset,limit}=p.filters;
+      assert.equal(limit,50);
+      if(content_type==='result')return {content_type,items:[{id:'regular',title:'【做法】会议记录'}]};
+      assert.equal(content_type,'method');
+      assert.equal(p.filters.state,'active');
+      if(methodSpace.paging){
+        methodSpace.pages.push(offset);
+        return {content_type,items:offset?[{...share,id:'second',title:'第二页的做法'}]:[share],has_more:!offset};
+      }
+      return {content_type,items:share?[share]:[],has_more:false};
+    }
     if(method==='team.object'&&p.id===share?.id)return share;
     if(method==='team.execute'&&p.action==='share.publish'){
       assert.ok(p.operation_id);
       const {title,body,source_state}=p.payload;
+      assert.equal(p.payload.content_type,'method');
+      assert.equal(title,'团队周报');
       assert.equal(source_state,'manual');
       const next=(share?.revision||0)+1;
       if(share){assert.equal(p.payload.id,share.id);assert.equal(p.payload.revision,share.revision);}
@@ -662,6 +676,8 @@ async function checkSharedMethod(){
   await until('!!document.querySelector(".library-collection")');
   await read('document.querySelector(".library-collection").click()');
   await until('document.querySelector(".segmented")?.textContent.includes("做法")');
+  await clickText('.segmented button','成果');
+  await until('document.querySelector(".resource-list")?.innerText.includes("【做法】会议记录")');
   await clickText('.segmented button','做法');
   const button=async name=>{
     await until('[...document.querySelectorAll("button")].some(e=>!e.disabled&&e.textContent.trim()==='+JSON.stringify(name)+')');
@@ -690,6 +706,15 @@ async function checkSharedMethod(){
   await button('导入前核对');await until('!!document.querySelector(".reusable-task")');
   await clickText('.reusable-task button','取消');
   assert.equal(methodSpace.share.snapshots.length,2);
+  methodSpace.paging=true;methodSpace.pages=[];
+  await clickText('.studio-panel button','刷新');
+  await until('document.querySelector(".studio-panel")?.innerText.includes("下一页")');
+  assert.deepEqual(methodSpace.pages,[0]);
+  await button('下一页');
+  await until('document.querySelector(".studio-panel")?.innerText.includes("第二页的做法")');
+  await button('上一页');
+  await until('document.querySelector(".studio-entry")?.innerText.includes("团队周报")');
+  assert.deepEqual(methodSpace.pages,[0,50,0]);
   methodSpace=null;
 }
 async function checkEnterpriseLogin() {

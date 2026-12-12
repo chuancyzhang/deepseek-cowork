@@ -84,7 +84,6 @@ async function run() {
   assert.match(team.system_prompt, /依次协作[\s\S]*1\. 审校[\s\S]*2\. 编辑/);
   await click('团队试用');
   await until('!!document.querySelector("[aria-label=团队试用]")');
-  await fill('[aria-label=团队试用] textarea','这是一份虚构的审阅材料。');
   const reviews=[];
   const server=require('node:http').createServer(async(req,res)=>{
     const body=[];for await(const part of req)body.push(part);
@@ -98,6 +97,9 @@ async function run() {
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   try{
     await rpc('settings.save_model',{name:'评审试用',model_name:'fixture',api_key:'test-only',base_url:'http://127.0.0.1:'+server.address().port+'/v1'});
+    win.webContents.send('cowork:events',[{event:'settings_changed'}]);
+    await until('document.querySelector("[aria-label=团队试用]")?.innerText.includes("评审试用")');
+    await fill('[aria-label=团队试用] textarea','这是一份虚构的审阅材料。');
     await click('按分工试用');
     await until('document.querySelector(".studio-panel")?.innerText.includes("审阅意见3")');
     assert.equal(reviews.length,3);assert.ok(reviews.every(r=>!r.tools?.length));
@@ -180,6 +182,15 @@ async function run() {
   await click('外观', '.management-nav button');
   await until('!!document.querySelector(".theme-tile")');
   await snap('appearance');
+  await rpc('studio.set',{kind:'kits',scope:'personal',revision:-1,value:[
+    {id:'old',name:'QA Group',parts:[{kind:'expert',key:editor.id,name:'早期名称'}]},
+  ]});
+  await click('全部能力','.management-nav button');
+  await fill('[aria-label="跨类别搜索"]','qa group');
+  await until('[...document.querySelectorAll(".studio-tip")].some(e=>e.innerText.includes("QA Group")&&e.innerText.includes("编辑"))');
+  await click('选用组合');
+  await until('document.querySelector(".composer-toolbar")?.textContent.includes("编辑")');
+  await click('能力', '.sidebar-destinations button');
   await click('全部能力','.management-nav button');
   await fill('[aria-label="跨类别搜索"]','评审组');
   await until('document.querySelector(".studio-panel")?.innerText.includes("专家团队")');

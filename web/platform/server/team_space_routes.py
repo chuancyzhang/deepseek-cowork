@@ -80,10 +80,10 @@ def team_space_router(service, principal, read_json):
     def collection(space_id: str, collection: str, request: Request, offset: int = Query(0, ge=0),
                    limit: int = Query(50, ge=1, le=100), search: str = Query("", max_length=200),
                    after: int = Query(0, ge=0), target_kind: str = "", target_id: str = "",
-                   assignee_id: str = "", state: str = "", folder_id: str | None = None):
+                   assignee_id: str = "", state: str = "", folder_id: str | None = None, content_type: str = ""):
         return service.collection(principal(request)["id"], space_id, collection, offset=offset, limit=limit,
             search=search, after=after, target_kind=target_kind, target_id=target_id,
-            assignee_id=assignee_id, state=state, folder_id=folder_id)
+            assignee_id=assignee_id, state=state, folder_id=folder_id, content_type=content_type)
 
     @router.get("/admin/members/{member_id}/owned-spaces")
     def recovery_spaces(member_id: str, request: Request):

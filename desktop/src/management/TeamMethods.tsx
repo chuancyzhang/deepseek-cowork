@@ -6,7 +6,8 @@ import {useStudioScope,useStudioShelf} from '../studio';
 import {openReusableTask,taskInProject,type ReusableTask} from '../reusableTasks';
 import type {Board} from '../board';
 import {exportMethod,type Expert} from './expertMethod';
-import {decodeShare,describe,encodeShare,marker,names,shareBoard,shareDiff,type Kit,type Shared} from './studioTransfer';
+import {decodeShare,describe,encodeShare,names,shareBoard,shareDiff,type Kit,type Shared} from './studioTransfer';
+import {TeamPager,useTeamPage} from './TeamPage';
 import '../studio.css';
 
 type Share={id:string;title:string;author_name:string;author_id:string;revision:number;latest:number;state:string};
@@ -24,16 +25,18 @@ export default function TeamMethods({space}:{space:Space}){
   const boards=useStudioShelf<Board>('boards',binding.scope);
   const kits=useStudioShelf<Kit>('kits','personal');
   const [available,setAvailable]=useState<Source[]>([]);
-  const [shares,setShares]=useState<Share[]>([]);
+  const page=useTeamPage<Share>(space.id,'methods');
+  const shares=page.items;
   const [detail,setDetail]=useState<Detail>();
   const [index,pick]=useState(0);
   const [choice,choose]=useState('');
   const [update,setUpdate]=useState(false);
   const [busy,setBusy]=useState(false);
-  const [loading,setLoading]=useState(true);
+  const [localLoading,setLoading]=useState(true);
   const [failure,setFailure]=useState('');
   const [notice,setNotice]=useState('');
   const [attempt,reload]=useState(0);
+  const loading=localLoading||page.loading;
   const live=useRef(true);
   const receipts=useRef(new Map<string,string>());
   const board=boards.value[0];
@@ -46,17 +49,6 @@ export default function TeamMethods({space}:{space:Space}){
   useEffect(()=>{
     let active=true;live.current=true;
     setLoading(true);setFailure('');
-    async function list(){
-      const found:Share[]=[];
-      let offset=0;
-      while(active){
-        const result=await operation('team.collection',{space_id:space.id,collection:'shares',filters:{search:marker,offset}});
-        found.push(...result.items.filter((x:Share)=>x.state==='active'&&x.title.startsWith(marker)));
-        if(!result.has_more||!result.items.length)break;
-        offset+=result.items.length;
-      }
-      if(active)setShares(found);
-    }
     async function local(){
       const [tasks,experts]=await Promise.all([rpc<ReusableTask[]>('favorites.list'),rpc<Expert[]>('experts.list')]);
       if(!active)return;
@@ -66,7 +58,7 @@ export default function TeamMethods({space}:{space:Space}){
         ...experts.filter(e=>!e.builtin).map(e=>({id:'expert-'+e.id,item:{kind:'expert' as const,name:e.name,instructions:e.system_prompt}})),
       ]);
     }
-    void Promise.all([list(),local()]).catch(e=>{if(active)setFailure(e.message);}).finally(()=>{if(active)setLoading(false);});
+    void local().catch(e=>{if(active)setFailure(e.message);}).finally(()=>{if(active)setLoading(false);});
     return ()=>{active=false;live.current=false;};
   },[space.id,binding.scope,attempt]);
   async function perform(action:()=>Promise<void>){
@@ -118,27 +110,27 @@ export default function TeamMethods({space}:{space:Space}){
     const body=encodeShare(item);
     const target=update?detail:undefined;
     if(update&&(!target||!selected||selected.kind!==item.kind||index!==0))throw Error('请打开要更新的同类做法的最新版。');
-    const title=marker+item.name;
+    const title=item.name;
     if(title.length>200)throw Error('名称过长，请先缩短名称。');
     if(await c.confirm(target?'发布新版到「'+space.name+'」？':'分享到「'+space.name+'」？',
       '空间成员可查看「'+item.name+'」的做法和已发布版本。不会替换同事的个人副本。',['取消','确认发布'])!==1||!live.current)return;
-    const payload={title,body,source_state:'manual',...(target?{id:target.id,revision:target.revision}:{})};
+    const payload={title,body,content_type:'method',source_state:'manual',...(target?{id:target.id,revision:target.revision}:{})};
     const key=JSON.stringify(payload);
     if(!receipts.current.has(key))receipts.current.set(key,crypto.randomUUID());
     const receipt=await operation('team.execute',{space_id:space.id,action:'share.publish',payload,operation_id:receipts.current.get(key)});
     if(!receipt?.id)throw Error('还没有收到发布回执。请刷新核对。');
     receipts.current.delete(key);
     edit(prev=>{const next={...prev};delete next[choice];return next;});
-    setNotice('已发布第 '+receipt.revision+' 版。');choose('');setUpdate(false);setDetail(undefined);reload(v=>v+1);
+    setNotice('已发布第 '+receipt.revision+' 版。');choose('');setUpdate(false);setDetail(undefined);page.refresh();reload(v=>v+1);
   }
   return <section className="studio-panel" aria-label="团队做法">
     <p>分享做法后，同事可以用自己的资料再做一次。原聊天、附件、定时计划和私人例子都留在本机。</p>
     <div className="studio-row">
-      <select aria-label="选择要分享的做法" disabled={busy||loading} value={choice} onChange={e=>{choose(e.target.value);setUpdate(false);}}>
+      <select aria-label="选择要分享的做法" disabled={busy||loading||!!page.failure} value={choice} onChange={e=>{choose(e.target.value);setUpdate(false);}}>
         <option value="">从本机选择要分享的做法</option>
         {sources.map(({id,item})=><option key={id} value={id}>{names[item.kind]} · {item.name}</option>)}
       </select>
-      <button className="secondary" disabled={busy||loading} onClick={()=>{reload(v=>v+1);setDetail(undefined);setUpdate(false);subscriptions.refresh();boards.refresh();kits.refresh();}}>刷新</button>
+      <button className="secondary" disabled={busy||loading} onClick={()=>{page.refresh();reload(v=>v+1);setDetail(undefined);setUpdate(false);subscriptions.refresh();boards.refresh();kits.refresh();}}>刷新</button>
     </div>
     {source&&<div className="studio-tip">
       <strong>核对将要分享的内容 · {names[source.kind]}</strong>
@@ -153,16 +145,16 @@ export default function TeamMethods({space}:{space:Space}){
         <label className="studio-row"><input type="checkbox" checked={update} disabled={busy} onChange={e=>setUpdate(e.target.checked)}/>更新我发布的「{selected.name}」</label>
         {update&&<p className="preserve-lines">{shareDiff(selected,source)}</p>}
       </>}
-      <button className="primary" disabled={busy} onClick={()=>void perform(()=>publish(source))}>{update?'发布新版':'分享为新做法'}</button>
+      <button className="primary" disabled={busy||loading||!!page.failure} onClick={()=>void perform(()=>publish(source))}>{update?'发布新版':'分享为新做法'}</button>
     </div>}
     {notice&&<p role="status">{notice}</p>}
-    {(failure||issue||subscriptions.failure||boards.failure||kits.failure)&&<p role="alert">{failure||issue||subscriptions.failure||boards.failure||kits.failure}</p>}
-    {loading?<p role="status">正在读取空间做法…</p>:!shares.length&&<p>还没有分享的做法。可以从上面选择一项，先核对再分享。</p>}
+    {(page.failure||failure||issue||subscriptions.failure||boards.failure||kits.failure)&&<p role="alert">{page.failure||failure||issue||subscriptions.failure||boards.failure||kits.failure}</p>}
+    {loading?<p role="status">正在读取空间做法…</p>:!page.failure&&!failure&&!shares.length&&!page.index&&<p>还没有分享的做法。可以从上面选择一项，先核对再分享。</p>}
     {shares.map(s=>{
       const followed=subscriptions.value.find(v=>v.id===s.id);
       return <article key={s.id} className="studio-entry">
         <div className="studio-row">
-          <div className="grow"><strong>{s.title.slice(marker.length)}</strong><small>　{s.author_name} · 第 {s.latest} 版</small>
+          <div className="grow"><strong>{s.title}</strong><small>　{s.author_name} · 第 {s.latest} 版</small>
             {followed&&<p>{s.latest>followed.version?'有新版 · ':''}正在关注第 {followed.version} 版</p>}</div>
           <button className="secondary" disabled={busy} onClick={()=>void perform(()=>read(s))}>查看版本</button>
         </div>
@@ -184,5 +176,6 @@ export default function TeamMethods({space}:{space:Space}){
         </div>}
       </article>;
     })}
+    <TeamPager page={page} disabled={busy} onChange={()=>{setDetail(undefined);setUpdate(false);}}/>
   </section>;
 }

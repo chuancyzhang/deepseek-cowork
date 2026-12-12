@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from web.platform.server.app import create_app
 from web.platform.server.config import Settings
@@ -79,6 +79,49 @@ class TeamSpaceTests(unittest.TestCase):
         defaults = dict(title="交付成果", body="摘要", assets=[], uploads=[], source_state="completed")
         defaults.update(kwargs)
         return self.command("owner", "share.publish", **defaults)
+
+    def test_method_classification_precedes_pagination_and_preserves_ordinary_titles(self):
+        self.join()
+        body = json.dumps({"format": "cowork.shared.v1", "kind": "expert",
+                           "payload": {"format": "cowork.expert.v1", "name": "审阅", "instructions": "核对"}})
+        first = self.publish(title="【做法】普通成果", body="讨论记录", source_state="manual")
+        second = self.publish(title="总结")
+        for i in range(50):
+            self.publish(title=f"审阅 {i}", body=body, source_state="manual", content_type="method")
+        legacy = self.publish(title="【做法】旧做法", body=body, source_state="manual")
+        page = self.get("member", "/shares?content_type=result")
+        self.assertEqual({s["id"] for s in page["items"]}, {first["id"], second["id"]})
+        self.assertFalse(page["has_more"])
+        page = self.get("member", "/shares?content_type=method&state=active")
+        self.assertEqual(page["content_type"], "method")
+        self.assertEqual(len(page["items"]), 50)
+        self.assertTrue(page["has_more"])
+        self.assertEqual(page["items"][0]["id"], legacy["id"])
+        self.assertEqual(len(self.get("member", "/shares?content_type=method&offset=50")["items"]), 1)
+        self.publish(title="旧做法", id=legacy["id"], revision=1, body=body, source_state="manual", content_type="method")
+        self.publish(title="错误更新", id=first["id"], revision=1, body=body,
+                     source_state="manual", content_type="method", expected=409)
+        self.publish(title="无效做法", source_state="manual", content_type="method", expected=400)
+        self.command("owner", "share.withdraw", id=legacy["id"], revision=2)
+        self.assertFalse(self.get("member", "/shares?content_type=method&state=active")["has_more"])
+
+    def test_v10_share_migration_recognizes_export_without_changing_snapshots(self):
+        body = json.dumps({"format": "cowork.shared.v1", "kind": "task", "payload": {
+            "kind": "cowork-task", "version": 1, "name": "任务", "prompt": "检查", "requires_files": False}})
+        method = self.publish(title="【做法】任务", body=body, source_state="manual")
+        normal = self.publish(title="【做法】会议纪要", body="{}", source_state="manual")
+        with self.db.engine.begin() as connection:
+            connection.execute(text("ALTER TABLE team_space_shares DROP COLUMN content_type"))
+            connection.execute(text("UPDATE platform SET schema_version = 10"))
+        self.db.migrate(self.settings)
+        with self.db.engine.begin() as connection:
+            self.assertEqual(connection.scalar(text("SELECT count(*) FROM team_space_shares WHERE content_type='method'")), 1)
+            connection.execute(text("UPDATE team_space_shares SET content_type='result'"))
+            connection.execute(text("UPDATE platform SET schema_version = 10"))
+        self.db.migrate(self.settings)
+        self.assertEqual([s["id"] for s in self.get(suffix="/shares?content_type=result")["items"]], [normal["id"]])
+        self.assertEqual([s["id"] for s in self.get(suffix="/shares?content_type=method")["items"]], [method["id"]])
+        self.assertEqual(self.get(suffix=f"/objects/share/{method['id']}")["snapshots"][0]["body"], body)
 
     def test_expired_upload_retries_and_restore_verifies_published_digest(self):
         service = self.app.state.team_spaces

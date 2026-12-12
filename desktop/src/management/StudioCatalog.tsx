@@ -77,8 +77,12 @@ export default function StudioCatalog({open}:{open:(tab:string)=>Promise<void>})
       detail:(enterprise.catalog?.platform_name||'企业')+' · v'+e.version+' · '+e.description,
       reason:!e.selection_key||e.available===false?e.reason||'请先在对应的企业页查看权限和凭据。':''});
   }
-  const matches=list.filter(e=>[e.kind,e.name,e.detail].join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-  const resolve=(part:Part)=>list.find(e=>e.part&&partId(e.part)===partId(part)&&e.name===part.name);
+  const needle=query.trim().toLocaleLowerCase();
+  const matches=list.filter(e=>[e.kind,e.name,e.detail].join(' ').toLocaleLowerCase().includes(needle));
+  const resolve=(part:Part)=>list.find(e=>e.part&&partId(e.part)===partId(part));
+  const currentPart=(part:Part)=>resolve(part)?.part||part;
+  const savedKits=kits.value.map(k=>({...k,parts:k.parts.map(currentPart)}))
+    .filter(k=>[k.name,...k.parts.map(p=>p.name)].join(' ').toLocaleLowerCase().includes(needle));
   async function act(fn:()=>unknown){
     if(busy)return;
     setBusy(true);setFailure('');setNotice('');
@@ -106,7 +110,7 @@ export default function StudioCatalog({open}:{open:(tab:string)=>Promise<void>})
     const title=name.trim();
     const prev=kits.value.find(k=>k.name===title);
     if(prev&&await c.confirm('更新同名组合？',prev.parts.map(p=>p.name).join('、')+' 将替换为 '+parts.map(p=>p.name).join('、'),['取消','更新组合'])!==1)return;
-    await kits.save([{name:title,parts,id:prev?.id||crypto.randomUUID()},...kits.value.filter(k=>k!==prev)]);
+    await kits.save([{name:title,parts:parts.map(currentPart),id:prev?.id||crypto.randomUUID()},...kits.value.filter(k=>k!==prev)]);
     setParts([]);setName('');setNotice('已保存。下次选用组合即可带入聊天。');
   }
   const toggle=(part:Part)=>{
@@ -140,20 +144,20 @@ export default function StudioCatalog({open}:{open:(tab:string)=>Promise<void>})
     </div>}
     {notice&&<p role="status">{notice}</p>}
     {!!parts.length&&<div className="studio-tip">
-      <div className="studio-row">{parts.map(p=><button className="secondary" key={partId(p)} onClick={()=>toggle(p)}>{p.name}{!resolve(p)&&!pending?' · 待配置':''} ×</button>)}</div>
+      <div className="studio-row">{parts.map(p=><button className="secondary" key={partId(p)} onClick={()=>toggle(p)}>{currentPart(p).name}{!resolve(p)&&!pending?' · 待配置':''} ×</button>)}</div>
       <div className="studio-row"><input value={name} placeholder="给这组能力起个名字" aria-label="组合名称" maxLength={80} onChange={e=>setName(e.target.value)}/>
         <button className="secondary" disabled={busy||!name.trim()||!kits.ready} onClick={()=>void act(save)}>保存组合</button>
         <button className="primary" disabled={pending||busy} onClick={()=>void act(()=>apply(parts))}>带入聊天</button></div>
     </div>}
-    {kits.value.filter(k=>[k.name,...k.parts.map(p=>p.name)].join(' ').includes(query.trim())).map(k=>
+    {savedKits.map(k=>
       <div className="studio-row studio-tip" key={k.id}>
         <div className="grow"><strong>{k.name}</strong><p>{k.parts.map(p=>p.name).join('、')}</p></div>
         <button className="secondary" disabled={busy||pending} onClick={()=>void act(()=>apply(k.parts))}>选用组合</button>
         <button className="text-link" onClick={()=>{setName(k.name);setParts(k.parts);}}>调整</button>
         <button className="text-link" disabled={busy} onClick={()=>void act(async()=>{
-          if(await c.confirm('移除「'+k.name+'」？','保留其中的能力和聊天。',['取消','移除'])===1)await kits.save(kits.value.filter(v=>v!==k));
+          if(await c.confirm('移除「'+k.name+'」？','保留其中的能力和聊天。',['取消','移除'])===1)await kits.save(kits.value.filter(v=>v.id!==k.id));
         })}>移除</button></div>)}
-    {pending?<p role="status">正在读取能力…</p>:!matches.length&&<p>没有匹配的能力，可以换个名称或用途。</p>}
+      {pending?<p role="status">正在读取能力…</p>:!matches.length&&!savedKits.length&&<p>没有匹配的能力，可以换个名称或用途。</p>}
     {matches.map(e=><div className="studio-row studio-entry" key={e.id}>
       <div className="grow"><strong>{e.name}</strong><small>　{e.kind}</small>
         {e.detail&&<p>{e.detail}</p>}{e.reason&&<small>{e.reason}</small>}</div>

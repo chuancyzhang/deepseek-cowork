@@ -2,8 +2,20 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import {rpc} from './managementApi';
 import {useWorkbench} from './host/Host';
 import {conversationAt} from './host/conversations';
-import type {Conversation} from './types';
+import {useHost,useHostField} from './host/context';
+import type {Conversation,Settings} from './types';
 import {homeScope} from './homeLayout';
+
+export function useStudioModel(source?:string){
+  const host=useHost();
+  const [active]=useHostField('navigation:selected','');
+  const cid=source||active;
+  const [chat]=useHostField<Conversation|null>(host.sessionKey('current',cid),null);
+  const [settings]=useHostField<Settings|null>('settings',null);
+  const id=chat?.meta.selected_model_id||settings?.selected_model_id;
+  const model=settings?.models.find(item=>item.id===id);
+  return {route:{conversation_id:cid||undefined,model_id:id},label:model?.label||id||'当前模型'};
+}
 
 export function useStudioScope(){
   const c=useWorkbench();
@@ -28,7 +40,7 @@ export function useStudioScope(){
 }
 
 type Shelf<T>={revision:number;value:T[]};
-export function useStudioShelf<T>(kind:'boards'|'kits'|'subscriptions',scope:string){
+export function useStudioShelf<T>(kind:'boards'|'kits'|'subscriptions'|'examples',scope:string){
   const [data,setData]=useState<(Shelf<T>&{scope:string})>();
   const [failure,setFailure]=useState('');
   const [attempt,reload]=useState(0);

@@ -164,7 +164,7 @@ function HomeEditor({scope, name, history, blocks, finish, close, reload}: {
           <button aria-pressed={compare} onClick={()=>setCompare(!compare)}>{compare?'回到草稿':'对比原版'}</button>
           <button aria-expanded={versions} onClick={()=>setVersions(!versions)}><History size={14}/>版本</button>
         </div>
-        {versions && <div className="home-versions">{history.value.map((v,n)=><button key={v.at} disabled={!!status}
+        {versions && <div className="home-versions">{history.value.map((v,n)=><button key={v.at+'-'+(history.revision-n)} disabled={!!status}
           onClick={()=>{edit(v.layout);setVersions(false);}}>
           {new Date(v.at*1000).toLocaleString()} · {v.layout.title || '默认标题'}{n===0?'（正在使用）':''}</button>)}
           <button disabled={!!status} onClick={()=>{edit(original);setVersions(false);}}><RotateCcw size={14}/>恢复最初的首页</button>

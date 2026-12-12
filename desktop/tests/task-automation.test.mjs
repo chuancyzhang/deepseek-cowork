@@ -21,6 +21,7 @@ import RunHistory from ${modulePath('management/RunHistory.tsx')};
 import Capabilities from ${modulePath('management/Capabilities.tsx')};
 import MessageBubble from ${modulePath('MessageBubble.tsx')};
 import {ReusableTaskDialog} from ${modulePath('ReusableTask.tsx')};
+import {TeamTrial} from ${modulePath('management/TeamTrial.tsx')};
 import {taskInProject} from ${modulePath('reusableTasks.ts')};
 import {StoreContext} from ${modulePath('host/context.tsx')};
 import {HostStore} from ${modulePath('host/store.ts')};
@@ -29,17 +30,37 @@ import ${modulePath('management.css')};
 const store=new HostStore(),listeners=new Set(),clone=value=>JSON.parse(JSON.stringify(value));
 let task={id:'weekly-report',revision:2,name:'周报整理',description:'每周归纳项目进展与待办事项。',prompt:'整理项目进展，列出已完成事项与下周计划。',skill_names:[],execution_mode:'chat',workspace_dir:'',schedule:{enabled:false,schedule_type:'weekly',schedule_summary:'每周一 09:00',weekdays:[0],time_of_day:'09:00',timezone:'Asia/Shanghai',timezone_label:'Asia/Shanghai',prompt_mode:'custom',custom_prompt:'汇总过去一周的进展，保存为周报。'},configuration_issues:[]};
 window.calls=[];window.opened=[];window.failSave=false;window.taskInProject=taskInProject;
+store.set('settings',{models:[{id:'A',label:'企业服务 / 周报助手'}],selected_model_id:'B',projects:[{name:'销售',path:'D:/sales'}]});
+store.set('navigation:selected','source');
+store.set(store.sessionKey('current','source'),{id:'source',meta:{selected_model_id:'A'}});
+const shelves=new Map();
+const legacy='form:examples:'+JSON.stringify(['run','d:/sales','shared']);
+store.set(legacy,[{sample:'只在销售项目出现',expected:'老例子'}]);
+window.legacyExample=()=>store.values.get(legacy);
+window.openGlobal=path=>{
+  task={...task,id:'shared',workspace_dir:'',name:'通用任务',requires_files:false};
+  store.set('reusableTask:dialog',{kind:'run',task,project:{path,name:path.split('/').at(-1)}});
+};
 window.emit=event=>listeners.forEach(listener=>listener([event]));
 window.cowork={onEvents:listener=>{listeners.add(listener);return()=>listeners.delete(listener);},call:async(method,p={})=>{
   window.calls.push({method,p:clone(p)});
   if(method==='favorites.list')return task?[clone(task)]:[];
   if(method==='favorites.from_answer')return {name:'整理周报',prompt:'按地区汇总，核对退款。',requires_files:true,project:{path:'D:/sales',name:'销售'}};
   if(method==='dialog.choose')return ['D:/new.csv'];
+  if(method==='studio.get')return shelves.get(p.scope)||{revision:-1,value:[]};
+  if(method==='studio.set'){
+    const saved={revision:p.revision+1,value:clone(p.value)};
+    shelves.set(p.scope,saved);
+    return saved;
+  }
   if(method==='studio.simplify')return {changes:'合并地区统计',prompt:'精简地区统计'};
   if(method==='studio.trial'){
+    if(p.sample==='PENDING')return {job_id:'pending'};
     if(!window.tried){window.tried=true;throw Error('样例失败');}
     return {before:'华东销售额 20 万元',after:'华东销售额 20 万元，退款率 2%',source:'所选文件'};
   }
+  if(method==='jobs.get')return {id:'pending',status:'running'};
+  if(method==='jobs.cancel')return {};
   if(method==='favorites.reuse')return {status:'queued',conversation_id:'fresh-chat',run_id:'fresh-result'};
   if(method==='skills.list')return [{name:'data-analysis',display_name:'数据分析'}];
   if(method==='favorites.save'){
@@ -62,6 +83,7 @@ window.cowork={onEvents:listener=>{listeners.add(listener);return()=>listeners.d
   throw Error(method);
 }};
 function Fixture(){const [kind,setKind]=useState('favorites'),[failure,setFailure]=useState('');window.setKind=setKind;
+  if(kind.startsWith('team-'))return <TeamTrial id={kind} team={{goal:kind,order:'sequential',roles:[{name:'校对',duty:'检查'}]}}/>;
   return <StoreContext.Provider value={store}><div className="management-layout" style={{height:'100vh',background:'var(--bg)',color:'var(--text)'}}><nav className="management-nav"><button className={kind==='favorites'?'selected':''} onClick={()=>setKind('favorites')}>常用任务</button><button className={kind==='schedule_history'?'selected':''} onClick={()=>setKind('schedule_history')}>运行记录</button></nav><main className="management-content">{failure&&<p role="alert">{failure}</p>}{kind==='schedule_history'?<RunHistory openConversation={id=>window.opened.push(id)}/>:<Capabilities key={kind} kind={kind} onError={setFailure} onDirty={()=>{}} confirm={async()=>1} openConversation={id=>window.opened.push(id)}/>}</main></div></StoreContext.Provider>;
 }
 createRoot(document.getElementById('root')).render(<StoreContext.Provider value={store}>

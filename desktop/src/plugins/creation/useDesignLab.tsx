@@ -70,7 +70,7 @@ export function useDesignLab(tab:string,visit:(tab:string)=>void){
       if(!plan.goal.trim()&&!messages.length&&!plan.rules.length)throw Error('先写一句困扰，或在左边聊聊目标。');
       const brief=JSON.stringify({目标:plan.goal,要求:plan.rules.map(r=>[r.state,r.text]),
         设计对话:messages,当前视图:board?.options,已放下的建议:ignored});
-      const result:Study=await operation('studio.plan',{brief,notes_only:notesOnly,columns:grid?.columns||[],model_id:c.current?.meta.selected_model_id},undefined,signal);
+      const result:Study=await operation('studio.plan',{brief,notes_only:notesOnly,columns:grid?.columns||[],conversation_id:cid,model_id:c.current?.meta.selected_model_id||c.settings?.selected_model_id},undefined,signal);
       if(signal.aborted||c.selectedId.current!==cid)return;
       const current=latest();
       if(current.studyFile!==studyFile||current.goal!==plan.goal||JSON.stringify(current.rules)!==JSON.stringify(plan.rules))
@@ -118,7 +118,9 @@ export function useDesignLab(tab:string,visit:(tab:string)=>void){
       try{
         const currentGrid=await operation('studio.table',{path:studyFile});
         if(c.selectedId.current!==cid)return;
-        if(latest().studyFile!==studyFile||latest().study!==study||latest().studyFilter!==studyFilter||latest().studyChoice!==studyChoice){
+        const current=latest();
+        if(current.studyFile!==studyFile||JSON.stringify([current.study,current.studyFilter,current.studyChoice])!==
+          JSON.stringify([study,studyFilter,studyChoice])){
           setError('方案已变化，请核对最新内容后再应用。');return;
         }
         if(JSON.stringify(currentGrid.rows)!==JSON.stringify(grid.rows)||JSON.stringify(currentGrid.columns)!==JSON.stringify(grid.columns)){
@@ -182,7 +184,7 @@ export function useDesignLab(tab:string,visit:(tab:string)=>void){
   </>;
   if(tab==='versions'&&shelf.value.length)content=<><h3>{name} · 看板</h3>
     {board?.title&&<button className="text-link" onClick={()=>void pin(true)}>从首页收起</button>}
-    {shelf.value.filter(item=>item.title).map(item=><button key={item.at} className="secondary" onClick={()=>load(item)}>
+    {shelf.value.map((item,i)=>item.title&&<button key={item.at+'-'+(shelf.value.length-i)} className="secondary" onClick={()=>load(item)}>
       {item.title} · {new Date(item.at).toLocaleString()} · 查看</button>)}</>;
   return {content:<>{common}{content}</>,busy,error,tips,ignore:(tip:string)=>change({ignored:[...ignored,tip]}),generate};
 }

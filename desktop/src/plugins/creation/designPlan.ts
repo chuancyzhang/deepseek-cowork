@@ -78,6 +78,14 @@ export function practiceInstructions({goal,rules,directions}:DesignPlan) {
     ...directions?.filter(d=>d.selected).map(d=>d.text)||[]].map(t=>t.trim()).filter(Boolean).join('\n');
 }
 
+// Workspace synchronization may rebuild every row while a check is running.
+export function sameExample(row:Example, submitted:Example){
+  return row.id===submitted.id&&row.condition===submitted.condition&&row.expected===submitted.expected&&
+    (row.button||'')===(submitted.button||'')&&row.result?.target===submitted.result?.target&&
+    row.result?.method===submitted.result?.method&&row.result?.ok===submitted.result?.ok&&
+    row.practice?.instructions===submitted.practice?.instructions&&row.practice?.output===submitted.practice?.output;
+}
+
 export function rememberResult(item:Example, result:CheckResult):Example {
   const previous = item.result && item.result.target!==result.target ? item.result : item.previous;
   return {...item,previous,result};

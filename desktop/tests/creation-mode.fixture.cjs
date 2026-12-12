@@ -179,6 +179,55 @@ app.once('browser-window-created',(_event,win)=>{
     app.exit(1);
   }));
 });
+async function checkModelRouting(cid){
+  const received=[[],[]],servers=[];
+  try{
+    const ids=[];
+    for(const [i,provider] of ['A','B'].entries()){
+      const server=createServer(async(req,res)=>{
+        const parts=[];for await(const chunk of req)parts.push(chunk);
+        const payload=JSON.parse(Buffer.concat(parts).toString());
+        received[i].push(payload);
+        const content='按地区汇总';
+        const chunk=(delta,finish_reason=null)=>'data: '+JSON.stringify({id:'routing',model:provider,
+          choices:[{index:0,delta,finish_reason}]})+'\n\n';
+        res.writeHead(200,{'Content-Type':'text/event-stream','Connection':'close'});
+        res.end(chunk({content})+chunk({},'stop')+'data: [DONE]\n\n');
+      });
+      await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+      servers.push(server);
+      const saved=await rpc('settings.save_model',{name:'测试渠道 '+provider,model_name:'model-'+provider,
+        api_key:'test-only',base_url:'http://127.0.0.1:'+server.address().port+'/v1'});
+      ids.push(saved.selected_model_id);
+    }
+    assert.notEqual(ids[0],ids[1]);
+    await rpc('conversation.preferences',{conversation_id:cid,value:{selected_model_id:ids[0]}});
+    window.webContents.send('cowork:events',[{event:'settings_changed'}]);
+    await rpc('conversation.send',{conversation_id:cid,request_id:randomUUID(),message_id:randomUUID(),
+      model_id:ids[0],consume_draft:false,text:'按地区统计这组虚构数据，北区 12，南区 30。'});
+    await until('!!document.querySelector(".message-more>button")');
+    assert.equal((await rpc('settings.get')).selected_model_id,ids[1]);
+    await read('document.querySelector(".message-more>button").click()');
+    await click('下次照这样做');
+    await until('document.querySelector(".reusable-task")?.innerText.includes("测试渠道 A")');
+    await click('请 AI 从成品中提炼做法');await click('用作草稿');
+    await read('document.querySelector(".reusable-task [aria-label=试用样例]").closest("details").open=true');
+    await field('[aria-label=试用样例]','ROUTE-ONLY-A 虚构数据北区 42');
+    await click('只读试用');await until('!!document.querySelector(".trial-result")');
+    assert.equal(received[1].length,0,'The global default must not receive any sample');
+    assert.ok(received[0].some(r=>JSON.stringify(r.messages).includes('北区 12')));
+    assert.ok(received[0].some(r=>JSON.stringify(r.messages).includes('提炼可复用')));
+    assert.ok(received[0].some(r=>JSON.stringify(r.messages).includes('ROUTE-ONLY-A')));
+    const count=received[0].length;
+    await rpc('conversation.preferences',{conversation_id:cid,value:{selected_model_id:ids[1]}});
+    await click('重新试用');await until('document.querySelector(".reusable-task")?.innerText.includes("资料没有发送")');
+    assert.equal(received[0].length,count);
+    assert.equal(received[1].length,0);
+    assert.equal(await read('document.querySelector("[aria-label=试用样例]").value'),'ROUTE-ONLY-A 虚构数据北区 42');
+    await click('取消');await click('放弃编辑');
+    console.log('MODEL_ROUTING_OK',received.map(rows=>rows.length));
+  }finally{servers.forEach(server=>server.close());}
+}
 async function run(){
   await until('Boolean(document.querySelector("[aria-label=消息输入]"))');
   await input('保留原对话输入');
@@ -220,13 +269,18 @@ async function run(){
   await until('document.querySelector(".creation-notebook")?.textContent.includes("已保存")');
   await snapshot('creation-ideas');
   await field('.creation-choice select','dropped');
-  await click('版本');await read('document.querySelector(".creation-version summary").click()');
+  await click('探索方案');await click('添加做法');
+  await field('[aria-label="做法 1"]','旧版中不应包含这项');
+  await click('退出创造');await until('!document.querySelector(".creation-workbench")');
+  await click('创造模式');await until('!!document.querySelector(".creation-workbench")');
+  await tab('版本');await read('document.querySelector(".creation-version summary").click()');
   await click('恢复第 1 版笔记');await click('恢复笔记');
   await until('document.querySelector(".creation-notebook")?.textContent.includes("已恢复设计笔记")');
   await tab('想法');
   assert.equal(await read('document.querySelector(".creation-choice select").value'),'confirmed');
-  await click('探索方案');await click('添加做法');
-  await field('[aria-label="做法 1"]','按周汇总');
+  await click('探索方案');
+  assert.equal(await read('document.querySelectorAll("[aria-label^=做法]").length'),0);
+  await click('添加做法');await field('[aria-label="做法 1"]','按周汇总');
   await click('添加做法');await field('[aria-label="做法 2"]','突出当天用量');
   await click('按所选做法拟请求');await click('追加请求');
   await until('document.querySelector("[aria-label=消息输入]").value.includes("突出当天用量")');
@@ -313,6 +367,7 @@ async function run(){
   await until('document.querySelectorAll(".project-board .board-table tbody tr").length===2');
   assert.ok(await read('document.querySelector(".project-board").innerText.includes("星辰")'));
   await snapshot('home-board');
+  await checkModelRouting(source);
   assert.equal(errors.filter(error=>/workbench_render_failed|Uncaught|Maximum update/.test(error)).length,0,errors.join('\n'));
   clearTimeout(deadline);console.log('CREATION_MODE_OK', {platform:process.platform, displayScale:electron.screen.getPrimaryDisplay().scaleFactor, testedZoom:1.25});await rpc('app.quit');
 }

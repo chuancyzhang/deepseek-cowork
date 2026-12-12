@@ -2,6 +2,7 @@
 import hashlib
 import json
 import logging
+import re
 import time
 
 from core.desktop_jobs import JobCancelled
@@ -36,6 +37,36 @@ def check_layout(value):
     return {"title": title.strip(), "tone": tone, "layout": layout, "modules": modules}
 
 
+def model_object(raw):
+    """Allow prose or Markdown around one object. Reject arrays and competing answers."""
+    start = re.search(r"[\[{]", raw)
+    if not start or start[0] != "{":
+        raise ValueError("missing object")
+    value, end = json.JSONDecoder().raw_decode(raw, start.start())
+    if re.search(r"[\[{]", raw[end:]):
+        raise ValueError("ambiguous answer")
+    return value
+
+
+def _failure_reason(error, event):
+    # Never put exception text, response bodies, endpoints or credentials in the log.
+    code = event.get("status_code") or getattr(error, "status_code", None)
+    kind = str(event.get("error_type") or type(error).__name__).lower()
+    if code in (401, 403) or "authentication" in kind or "permissiondenied" in kind:
+        return "auth", "请检查模型密钥和访问权限"
+    if code == 429 or "ratelimit" in kind:
+        return "rate_limit", "模型请求过于频繁，请稍后重试"
+    if code in (408, 504) or "timeout" in kind:
+        return "timeout", "模型响应超时，请稍后重试"
+    if "connection" in kind:
+        return "connection", "无法连接模型，请检查网络和服务地址"
+    if isinstance(code, int) and 500 <= code < 600:
+        return "server", "模型服务暂时不可用，请稍后重试"
+    if isinstance(error, ValueError) and error.args == ("empty",):
+        return "empty", "模型没有返回内容，请重试"
+    return "provider", "请检查模型和连接后重试"
+
+
 def _request(profile, message, cancelled, purpose):
     from core.data_security import close_provider_run
     from core.llm.factory import LLMFactory
@@ -44,6 +75,7 @@ def _request(profile, message, cancelled, purpose):
         raise JobCancelled("已停止，原版未改变。")
     provider = None
     parts = []
+    failure = {}
     try:
         provider = LLMFactory.create_provider_from_profile(profile)
         for event in provider.chat_stream([{"role": "user", "content": message}], tools=None,
@@ -51,6 +83,7 @@ def _request(profile, message, cancelled, purpose):
             if cancelled.is_set():
                 break
             if event["type"] == "error":
+                failure = event
                 raise RuntimeError("provider error")
             if event["type"] == "content":
                 parts.append(event.get("content") or "")
@@ -59,8 +92,9 @@ def _request(profile, message, cancelled, purpose):
     except Exception as error:
         if cancelled.is_set():
             raise JobCancelled("已停止，原版未改变。") from None
-        log.warning("preview_failed operation=%s error_type=%s", purpose, type(error).__name__)
-        raise ValueError(f"{purpose}失败。请检查模型和连接后重试，原版未改变。") from None
+        reason, advice = _failure_reason(error, failure)
+        log.warning("preview_failed operation=%s reason=%s error_type=%s", purpose, reason, type(error).__name__)
+        raise ValueError(f"{purpose}失败。{advice}，原版未改变。") from None
     finally:
         if provider is not None:
             close_provider_run(provider)
@@ -81,10 +115,8 @@ def selected_profile(service, model_id):
 def propose(profile, base, request, cancelled):
     message = BRIEF + "\n当前布局：" + json.dumps(base, ensure_ascii=False) + "\n用户要求：" + request
     raw = _request(profile, message, cancelled, "生成首页")
-    if raw.startswith("```") and raw.endswith("```"):
-        raw = raw[3:-3].removeprefix("json").strip()
     try:
-        value = json.loads(raw)
+        value = model_object(raw)
     except ValueError:
         raise ValueError("模型返回的首页格式不正确。当前草稿已保留，请重试或手动调整。") from None
     layout = check_layout(value)

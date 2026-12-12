@@ -1,12 +1,18 @@
 import {useEffect,useRef,useState} from 'react';
 import {operation} from '../managementApi';
 import {useHostField} from '../host/context';
+import {useStudioModel} from '../studio';
 import type {Team} from './expertMethod';
 
 type Result={status:'正在试算'|'已停止'|'已完成'|'失败'|'需要重试';text?:string;error?:string};
 export function TeamTrial({id,team}:{id:string;team:Team}){
+  const model=useStudioModel();
+  const scope='team:trial:'+JSON.stringify([id,team,model.route.conversation_id,model.route.model_id]);
+  return <TrialSession key={scope} scope={scope} team={team} {...model}/>;
+}
+
+function TrialSession({scope:key,team,route,label}:{scope:string;team:Team}&ReturnType<typeof useStudioModel>){
   const n=team.roles.length;
-  const key='team:trial:'+id+':'+JSON.stringify(team);
   const [sample,setSample]=useHostField(key+':sample','');
   const [notes,setNotes]=useHostField<Record<number,string>>(key+':notes',{});
   const [rows,show]=useHostField<Record<number,Result>>(key+':rows',{});
@@ -43,7 +49,7 @@ export function TeamTrial({id,team}:{id:string;team:Team}){
       const prompt=[team.goal,i===n?'汇总各成员的结果，列出分歧和仍待确认的事项。':
         team.roles[i].name+'的职责是'+team.roles[i].duty,notes[i]].filter(Boolean).join('\n');
       const material=[sample,...prior.map((r,j)=>r.name+'的结果\n'+state.current[j].text)].join('\n\n');
-      const result=await operation('studio.trial',{sample:material,prompt},undefined,ctrl.signal);
+      const result=await operation('studio.trial',{sample:material,prompt,...route},undefined,ctrl.signal);
       if(!live.current||ctrl.signal.aborted)return false;
       invalidate(i,{status:'已完成',text:result.after});return true;
     }catch(error){
@@ -70,7 +76,7 @@ export function TeamTrial({id,team}:{id:string;team:Team}){
   }
   const running=Object.values(rows).some(r=>r.status==='正在试算');
   return <section className="studio-panel" aria-label="团队试用">
-    <p>{sequential?'依次交接，前一步的结果会交给后续成员。':'成员各自试算，全部完成后汇总。'} 使用当前模型和下方样例，不调用工具。离开试用会停止未完成的步骤。</p>
+    <p>{sequential?'依次交接，前一步的结果会交给后续成员。':'成员各自试算，全部完成后汇总。'} 使用「{label}」和下方样例，不调用工具。离开试用会停止未完成的步骤。</p>
     <label>试用资料<textarea rows={4} value={sample} disabled={running||all}
       onChange={e=>{setSample(e.target.value);set({});}} placeholder="贴一段要处理的文字或数据"/></label>
     <div className="studio-row"><button className="primary" disabled={running||all||!sample.trim()} onClick={()=>void runTeam()}>按分工试用</button>

@@ -16,7 +16,7 @@ from .departments import available_models, model_allowed
 from .security import PlatformError, digest, encode
 from .team_space_tables import (TeamSpace, SpaceMember, SpaceInvite, SpacePlan, SpaceComment,
     SpaceActivity, SpaceFolder, SpaceUpload, SpaceAsset, SpaceAssetRevision, SpaceShare,
-    SpaceSnapshot, SpaceOperation)
+    SpaceSnapshot, SpaceOperation, is_shared_method)
 
 log = logging.getLogger(__name__)
 OBJECTS = {"plan": SpacePlan, "comment": SpaceComment, "asset": SpaceAsset, "share": SpaceShare,
@@ -203,7 +203,7 @@ class TeamSpaces:
                     .order_by(SpaceInvite.created_at.desc()).limit(100))]}
 
     def collection(self, actor, space_id, collection, *, offset=0, limit=50, search="", after=0,
-                   target_kind="", target_id="", assignee_id="", state="", folder_id=None):
+                   target_kind="", target_id="", assignee_id="", state="", folder_id=None, content_type=""):
         cls = COLLECTIONS.get(collection)
         if cls is None:
             raise PlatformError("not_found", "没有此内容列表。", 404)
@@ -212,6 +212,12 @@ class TeamSpaces:
             if cls is SpaceInvite:
                 self.manager(membership)
             query = select(cls).where(cls.space_id == space_id)
+            if content_type:
+                if cls is not SpaceShare or content_type not in ("result", "method"):
+                    raise PlatformError("invalid_content_type", "请选择成果或做法。")
+                query = query.where(cls.content_type == content_type)
+            if cls is SpaceShare and state:
+                query = query.where(cls.state == state)
             if search and hasattr(cls, "name"):
                 query = query.where(cls.name.contains(text(search, 200), autoescape=True))
             elif search and hasattr(cls, "title"):
@@ -236,6 +242,7 @@ class TeamSpaces:
                 query = query.order_by(cls.updated_at.desc(), cls.id) if hasattr(cls, "updated_at") else query.order_by(cls.id)
             rows = list(db.scalars(query.offset(offset).limit(limit + 1)))
             return {"items": [self.view(db, row) for row in rows[:limit]], "has_more": len(rows) > limit,
+                    **({"content_type": content_type} if content_type else {}),
                     "event_version": space.event_version}
 
     def get(self, actor, space_id, kind, object_id):
@@ -713,7 +720,7 @@ class TeamSpaces:
             self.event(db, space, actor, action, "share", share.id, {"reason": p.get("reason", ""), "retained_assets": retained})
             return {"id": share.id, "revision": share.revision, "retained_assets": retained}
         self.active(space)
-        fields(p, {"id", "revision", "title", "plan_id", "body", "assets", "uploads", "source_state", "source_ref"})
+        fields(p, {"id", "revision", "title", "plan_id", "body", "assets", "uploads", "source_state", "source_ref", "content_type"})
         title, body = text(p.get("title"), 200, required=True), text(p.get("body", ""), 200000)
         plan_id = text(p.get("plan_id", ""), 32)
         if plan_id:
@@ -726,16 +733,26 @@ class TeamSpaces:
             raise PlatformError("invalid_attachments", "附件列表无效，一次最多 100 份。")
         if not body and not refs and not uploads:
             raise PlatformError("empty_share", "请选择文字或文件后发布。")
+        content_type = p.get("content_type")
+        if "content_type" not in p:  # Old clients used a title prefix and a typed JSON body.
+            legacy = title.startswith("【做法】") and p["source_state"] == "manual" and is_shared_method(body)
+            content_type = "method" if legacy else "result"
+        if content_type not in ("method", "result"):
+            raise PlatformError("invalid_content_type", "请选择成果或做法。")
+        if content_type == "method" and (p["source_state"] != "manual" or refs or uploads or not is_shared_method(body)):
+            raise PlatformError("invalid_method", "请核对做法内容，仅支持分享做法说明。")
         if p.get("id"):
             share = self.object(db, "share", p["id"], space.id)
             version(share, p)
             if share.author_id != actor or share.state != "active":
                 raise PlatformError("share_forbidden", "只能更新自己的有效成果。", 403)
+            if share.content_type != content_type:
+                raise PlatformError("type_conflict", "已有内容不能在成果和做法之间转换，请单独发布。", 409)
             share.title, share.latest, share.revision, share.updated_at = title, share.latest + 1, share.revision + 1, time.time()
             share.plan_id = plan_id
         else:
             share = SpaceShare(id=uid(), space_id=space.id, author_id=actor, title=title,
-                plan_id=plan_id, latest=1, revision=1)
+                plan_id=plan_id, latest=1, revision=1, content_type=content_type)
             db.add(share)
             db.flush()
         for upload_id in uploads:

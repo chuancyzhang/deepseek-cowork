@@ -12,7 +12,7 @@ export function BoardView({grid,views,filter}:{grid:Grid;views:View[];filter?:Fi
   const [limit,setLimit]=useState(8);
   const [group,drill]=useState<{field:string;value:string}>();
   const groupIndex=group?grid.columns.indexOf(group.field):-1;
-  useEffect(()=>{drill(undefined);search('');setOrder(undefined);setLimit(8);},[grid.name,JSON.stringify(grid.columns),JSON.stringify(filter)]);
+  useEffect(()=>{drill(undefined);search('');setOrder(undefined);setLimit(8);},[grid.name,grid.columns,filter?.column,filter?.op,filter?.value]);
   const rows=availableRows(grid,filter).filter(row=>!group||groupIndex<0||row[groupIndex]===group.value).filter(row=>!query.trim()||row.some(v=>v.toLowerCase().includes(query.toLowerCase().trim())));
   const sort=(index:number)=>setOrder({index,reverse:order?.index===index&&!order.reverse});
   return <div className="board-view">

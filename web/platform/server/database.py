@@ -10,7 +10,7 @@ from sqlalchemy import Boolean, Float, Integer, JSON, String, Text, UniqueConstr
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 log = logging.getLogger(__name__)
 
 
@@ -264,7 +264,7 @@ class Database:
     def migrate(self, settings):
         from . import capabilities  # Register capability tables for the standalone migration command.
         from . import chat_audit, data_security  # Register audit tables for the standalone migration command.
-        from .team_space_tables import SPACE_TABLES
+        from .team_space_tables import SPACE_TABLES, SpaceShare, SpaceSnapshot, is_shared_method
         # Validate ownership before DDL. Legacy releases are retained for audit,
         # but V4 removes them from distribution without touching business data.
         with self.engine.begin() as connection:
@@ -274,7 +274,7 @@ class Database:
                                                      Platform.public_url, Platform.config_version).where(Platform.id == 1)).mappings().first()
             if platform and platform["platform_id"] != settings.platform_id:
                 raise ValueError("数据库属于其他 platform_id；不得复用为新企业实例。")
-            if platform and platform["schema_version"] not in {1, 2, 3, 4, 5, 6, 7, 8, 9, SCHEMA_VERSION}:
+            if platform and platform["schema_version"] not in range(1, SCHEMA_VERSION + 1):
                 raise ValueError("数据库结构版本不兼容，需执行对应版本迁移。")
             Base.metadata.create_all(connection, tables=[t for t in Base.metadata.sorted_tables if t not in SPACE_TABLES])
             for table, column, definition in [
@@ -307,6 +307,18 @@ class Database:
             if platform is None or platform["schema_version"] == 1:
                 Base.metadata.create_all(connection, tables=SPACE_TABLES)
                 connection.execute(update(Platform).where(Platform.id == 1).values(schema_version=2))
+            if "content_type" not in {c["name"] for c in inspect(connection).get_columns("team_space_shares")}:
+                connection.execute(text("ALTER TABLE team_space_shares ADD COLUMN content_type VARCHAR(16) NOT NULL DEFAULT 'result'"))
+            if platform and platform["schema_version"] < 11:
+                # A retry may encounter a column already created before an interrupted data migration.
+                # Only old desktop exports used both a reserved title and a manual method envelope.
+                legacy = select(SpaceShare.id, SpaceSnapshot.body).join(SpaceSnapshot,
+                    (SpaceShare.id == SpaceSnapshot.share_id) & (SpaceShare.latest == SpaceSnapshot.number)
+                ).where(SpaceShare.title.startswith("【做法】"), SpaceSnapshot.source_state == "manual")
+                for page in connection.execute(legacy.execution_options(yield_per=100)).partitions(100):
+                    ids = [sid for sid, body in page if is_shared_method(body)]
+                    if ids:
+                        connection.execute(update(SpaceShare).where(SpaceShare.id.in_(ids)).values(content_type="method"))
             # Existing releases are Qt packages; never expose them to Electron clients.
             if "app_layout" not in {column["name"] for column in inspect(connection).get_columns("client_releases")}:
                 connection.execute(text("ALTER TABLE client_releases ADD COLUMN app_layout VARCHAR(16) NOT NULL DEFAULT 'qt'"))

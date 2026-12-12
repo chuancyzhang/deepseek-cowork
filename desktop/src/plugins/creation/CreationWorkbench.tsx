@@ -8,7 +8,7 @@ import {Appearance} from '../../management/Preferences';
 import {CandidateView, previewPages, WorkbenchPreview} from './WorkbenchPreview';
 import {useDesignLab} from './useDesignLab';
 import {DesignNotebook, type Keep} from './DesignNotebook';
-import {noteVersion,practiceInstructions,designRequest, emptyPlan, rememberResult, type Example} from './designPlan';
+import {noteVersion,practiceInstructions,designRequest, emptyPlan, sameExample, rememberResult, type Example} from './designPlan';
 import type {WorkspaceView} from '../../Workspace';
 
 const call = <T=any,>(method:string, params?:unknown) => window.cowork.call<T>(method,params);
@@ -207,9 +207,10 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
       });
       if(!enabled()||result.hash!==target)return;
       const latest=c.host.get<WorkspaceView>(c.host.sessionKey('workspaceView',cid)).creationPlan;
-      if(!latest?.cases.includes(item))return;
-      const next=rememberResult(item,{target,ok:result.ok,method:'click',detail:result.ok?'点击后出现预期文字':result.error});
-      c.changeWorkspace({creationPlan:{...latest,cases:latest.cases.map(row=>row===item?next:row)}});
+      const current=latest?.cases.find(row=>sameExample(row,item));
+      if(!latest||!current)return;
+      const next=rememberResult(current,{target,ok:result.ok,method:'click',detail:result.ok?'点击后出现预期文字':result.error});
+      c.changeWorkspace({creationPlan:{...latest,cases:latest.cases.map(row=>row.id===item.id?next:row)}});
     });
   }
   async function recover() {

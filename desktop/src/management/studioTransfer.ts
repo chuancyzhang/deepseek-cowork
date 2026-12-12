@@ -9,7 +9,6 @@ export type Shared=
   | {kind:'expert';name:string;instructions:string}
   | {kind:'kit';name:string;parts:Component[]}
   | {kind:'board';name:string;columns:string[];options:View[]};
-export const marker='【做法】';
 export const names={task:'常用任务',expert:'专家或团队',kit:'能力组合',board:'看板'};
 const invalid=()=>Error('做法不完整或格式不受支持，未更改本机内容。');
 function field(value:unknown){
@@ -46,14 +45,22 @@ export function encodeShare(value:Shared){
   if(value.kind==='kit'||value.kind==='board')exportMethod({name:value.name,instructions:body});
   return body;
 }
+function sameFields(a:unknown,b:unknown):boolean{
+  if(a===b)return true;
+  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+  return Object.keys(a).length===Object.keys(b).length&&Object.entries(a).every(([k,v])=>
+    Object.prototype.hasOwnProperty.call(b,k)&&sameFields(v,(b as Record<string,unknown>)[k]));
+}
 export function decodeShare(body:string):Shared{
   try{
-    const {format,kind,payload}=JSON.parse(body);
+    if(typeof body!=='string'||body.length>200000)throw invalid();
+    const parsed=JSON.parse(body);
+    const {format,kind,payload}=parsed;
     if(format!=='cowork.shared.v1'||!['task','expert','kit','board'].includes(kind))throw invalid();
     const result:Shared=kind==='task'?{kind,...importTask(JSON.stringify(payload))}:
       kind==='expert'?{kind,...importMethod(JSON.stringify(payload))}:{...payload,kind};
-    // Our sender and server preserve this canonical representation, including field order.
-    if(encodeShare(result)!==body)throw invalid();
+    // Keep the export allowlist, but ignore transport whitespace and key order.
+    if(!sameFields(parsed,JSON.parse(encodeShare(result))))throw invalid();
     return result;
   }catch{throw invalid();}
 }

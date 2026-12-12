@@ -331,6 +331,14 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertNotIn("三个视图", str(Provider.requests[-1]["messages"]))
         self.assertEqual(proposal["rows"], [])
         self.assertNotIn("客户甲", str(Provider.requests[-1]["messages"]))
+        examples = [{"sample": "本机专用样例", "expected": "预期一"}]
+        receipt = call("studio.set", kind="examples", scope="task-1", value=examples, revision=-1)
+        self.assertEqual(call("studio.get", kind="examples", scope="task-1"), receipt)
+        self.assertEqual(call("studio.get", kind="examples", scope="task-1:project")["value"], [])
+        self.assertNotIn("本机专用样例", str(call("host.recovery.get")))
+        with self.assertRaises(RuntimeError):
+            call("studio.set", kind="examples", scope="task-1", value=[], revision=-1)
+        self.assertEqual(call("studio.get", kind="examples", scope="task-1")["value"], examples)
         for kind in ("boards", "kits", "subscriptions"):
             args = dict(kind=kind, scope="project:sales")
             self.assertEqual(call("studio.get", **args)["revision"], -1)

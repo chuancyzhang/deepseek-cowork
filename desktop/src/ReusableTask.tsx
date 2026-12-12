@@ -3,8 +3,9 @@ import {FileText, LoaderCircle, Paperclip, X} from 'lucide-react';
 import Dialog from './Dialog';
 import {useFormDraft} from './Management';
 import {operation,rpc} from './managementApi';
-import {useHostField} from './host/context';
+import {useHost,useHostField} from './host/context';
 import {useOptionalWorkbench} from './host/Host';
+import {useStudioModel,useStudioShelf} from './studio';
 import {taskInProject, type TaskDialogRequest, type ReusableTask, type TaskTemplate} from './reusableTasks';
 import type {ProjectRecord, Settings} from './types';
 import {pathKey,projectLayoutPath} from './projects';
@@ -14,6 +15,33 @@ type Suggestion = TaskTemplate & {project?: ProjectRecord | null; task_id?: stri
 type Loaded = {tasks: ReusableTask[]; suggestion: Suggestion; task?: ReusableTask};
 type Props = {openConversation?: (id: string) => void};
 const noDirty = () => {};
+type SavedExample={sample:string;expected:string};
+
+function useTaskExamples(scope:string){
+  const host=useHost();
+  const shelf=useStudioShelf<SavedExample>('examples',scope);
+  const legacyKey='form:examples:'+scope;
+  const legacy=host.values.get(legacyKey) as SavedExample[]|undefined;
+  const [failure,fail]=useState('');
+  const [saving,setSaving]=useState(false);
+  const examples=shelf.revision===-1&&legacy?legacy:shelf.value;
+  async function save(value:SavedExample[]){
+    setSaving(true);fail('');
+    try{
+      await shelf.save(value);
+      if(legacy)host.set(legacyKey,undefined);
+    }catch(e){fail((e as Error).message);}
+    finally{setSaving(false);}
+  }
+  useEffect(()=>{
+    if(!scope||!shelf.ready||!legacy?.length)return;
+    // The encrypted shelf is authoritative once written, even after a lost save receipt.
+    if(shelf.revision===-1)void save(legacy);
+    else host.set(legacyKey,undefined);
+  },[scope,shelf.ready,shelf.revision]);
+  return {examples,save,saving,ready:shelf.ready,revision:shelf.revision,failure:failure||shelf.failure,
+    retry:()=>{fail('');shelf.refresh();}};
+}
 
 export function ReusableTaskDialog(props: Props) {
   const [request, setRequest] = useHostField<TaskDialogRequest | null>('reusableTask:dialog', null);
@@ -61,6 +89,8 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
   request: TaskDialogRequest; close: () => void;
 }) {
   const c = useOptionalWorkbench();
+  const selected=useStudioModel(request.kind==='answer'?request.conversation_id:undefined);
+  const [{route,label}]=useState(selected);
   const [settings] = useHostField<Settings | null>('settings', null);
   const [current, setCurrent] = useState(task);
   const [choices, setChoices] = useState(tasks);
@@ -109,14 +139,17 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
   const inherited = previous?.schedule;
   const scope = current?.workspace_dir ? settings?.projects.find(p => taskInProject(current,p))?.name || current.workspace_dir
     : project?.name || '独立聊天';
-  const inputs={id:previous?.id,revision:previous?.revision,prompt,paths,sample,requires_files:needsFiles,model_id:settings?.selected_model_id};
+  const inputs={id:previous?.id,revision:previous?.revision,prompt,paths,sample,requires_files:needsFiles,...route};
   const trialKey=JSON.stringify(inputs);
   const reviewed=trial?.key===trialKey ? trial : null;
   const saveCopy=fork||!current;
   const ready = !busy && !!prompt && (saveCopy ? !!name && (!matches.length || !!duplicate) && (!local||!!targetProject)
     : updating || !current?.requires_files || paths.length>0);
-  const [examples,setExamples]=useHostField<{sample:string;expected:string}[]>('form:examples:'+key,[]);
-  const batchKey=JSON.stringify({...inputs,paths:[],sample:'',examples});
+  const [projectOnly,setProjectOnly]=useState(false);
+  const exampleScope=current?JSON.stringify(['run',(current.workspace_dir||projectOnly)?scopeKey:'',current.id]):'';
+  const saved=useTaskExamples(exampleScope);
+  const {examples}=saved;
+  const batchKey=JSON.stringify({...inputs,paths:[],sample:'',exampleScope,examplesRevision:saved.revision});
   async function replay(){
     if(!current||busy||controller.current||!examples.length)return;
     const abort=controller.current=new AbortController();
@@ -143,12 +176,12 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
       if(action==='versions')setPast(await rpc('studio.versions',{id:previous?.id}));
       else if(action==='simplify'){
         setStage('正在检查可以合并的要求…');
-        const result=await operation('studio.simplify',{prompt,model_id:settings?.selected_model_id},undefined,abort.signal);
+        const result=await operation('studio.simplify',{prompt,...route},undefined,abort.signal);
         setClean({...result,source:prompt});
       }
       else {
         if(action==='trial')setTrial(null);
-        const result=await operation('studio.'+action,action==='extract'?{...request,model_id:c?.current?.meta.selected_model_id}:inputs,
+        const result=await operation('studio.'+action,action==='extract'?{...request,...route}:inputs,
           job=>{if(job.message)setStage(job.message);},abort.signal);
         if(action==='extract')setProposed(result);
         else setTrial({...result,key:trialKey});
@@ -239,7 +272,7 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
   </div>;
   return <Dialog className={'reusable-task'+(reviewed?' trial-open':'')} title={current?current.name:'下次照这样做'} onClose={()=>void cancel()}>
     <form onSubmit={event=>{event.preventDefault();void submit();}}>
-      <fieldset disabled={busy}>
+      <fieldset disabled={busy||saved.saving}>
         {current&&!fork?<><div className="trial-toolbar"><small>{updating?'先试用，确认后才影响后续任务':'将在「'+scope+'」新开聊天'}</small>
           <button className="text-link" type="button" onClick={()=>past?setPast(undefined):void inspect('versions')}>历史版本</button>
           <button className="text-link" type="button" onClick={()=>{rename();setFork(true);}}>另存一份</button></div>
@@ -255,7 +288,7 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
         </label>
         {request.kind==='answer'&&<div className="trial-history">
           <button type="button" className="text-link" onClick={()=>void inspect('extract')}>请 AI 从成品中提炼做法</button>
-          <small>使用当前模型处理选中回答及之前的相关对话，最多 12 条。</small>
+          <small>使用「{label}」处理选中回答及之前的相关对话，最多 12 条。</small>
           {proposed&&<><p>{proposed}</p><button type="button" className="secondary" onClick={()=>{set('prompt',proposed);setProposed('');}}>用作草稿</button></>}
         </div>}
         {current&&<div className="trial-history">
@@ -293,12 +326,20 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
           {saveCopy&&!updating&&filePicker}
           <label>样例<textarea aria-label="试用样例" rows={2} placeholder="粘贴一小段业务数据，或使用选中的文件" value={sample} onChange={e=>setSample(e.target.value)}/></label>
           <label>期望结果<input aria-label="期望结果" value={expected} onChange={e=>setExpected(e.target.value)} placeholder="例如，退款合计 200 元"/></label>
-          {current&&<><button type="button" className="text-link" disabled={!sample.trim()||!expected.trim()} onClick={()=>{
-            setExamples([{sample,expected},...examples.filter(v=>v.sample!==sample)]);
+          {current&&<>
+          {project&&!current.workspace_dir&&<label>例子范围
+            <select aria-label="例子范围" value={projectOnly?'project':'global'} onChange={e=>setProjectOnly(e.target.value==='project')}>
+              <option value="global">通用例子（所有项目可见）</option>
+              <option value="project">仅「{project.name}」</option>
+            </select></label>}
+          {saved.failure&&<p role="alert">{saved.failure} <button type="button" className="text-link" onClick={saved.retry}>重新读取</button></p>}
+          {saved.saving&&<small role="status">正在保存例子…</small>}
+          <button type="button" className="text-link" disabled={!saved.ready||!sample.trim()||!expected.trim()} onClick={()=>{
+            void saved.save([{sample,expected},...examples.filter(v=>v.sample!==sample)]);
           }}>在本机保留例子</button>
           {examples.map((ex,i)=><div className="trial-toolbar" key={i}>
             <button type="button" className="text-link" onClick={()=>{setSample(ex.sample);setExpected(ex.expected);}}>{ex.expected.slice(0,32)}</button>
-            <button type="button" onClick={()=>setExamples(examples.filter(v=>v!==ex))}>移除</button>
+            <button type="button" onClick={()=>void saved.save(examples.filter(v=>v!==ex))}>移除</button>
           </div>)}
           {examples.length>0&&<button className="secondary" type="button" disabled={busy||!prompt} onClick={()=>void replay()}>复查全部例子（{examples.length}）</button>}
           {batch?.key===batchKey&&<>
@@ -312,7 +353,7 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
             {batchError&&<small role="status">{batchError}</small>}
           </>}</>}
         </details>
-        <small>试用只把做法、样例和所选文件的文字交给当前模型。表格读取第一张表。不会调用工具、发消息或启动计划。</small>
+        <small>试用只把做法、样例和所选文件的文字交给「{label}」。表格读取第一张表。不会调用工具、发消息或启动计划。</small>
         {reviewed&&<section ref={resultRef} className="trial-result" aria-label="试用结果">
           <strong>只读试用 · {reviewed.source}</strong>
           <div>{reviewed.before&&<article><strong>原版</strong><p>{reviewed.before}</p></article>}

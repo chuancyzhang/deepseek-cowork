@@ -1,6 +1,7 @@
 import {useEnterpriseAccount} from '../host/EnterpriseAccount';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, lazy, Suspense, useSyncExternalStore } from 'react';
-import {ArrowLeft, ChartColumn, ChevronDown, Copy, ExternalLink, FileDiff, Folder, History, LoaderCircle, PanelRight, RefreshCw, Sparkles, X} from 'lucide-react';
+import HomeWorkspace from '../HomeWorkspace';
+import {SlidersHorizontal, ArrowLeft, ChartColumn, ChevronDown, Copy, ExternalLink, FileDiff, Folder, History, LoaderCircle, PanelRight, RefreshCw, Sparkles, X} from 'lucide-react';
 import type { Conversation, TurnFile } from '../types';
 import { contextRecoveryForRun, displayMessages, messageGroups, isActive, mergeEvents, messageText, runErrorSummary, EventSelection } from '../runtime';
 import {useTurnPresentation} from '../useTurnPresentation';
@@ -61,6 +62,9 @@ export default function BuiltinWorkbench() {
     messages, questions, editor, registry,
   } = useWorkbench();
   const sidebarTools = useCallback((target: HTMLDivElement | null) => {host.set('navigation:sidebarTools', target);}, [host]);
+  const [homeEditor] = useHostField('home:open', false);
+  const [taskOverlay] = useHostField<unknown>('reusableTask:dialog', null);
+  const [taskTransfer] = useHostField<unknown>('task:transfer', null);
   const [historyOrigin] = useHostField('history:origin', '');
   const [showHistory, setShowHistory] = useState(false);
   type DirectoryPage = {items:{id:string;text:string}[];before:number|null};
@@ -123,6 +127,10 @@ export default function BuiltinWorkbench() {
   const historyPanel = useRef<HTMLDivElement>(null);
   const hasMessages = messages.length > 0 || Boolean(current?.has_more || current?.has_newer);
   const home = !hasMessages && !creationOpen;
+  const personalHome = home && !current?.meta.team_space_required && current?.meta.workspace_source !== 'team_space';
+  useEffect(() => {
+    if (!personalHome || route !== 'chat') host.set('home:open', false);
+  }, [personalHome, route, host]);
   const chatVisible = !workspaceExpanded || workspaceView.selected === 'conversation';
   const usageAvailable = usageOpen && route === 'chat' && !loading && hasMessages;
   const showUsage = usageAvailable && chatVisible && !workspaceOpen;
@@ -285,6 +293,9 @@ const fileTools = editor && current && <>{editor.file.payload.untitled?<input cl
   ))}><FileDiff size={14} aria-hidden="true"/>{showingDiff ? '隐藏更改' : '显示更改'}</button>}
   <MoreActions key={editor.file.id} editorMenu={!showingDiff} label="更多文件操作" actions={editor.file.payload.untitled?[]:[
     ['在资源管理器中打开', Folder, () => call('file.reveal', {conversation_id:current.id,path:editor.file.path})],
+    ...(!creationOpen&&!showingDiff&&!current.meta.team_space_required&&current.meta.workspace_source!=='team_space'
+      &&/\.(csv|tsv|xlsx)$/i.test(editor.file.path)&&registry.inventory.modes?.some(mode=>mode.mode==='creation'&&mode.enabled)
+      ? [['做成看板',Folder,()=>enterCreation('options',editor.file.path)]] as MenuAction[] : []),
     ['复制路径', Copy, () => call('clipboard.write', {text:editor.file.path})],
     ...(!showingDiff && !editor.file.payload.office_family ? [['用本机应用打开', ExternalLink, async () => {const message=await call<string>('file.external', {conversation_id:current.id,path:editor.file.path});if(message)throw Error(message);}]] as MenuAction[] : []),
     ...(showingDiff ? [['刷新变更', RefreshCw, () => refreshChanges()]] : [['重新载入文件', RefreshCw, reloadFile]]) as MenuAction[],
@@ -305,6 +316,8 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
       }}>加入侧栏</button>}
       </div><div className="header-actions">{themeCandidate && !creationOpen && <button className="toolbar-button" title="查看 AI 主题候选" onClick={async () => {try {const value = await call('themes.preview'); setThemeCandidate(value.preview); if (value.preview) setThemePreview(value);} catch (failure) {error((failure as Error).message);}}}><Sparkles size={16}/>主题预览</button>}
       {route === 'chat' && <div className="chat-header-tools" role="group" aria-label="聊天工具">
+        {personalHome && <button type="button" className="toolbar-button" aria-haspopup="dialog" onClick={() => host.set('home:open', true)}>
+          <SlidersHorizontal size={15}/>定制首页</button>}
         {hasMessages && <button ref={historyTrigger} className="icon-button" aria-label="历史提问"
           aria-haspopup="dialog" aria-expanded={showHistory} onClick={() => setShowHistory(!showHistory)}>
           <History size={16} aria-hidden="true"/>
@@ -357,9 +370,9 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
             else if(remaining<el.clientHeight*.6 && current?.has_newer)void pageHistory('newer');
           }
         }}>
-          {!hasMessages ? <div className="welcome">{home ? <h2>今天，想一起完成什么？</h2> : <>
-            <div className="welcome-eyebrow">从想法到你的专属界面</div><h2>想把界面变成什么样？</h2>
-            <p>选择左侧区域，描述你的想法；生成后预览，再决定是否应用。</p>
+          {!hasMessages ? <div className="welcome">{personalHome ? <HomeWorkspace/> : home ? <h2>今天，想一起完成什么？</h2> : <>
+            <div className="welcome-eyebrow">先试一版，满意再用</div><h2>哪件事想做得更顺手？</h2>
+            <p>说说遇到的麻烦，或在「探索方案」里用一张表试试。</p>
           </>}</div> : <div className="messages">
 {current?.has_more && <button className="load-history" disabled={olderLoading} onClick={() => void loadOlder()}>{olderLoading ? <LoaderCircle size={14} className="spin"/> : <ChevronDown size={14}/>}更早的消息</button>}
 {groups.map((group,index) => { const message = group.messages[0]; return <WindowRow key={cid+':'+group.id} id={message.id}
@@ -413,14 +426,17 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
             disabled={!settings || active || sending || drafts.needsRecovery(selectedId.current)}
             selectProject={async project => {await newConversation(project?.path, selectedId.current);}}
             onOpenChange={setProjectMenuOpen} createProject={() => addProject()}
-            startPrompt={text => {setDraft(text); composer.current?.focus();}}
+            startPrompt={text => {
+              if (!draft.endsWith(text)) setDraft(draft.trim() ? draft + '\n\n' + text : text);
+              composer.current?.focus();
+            }}
             enterCreation={registry.inventory.modes?.some(mode => mode.mode === 'creation' && mode.enabled)
               ? () => void enterCreation().catch(failure => error(failure.message)) : undefined}/>}
         </div>
         </div>
         </section>
         {workspaceOpen && current && <div className="workspace-divider" role="separator" tabIndex={0} aria-label="调整工作区宽度" aria-orientation="vertical" aria-valuemin={25} aria-valuemax={100} aria-valuenow={workspaceExpanded ? 100 : workspaceView.width || 46} onPointerDown={event => {event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);}} onPointerMove={event => {if (event.currentTarget.hasPointerCapture(event.pointerId)) resizeWorkspace(event.clientX);}} onPointerUp={event => event.currentTarget.releasePointerCapture(event.pointerId)} onKeyDown={event => {if (['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) {event.preventDefault(); if (event.key === 'End') setWorkspaceExpanded(true); else {setWorkspaceExpanded(false); changeWorkspace({width: event.key === 'Home' ? 46 : Math.max(25, Math.min(95, (workspaceExpanded ? 100 : workspaceView.width || 46) + (event.key === 'ArrowLeft' ? 5 : -5)))});}}}}/>}
-        {workspaceOpen && current && <PluginSlot kind="panel" target="workspace" scope={{conversationId:current.id}}><Workspace sideControls={{drafts,send,stop:stopRun,sources:conversations,promoted:id=>setNotice({text:'已移入左侧栏',conversationId:id})}} key={current.id} conversation={current} value={workspaceView} change={value => {if (selectedId.current === current.id) changeWorkspace(value);}} expanded={workspaceExpanded} expand={() => setWorkspaceExpanded(!workspaceExpanded)} close={closeWorkspace} obscured={Boolean(projectDialog || projectMenuOpen || showHistory || ask || historyEdit || showSkills || pluginPreview || themePreview || creationOpen && creationTab!=='design')} dark={theme === 'dark'} editors={editors} fileTree={fileTree} preserve={saveView} openReview={openReview} registerEditorFlush={registerEditorFlush} selectFile={activateFile} openFile={openFile} closeFile={closeEditor} refreshFiles={refreshFiles} createDocument={createDocument}
+        {workspaceOpen && current && <PluginSlot kind="panel" target="workspace" scope={{conversationId:current.id}}><Workspace sideControls={{drafts,send,stop:stopRun,sources:conversations,promoted:id=>setNotice({text:'已移入左侧栏',conversationId:id})}} key={current.id} conversation={current} value={workspaceView} change={value => {if (selectedId.current === current.id) changeWorkspace(value);}} expanded={workspaceExpanded} expand={() => setWorkspaceExpanded(!workspaceExpanded)} close={closeWorkspace} obscured={Boolean(homeEditor || taskOverlay || taskTransfer || projectDialog || projectMenuOpen || showHistory || ask || historyEdit || showSkills || pluginPreview || themePreview || creationOpen && creationTab!=='design')} dark={theme === 'dark'} editors={editors} fileTree={fileTree} preserve={saveView} openReview={openReview} registerEditorFlush={registerEditorFlush} selectFile={activateFile} openFile={openFile} closeFile={closeEditor} refreshFiles={refreshFiles} createDocument={createDocument}
           canViewChanges={Boolean(changes?.repository || workspaceChanges?.error)} openChanges={() => void openChanges()}
           videoTasks={videoCards(videoLayout.unplaced, true, true)}
           historyContent={workspaceView.fileHistory && <FileHistoryPanel cid={current.id} {...workspaceView.fileHistory}

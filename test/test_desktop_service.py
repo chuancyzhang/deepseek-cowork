@@ -66,7 +66,16 @@ class Provider(BaseHTTPRequestHandler):
                 self.wfile.write(b'data: {"id":"fixture","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
                 self.wfile.flush()
                 return
-            for text in (["阶段输出。"] * 12 if guidance_check else ["已收到。", "这是本地流式验证。"] if not slow else ["保留这部分回答。"] + ["继续输出。"] * 200):
+            output = (["阶段输出。"] * 12 if guidance_check else ["已收到。", "这是本地流式验证。"] if not slow else ["保留这部分回答。"] + ["继续输出。"] * 200)
+            if "STUDIO-CLEAN" in str(messages[0].get("content", "")):
+                output = [json.dumps(dict(prompt="汇总客户", changes="已合并重复要求"))]
+            if "STUDIO-EXPLORE" in str(messages[0].get("content", "")):
+                output = [json.dumps(dict(goal="看客户", rules=["按阶段"], questions=["怎么排序？"], advice=[],
+                    options=[dict(kind=k, title=k, field="阶段", why="对照", cost="需要切换")
+                             for k in ("list", "cards", "summary")]), ensure_ascii=False)]
+            if "HOME-PREVIEW" in str(messages[0].get("content", "")):
+                output = ['{"title":"客户跟进","layout":"compact",', '"tone":"forest","modules":["tasks","recent"],"reason":"先看任务"}']
+            for text in output:
                 chunk = {"id": "fixture", "object": "chat.completion.chunk", "created": 1, "model": "fixture",
                          "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]}
                 self.wfile.write(("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n").encode())
@@ -282,6 +291,115 @@ class DesktopIntegrationTests(unittest.TestCase):
         params = dict(conversation_id=cid, request_id=uuid.uuid4().hex, message_id=uuid.uuid4().hex, text=text, model_id=self.model_id)
         self.client.call("conversation.send", **params)
         return params
+
+    def test_studio_read_only_proposals_comparisons_and_project_isolation(self):
+        call = self.client.call
+        def job(method, **params):
+            receipt = call(method, model_id=self.model_id, **params)
+            for _ in range(200):
+                work = call("jobs.get", id=receipt["job_id"])
+                if work["status"] in ("completed", "failed"):
+                    return work
+                time.sleep(.05)
+            self.fail("studio timed out")
+
+        data = Path(self.temp.name, "客户.csv")
+        data.write_text("姓名,阶段\n客户甲,新客\n客户乙,回访\n", encoding="utf-8-sig")
+        grid = call("studio.table", path=str(data))
+        self.assertEqual(grid["rows"], [["客户甲", "新客"], ["客户乙", "回访"]])
+        from openpyxl import Workbook
+        book = Workbook()
+        sheet = Path(self.temp.name, "客户.xlsx")
+        book.active.append(["姓名", "阶段"])
+        book.active.append(["客户甲", "新客"])
+        book.create_sheet("其他表").append(["不应读到这里"])
+        book.save(sheet)
+        self.assertEqual(call("studio.table", path=str(sheet))["rows"], [["客户甲", "新客"]])
+        book.active["B2"] = "=1+1"
+        book.save(sheet)
+        book.close()
+        with self.assertRaisesRegex(RuntimeError, "公式"):
+            call("studio.table", path=str(sheet))
+        self.assertEqual(job("studio.plan", brief="invalid")["status"], "failed")
+        cleaned = job("studio.simplify", prompt="STUDIO-CLEAN 汇总客户，汇总客户")
+        self.assertEqual(cleaned["result"]["prompt"], "汇总客户")
+        self.assertFalse(Provider.requests[-1].get("tools"))
+        proposal = job("studio.plan", brief="STUDIO-EXPLORE", columns=grid["columns"])["result"]
+        self.assertEqual(len(proposal["options"]), 3)
+        outline = job("studio.plan", brief="STUDIO-EXPLORE", notes_only=True)["result"]
+        self.assertEqual(set(outline), {"goal", "questions", "rules", "advice"})
+        self.assertNotIn("三个视图", str(Provider.requests[-1]["messages"]))
+        self.assertEqual(proposal["rows"], [])
+        self.assertNotIn("客户甲", str(Provider.requests[-1]["messages"]))
+        for kind in ("boards", "kits", "subscriptions"):
+            args = dict(kind=kind, scope="project:sales")
+            self.assertEqual(call("studio.get", **args)["revision"], -1)
+            call("studio.set", **args, value=[proposal], revision=-1)
+            self.assertEqual(call("studio.get", **args)["value"], [proposal])
+            self.assertEqual(call("studio.get", kind=kind, scope="personal")["value"], [])
+            with self.assertRaises(RuntimeError):
+                call("studio.set", **args, value=[], revision=-1)
+        saved = call("favorites.save", value=dict(name="客户名单", reusable=True, prompt="按阶段"))
+        case = dict(id=saved["id"], revision=saved["revision"], prompt="按姓名", paths=[str(data)])
+        original = call("conversation.list")
+        result = job("studio.trial", **case)["result"]
+        self.assertTrue(result["before"] and result["after"])
+        for request in Provider.requests[-2:]:
+            self.assertEqual([m["role"] for m in request["messages"]], ["user"])
+            self.assertIn("客户甲", str(request["messages"]))
+            self.assertFalse(request.get("tools"))
+        self.assertIn("按姓名", str(Provider.requests[-1]["messages"]))
+        self.assertIn("按阶段", str(Provider.requests[-2]["messages"]))
+        self.assertEqual(call("conversation.list"), original)
+        self.assertEqual(call("favorites.list"), [saved])
+        self.assertEqual(call("studio.versions", id=saved["id"]), [])
+        self.assertEqual(call("favorites.history", task_id=saved["id"]), [])
+        self.assertIn("客户甲", data.read_text(encoding="utf-8-sig"))
+        data.write_text("阶段,阶段\n新客,新客\n", encoding="utf-8")
+        self.assertEqual(job("studio.trial", **case)["status"], "failed")
+        self.assertEqual(call("favorites.list"), [saved])
+
+    def test_project_home_preview_isolated_until_applied_and_protected_by_revision(self):
+        call = self.client.call
+        scope = "project:work"
+        base = dict(title="", tone="neutral", layout="cards", modules=[])
+        def proposal(request):
+            result = call("home.propose", layout=base, request=request, model_id=self.model_id)
+            for _ in range(200):
+                job = call("jobs.get", id=result["job_id"])
+                if job["status"] in ("completed", "failed"):
+                    return job
+                time.sleep(.05)
+            self.fail("home preview timed out")
+
+        self.assertEqual(call("home.get", scope=scope), {"value": [], "revision": -1})
+        with self.assertRaisesRegex(RuntimeError, "模型不可用"):
+            call("home.propose", layout=base, request="生成预览", model_id="missing-profile")
+        job = proposal("HOME-PREVIEW")
+        self.assertEqual(job["status"], "completed", job)
+        request = Provider.requests[-1]
+        self.assertEqual([m["role"] for m in request["messages"]], ["user"])
+        self.assertFalse(request.get("tools"))
+        self.assertNotIn(scope, str(request["messages"]))
+        preview = job["result"]["layout"]
+        self.assertEqual(preview["modules"], ["tasks", "recent"])
+        self.assertEqual(call("home.get", scope=scope)["revision"], -1)
+        saved = call("home.apply", scope=scope, layout=preview, revision=-1)
+        self.assertEqual(saved["revision"], 0)
+        self.assertEqual(proposal("故意返回一段普通聊天")["status"], "failed")
+        for modules in [["tasks", "tasks"], ["script"], [{}]]:
+            with self.assertRaisesRegex(RuntimeError, "重复或未知"):
+                call("home.apply", scope=scope, layout=dict(preview, modules=modules), revision=0)
+        with self.assertRaisesRegex(RuntimeError, "另一处更新"):
+            call("home.apply", scope=scope, layout=base, revision=-1)
+        self.assertEqual(call("home.get", scope=scope), saved)
+        self.assertEqual(call("home.get", scope="personal")["revision"], -1)
+        for i in range(12):
+            saved = call("home.apply", scope=scope, layout=dict(preview, title=str(i)), revision=saved["revision"])
+        self.client.close()
+        self.client = ServiceClient(self.temp.name)
+        self.assertEqual(self.client.call("home.get", scope=scope), saved)
+        self.assertEqual([v["layout"]["title"] for v in saved["value"]], [str(i) for i in range(11, 1, -1)])
 
     def test_turn_files_and_external_attachments_survive_followup_and_restart(self):
         import base64
@@ -501,6 +619,91 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertEqual(project["name"], "旧项目资料")
         self.assertFalse(folder.exists())
 
+    def test_saved_method_uses_only_new_inputs_and_keeps_revisions_and_history(self):
+        call = self.client.call
+        project = Path(self.temp.name) / "project"
+        project.mkdir()
+        call("project.save", path=str(project), name="周报")
+        original = call("conversation.create", project_path=str(project))["id"]
+        old, fresh = Path(self.temp.name, "old.csv"), Path(self.temp.name, "new.csv")
+        old.write_text("area,total\nold,99123\n", encoding="utf-8")
+        fresh.write_text("area,total\nnew,6\n", encoding="utf-8")
+        files = call("workspace.attach", conversation_id=original, paths=[str(old)])
+        call("conversation.send", conversation_id=original, request_id=uuid.uuid4().hex, message_id=uuid.uuid4().hex,
+             text="用 old.csv 按区域汇总销售额\n只输出前 5 条\n地区,销售额\n东,99123", model_id=self.model_id, attachments=files)
+        self.client.wait_run(original)
+        self.submit(original, "再加一列退款占比")
+        self.client.wait_run(original)
+        self.submit(original, "去掉合计行")
+        prior = self.client.wait_run(original)
+        answer = next(row for row in reversed(prior["messages"]) if row["role"] == "assistant")
+        draft = call("favorites.from_answer", conversation_id=original, message_id=answer["id"])
+        self.assertEqual(draft["project"]["path"], str(project))
+        extraction = call("studio.extract", conversation_id=original, message_id=answer["id"], model_id=self.model_id)
+        for _ in range(200):
+            finished = call("jobs.get", id=extraction["job_id"])
+            if finished["status"] in ("completed", "failed"):
+                break
+            time.sleep(.05)
+        self.assertEqual(finished["status"], "completed", finished)
+        request = Provider.requests[-1]
+        self.assertFalse(request.get("tools"))
+        self.assertEqual(len(request["messages"]), 1)
+        self.assertIn("去掉合计行", str(request["messages"]))
+        self.assertTrue(draft["requires_files"])
+        self.assertIn("按区域汇总", draft["prompt"])
+        self.assertIn("只输出前 5 条", draft["prompt"])
+        self.assertIn("退款占比", draft["prompt"])
+        self.assertIn("去掉合计行", draft["prompt"])
+        for text in ("old.csv", "地区,销售额", "99123", "本地流式验证"):
+            self.assertNotIn(text, draft["prompt"])
+        self.assertFalse(call("favorites.list"))
+        value = dict(name="销售周报", reusable=True, requires_files=True, prompt=draft["prompt"],
+                     execution_mode="workspace", workspace_dir=str(project))
+        saved = call("favorites.save", value=value, request_id="save-method")
+        self.assertEqual(call("favorites.save", value=value, request_id="save-method"), saved)
+        self.assertIsNone(saved["schedule"])
+        with self.assertRaisesRegex(RuntimeError, "同名"):
+            call("favorites.save", value=value)
+        with self.assertRaisesRegex(RuntimeError, "需要新资料"):
+            call("favorites.run", id=saved["id"])
+        with self.assertRaisesRegex(RuntimeError, "定时执行"):
+            call("favorites.save", value=dict(id=saved["id"], revision=1,
+                                              schedule={"schedule_type":"daily", "time_of_day":"09:00", "enabled":True}))
+        trial = dict(id=saved["id"], request_id="use-method", revision=1, paths=[str(fresh)], prompt="仅统计本周退款")
+        receipt = call("favorites.reuse", **trial)
+        self.assertNotEqual(original, receipt["conversation_id"])
+        self.assertEqual(call("favorites.reuse", **trial)["run_id"], receipt["run_id"])
+        with self.assertRaisesRegex(RuntimeError, "已经提交"):
+            call("favorites.reuse", **{**trial, "prompt":"另一个任务"})
+        result = self.client.wait_run(receipt["conversation_id"])
+        self.assertEqual(result["run"]["status"], "completed")
+        self.assertEqual(result["title"], saved["name"])
+        self.assertEqual(result["meta"]["workspace_dir"], str(project))
+        user, = [row for row in result["messages"] if row["role"] == "user"]
+        self.assertEqual(user["meta"]["display_content"], trial["prompt"])
+        path, = user["meta"]["user_added_files"]
+        self.assertNotEqual(path, str(fresh))
+        self.assertEqual(Path(path).read_bytes(), fresh.read_bytes())
+        self.assertNotIn("old.csv", str(user["content"]))
+        self.assertEqual(call("favorites.list"), [saved])
+        updated = call("favorites.save", value=dict(id=saved["id"], revision=1, prompt="以后附上退款占比"))
+        self.assertEqual(updated["revision"], 2)
+        self.assertTrue(updated["requires_files"])
+        prior_method, = call("studio.versions", id=saved["id"])
+        self.assertEqual(prior_method["prompt"], saved["prompt"])
+        self.assertEqual(prior_method["revision"], 1)
+        self.assertNotIn("workspace_dir", prior_method)
+        with self.assertRaisesRegex(RuntimeError, "版本"):
+            call("favorites.reuse", **{**trial, "request_id":"stale-request"})
+        runs = call("favorites.history", task_id=saved["id"])
+        self.assertEqual([(run["session_id"],run["task_revision"]) for run in runs], [(receipt["conversation_id"],1)])
+        self.assertEqual(call("conversation.get", conversation_id=original)["messages"], prior["messages"])
+        self.client.close()
+        self.client = ServiceClient(self.temp.name)
+        self.assertEqual(self.client.call("favorites.list"), [updated])
+        self.assertEqual(self.client.call("favorites.history")[0]["session_id"], receipt["conversation_id"])
+
     def test_automation_uses_real_worker_and_discloses_builtin_guidance_before_first_call(self):
         task = self.client.call("favorites.save", value={"name": "自动分析", "prompt": "AUTOMATION-CHECK 分析销售数据并核对指标口径", "skill_names": ["data-analysis"]})
         result = self.client.call("favorites.run", id=task["id"], request_id="automation-replay")
@@ -545,7 +748,15 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertIn(row["run_id"], receipt)
 
     def test_automation_once_schedule_runs_and_restart_does_not_repeat(self):
+        original = Path(self.temp.name, "original")
+        current = Path(self.temp.name, "current")
+        original.mkdir()
+        current.mkdir()
+        self.client.call("project.save", path=str(original), name="计划")
+        self.client.call("project.edit", original_path=str(original), original_name="计划", path=str(current), name="计划")
+        original.rmdir()
         task = self.client.call("favorites.save", value={"name": "单次触发", "prompt": "ONCE-SCHEDULE-RESULT",
+            "execution_mode": "workspace", "workspace_dir": str(original),
             "schedule": {"enabled": True, "schedule_type": "once", "delay_seconds": 1}})
         deadline = time.monotonic() + 18
         rows = []
@@ -559,12 +770,15 @@ class DesktopIntegrationTests(unittest.TestCase):
         cid = rows[0]["session_id"]
         self.assertNotIn(cid, [c["id"] for c in self.client.call("conversation.list")])
         self.assertEqual(self.client.call("conversation.get", conversation_id=cid)["meta"]["sidebar_visibility"], "schedule_only")
+        self.assertEqual(self.client.call("conversation.get", conversation_id=cid)["meta"]["workspace_dir"], str(current))
+        self.assertEqual(self.client.call("favorites.list")[0]["workspace_dir"], str(original))
         self.assertFalse(self.client.call("favorites.list")[0]["schedule"]["enabled"])
         self.client.close()
         self.client = ServiceClient(self.temp.name)
         self.assertEqual(self.client.call("favorites.history"), rows)
         trial = self.client.call("favorites.run", id=task["id"], source="schedule", request_id="manual-trial")
-        self.client.wait_run(trial["conversation_id"])
+        self.assertEqual(self.client.wait_run(trial["conversation_id"])["meta"]["workspace_dir"], str(current))
+        self.assertFalse(original.exists())
         self.assertIn(trial["conversation_id"], [c["id"] for c in self.client.call("conversation.list")])
         self.assertFalse(self.client.call("favorites.list")[0]["schedule"]["enabled"])
 
@@ -579,6 +793,9 @@ class DesktopIntegrationTests(unittest.TestCase):
         cid = design["conversation_id"]
         self.assertNotEqual(cid, source)
         self.assertEqual(c.call("creation.open", conversation_id=source), design)
+        binding = c.call("studio.origin", conversation_id=cid)
+        self.assertEqual(binding["id"], source)
+        self.assertNotIn("messages", binding)
         self.assertEqual(c.call("creation.open", conversation_id=cid), design)
         self.assertEqual(c.call("conversation.get", conversation_id=cid)["meta"]["mode"], "execution")
         original = c.call("conversation.get", conversation_id=source)

@@ -1,0 +1,188 @@
+import {useEffect,useRef,useState} from 'react';
+import {useWorkbench} from '../host/Host';
+import {useEnterpriseAccount} from '../host/EnterpriseAccount';
+import {operation,rpc} from '../managementApi';
+import {useStudioScope,useStudioShelf} from '../studio';
+import {openReusableTask,taskInProject,type ReusableTask} from '../reusableTasks';
+import type {Board} from '../board';
+import {exportMethod,type Expert} from './expertMethod';
+import {decodeShare,describe,encodeShare,marker,names,shareBoard,shareDiff,type Kit,type Shared} from './studioTransfer';
+import '../studio.css';
+
+type Share={id:string;title:string;author_name:string;author_id:string;revision:number;latest:number;state:string};
+type Detail=Share&{snapshots:{body:string;number:number}[]};
+type Seen={id:string;version:number};
+type Source={id:string;item:Shared};
+type Space={id:string;name:string};
+export default function TeamMethods({space}:{space:Space}){
+  const c=useWorkbench();
+  const account=useEnterpriseAccount().state;
+  const identity=account?.member as {id?:string;member_id?:string;username?:string}|undefined;
+  const member=identity?.id||identity?.member_id;
+  const binding=useStudioScope();
+  const subscriptions=useStudioShelf<Seen>('subscriptions',JSON.stringify([account?.connection?.platform_url,member||identity?.username,space.id]));
+  const boards=useStudioShelf<Board>('boards',binding.scope);
+  const kits=useStudioShelf<Kit>('kits','personal');
+  const [available,setAvailable]=useState<Source[]>([]);
+  const [shares,setShares]=useState<Share[]>([]);
+  const [detail,setDetail]=useState<Detail>();
+  const [index,pick]=useState(0);
+  const [choice,choose]=useState('');
+  const [update,setUpdate]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [loading,setLoading]=useState(true);
+  const [failure,setFailure]=useState('');
+  const [notice,setNotice]=useState('');
+  const [attempt,reload]=useState(0);
+  const live=useRef(true);
+  const receipts=useRef(new Map<string,string>());
+  const board=boards.value[0];
+  const sources:Source[]=[...available,...kits.value.map(k=>({id:'kit-'+k.id,item:{kind:'kit' as const,name:k.name,parts:k.parts}})),
+    ...(board?.title?[{id:'board',item:shareBoard(board)}]:[])];
+  const [revisions,edit]=useState<Record<string,string>>({});
+  const original=sources.find(s=>s.id===choice)?.item;
+  const source=original?.kind==='task'?{...original,prompt:revisions[choice]??original.prompt}:
+    original?.kind==='expert'?{...original,instructions:revisions[choice]??original.instructions}:original;
+  useEffect(()=>{
+    let active=true;live.current=true;
+    setLoading(true);setFailure('');
+    async function list(){
+      const found:Share[]=[];
+      let offset=0;
+      while(active){
+        const result=await operation('team.collection',{space_id:space.id,collection:'shares',filters:{search:marker,offset}});
+        found.push(...result.items.filter((x:Share)=>x.state==='active'&&x.title.startsWith(marker)));
+        if(!result.has_more||!result.items.length)break;
+        offset+=result.items.length;
+      }
+      if(active)setShares(found);
+    }
+    async function local(){
+      const [tasks,experts]=await Promise.all([rpc<ReusableTask[]>('favorites.list'),rpc<Expert[]>('experts.list')]);
+      if(!active)return;
+      setAvailable([
+        ...tasks.filter(t=>t.reusable&&taskInProject(t,binding.project)).map(t=>({id:'task-'+t.id,
+          item:{kind:'task' as const,name:t.name,prompt:t.prompt,requires_files:t.requires_files}})),
+        ...experts.filter(e=>!e.builtin).map(e=>({id:'expert-'+e.id,item:{kind:'expert' as const,name:e.name,instructions:e.system_prompt}})),
+      ]);
+    }
+    void Promise.all([list(),local()]).catch(e=>{if(active)setFailure(e.message);}).finally(()=>{if(active)setLoading(false);});
+    return ()=>{active=false;live.current=false;};
+  },[space.id,binding.scope,attempt]);
+  async function perform(action:()=>Promise<void>){
+    if(busy)return;
+    setBusy(true);setFailure('');setNotice('');
+    try{await action();}catch(e){setFailure((e as Error).message);}finally{setBusy(false);}
+  }
+  async function read(share:Share){
+    const result:Detail=await operation('team.object',{space_id:space.id,kind:'share',id:share.id});
+    if(!result.snapshots?.length||result.state!=='active')throw Error('这份做法已经撤回或暂时不可用。');
+    decodeShare(result.snapshots[0].body);
+    setDetail(result);pick(0);setUpdate(false);
+  }
+  const viewed=subscriptions.value.find(x=>x.id===detail?.id);
+  const snapshot=detail?.snapshots[index];
+  const old=detail?.snapshots.find(s=>s.number===viewed?.version&&s.number!==snapshot?.number)||detail?.snapshots[index+1];
+  let selected:Shared|undefined,prior:Shared|undefined,issue='';
+  try{
+    if(snapshot)selected=decodeShare(snapshot.body);
+    if(old)prior=decodeShare(old.body);
+  }catch(e){issue=(e as Error).message;}
+  async function mark(){
+    if(!detail||!snapshot)return;
+    await subscriptions.save([{id:detail.id,version:snapshot.number},...subscriptions.value.filter(s=>s.id!==detail.id)]);
+    setNotice('已记录关注的版本。本机做法保持原样。');
+  }
+  async function adopt(item:Shared){
+    if(item.kind==='task'){
+      openReusableTask(c.host,{name:item.name,prompt:item.prompt,requires_files:item.requires_files},binding.project);
+      return;
+    }
+    if(item.kind==='board'){
+      if(!binding.scope||c.current?.meta.creation_session)throw Error('请从要使用的个人项目或独立聊天打开团队空间。');
+      const path=await rpc<string|null>('dialog.choose',{kind:'board'});
+      if(path&&live.current)await c.enterCreation('options',path,item);
+      return;
+    }
+    if(item.kind==='expert'){
+      const text=exportMethod(item);
+      if(c.host.get('experts:import-source','')&&await c.confirm('替换尚未导入的内容？','已有专家不会改变。',['取消','替换导入内容'])!==1)return;
+      c.host.set('experts:import-source',text);c.host.set('experts:review-shared',true);
+      c.host.set('management:tab:capabilities','experts');
+    }else{
+      c.host.set('kit:review-shared',item);c.host.set('management:tab:capabilities','catalog');
+    }
+    await c.goRoute('capabilities');
+  }
+  async function publish(item:Shared){
+    const body=encodeShare(item);
+    const target=update?detail:undefined;
+    if(update&&(!target||!selected||selected.kind!==item.kind||index!==0))throw Error('请打开要更新的同类做法的最新版。');
+    const title=marker+item.name;
+    if(title.length>200)throw Error('名称过长，请先缩短名称。');
+    if(await c.confirm(target?'发布新版到「'+space.name+'」？':'分享到「'+space.name+'」？',
+      '空间成员可查看「'+item.name+'」的做法和已发布版本。不会替换同事的个人副本。',['取消','确认发布'])!==1||!live.current)return;
+    const payload={title,body,source_state:'manual',...(target?{id:target.id,revision:target.revision}:{})};
+    const key=JSON.stringify(payload);
+    if(!receipts.current.has(key))receipts.current.set(key,crypto.randomUUID());
+    const receipt=await operation('team.execute',{space_id:space.id,action:'share.publish',payload,operation_id:receipts.current.get(key)});
+    if(!receipt?.id)throw Error('还没有收到发布回执。请刷新核对。');
+    receipts.current.delete(key);
+    edit(prev=>{const next={...prev};delete next[choice];return next;});
+    setNotice('已发布第 '+receipt.revision+' 版。');choose('');setUpdate(false);setDetail(undefined);reload(v=>v+1);
+  }
+  return <section className="studio-panel" aria-label="团队做法">
+    <p>分享做法后，同事可以用自己的资料再做一次。原聊天、附件、定时计划和私人例子都留在本机。</p>
+    <div className="studio-row">
+      <select aria-label="选择要分享的做法" disabled={busy||loading} value={choice} onChange={e=>{choose(e.target.value);setUpdate(false);}}>
+        <option value="">从本机选择要分享的做法</option>
+        {sources.map(({id,item})=><option key={id} value={id}>{names[item.kind]} · {item.name}</option>)}
+      </select>
+      <button className="secondary" disabled={busy||loading} onClick={()=>{reload(v=>v+1);setDetail(undefined);setUpdate(false);subscriptions.refresh();boards.refresh();kits.refresh();}}>刷新</button>
+    </div>
+    {source&&<div className="studio-tip">
+      <strong>核对将要分享的内容 · {names[source.kind]}</strong>
+      {source.kind==='task'||source.kind==='expert'?<>
+        <small>{source.name} · {source.kind==='expert'?'接收后自行配置技能并启用':source.requires_files?'每次提供新文件':'按做法准备资料'}</small>
+        <label>仅编辑分享副本<textarea disabled={busy} value={source.kind==='task'?source.prompt:source.instructions}
+          rows={5} onChange={e=>edit({...revisions,[choice]:e.target.value})}/></label>
+      </>:<p className="preserve-lines">{describe(source)}</p>}
+      {source.kind==='board'&&<small>只发视图和列名。数据、文件路径、筛选值不随看板分享。</small>}
+      <small>请确认上面的文字里没有私人内容。更新已有做法时，先在下方打开自己的最新版。</small>
+      {detail&&index===0&&selected?.kind===source.kind&&(!member||detail.author_id===member)&&<>
+        <label className="studio-row"><input type="checkbox" checked={update} disabled={busy} onChange={e=>setUpdate(e.target.checked)}/>更新我发布的「{selected.name}」</label>
+        {update&&<p className="preserve-lines">{shareDiff(selected,source)}</p>}
+      </>}
+      <button className="primary" disabled={busy} onClick={()=>void perform(()=>publish(source))}>{update?'发布新版':'分享为新做法'}</button>
+    </div>}
+    {notice&&<p role="status">{notice}</p>}
+    {(failure||issue||subscriptions.failure||boards.failure||kits.failure)&&<p role="alert">{failure||issue||subscriptions.failure||boards.failure||kits.failure}</p>}
+    {loading?<p role="status">正在读取空间做法…</p>:!shares.length&&<p>还没有分享的做法。可以从上面选择一项，先核对再分享。</p>}
+    {shares.map(s=>{
+      const followed=subscriptions.value.find(v=>v.id===s.id);
+      return <article key={s.id} className="studio-entry">
+        <div className="studio-row">
+          <div className="grow"><strong>{s.title.slice(marker.length)}</strong><small>　{s.author_name} · 第 {s.latest} 版</small>
+            {followed&&<p>{s.latest>followed.version?'有新版 · ':''}正在关注第 {followed.version} 版</p>}</div>
+          <button className="secondary" disabled={busy} onClick={()=>void perform(()=>read(s))}>查看版本</button>
+        </div>
+        {detail?.id===s.id&&<div className="studio-panel">
+          <select aria-label="选择已发布版本" disabled={busy} value={index} onChange={e=>{pick(Number(e.target.value));setUpdate(false);}}>
+            {detail.snapshots.map((v,i)=><option key={v.number} value={i}>第 {v.number} 版</option>)}</select>
+          {selected&&<>
+            <p className="preserve-lines">{describe(selected)}</p>
+            {prior&&<div className="studio-tip"><strong>与第 {old?.number} 版相比</strong>
+              <p className="preserve-lines">{shareDiff(prior,selected)}</p></div>}
+            <div className="studio-row">
+              <button disabled={busy} className="secondary" onClick={()=>void perform(()=>adopt(selected))}>{selected.kind==='board'?'用我的表试用':'导入前核对'}</button>
+              <button disabled={!subscriptions.ready||busy} className="text-link" onClick={()=>void perform(mark)}>关注此版本</button>
+              {viewed&&<button className="text-link" disabled={busy} onClick={()=>void perform(async()=>{
+                await subscriptions.save(subscriptions.value.filter(v=>v.id!==s.id));setNotice('已取消关注，本机副本保留。');
+              })}>取消关注</button>}
+            </div>
+          </>}
+        </div>}
+      </article>;
+    })}
+  </section>;
+}

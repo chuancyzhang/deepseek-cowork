@@ -372,6 +372,9 @@ def normalize_favorite(favorite, now_ts=None):
         raise ValueError("常用名称不能为空。")
     if not prompt and not skill_names:
         raise ValueError("常用项必须包含提示词或至少一项能力。")
+    reusable = source.get("reusable") is True
+    if reusable and not prompt:
+        raise ValueError("请填写下次要沿用的做法。")
     execution_mode = str(source.get("execution_mode") or FAVORITE_EXECUTION_CHAT).strip().lower()
     if execution_mode not in FAVORITE_EXECUTION_MODES:
         raise ValueError(f"未知的执行位置：{execution_mode}")
@@ -389,6 +392,7 @@ def normalize_favorite(favorite, now_ts=None):
         "skill_names": skill_names,
         "execution_mode": execution_mode,
         "workspace_dir": workspace_dir,
+        **({"reusable": True, "requires_files": source.get("requires_files") is True} if reusable else {}),
         "schedule": schedule,
         "created_at": created_at,
         "updated_at": int(source.get("updated_at") or created_at or now_ts),

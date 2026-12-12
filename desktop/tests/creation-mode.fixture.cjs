@@ -32,6 +32,8 @@ const until=async (code,timeout=15000)=>{const start=Date.now();while(Date.now()
 const click=async text=>until(`(()=>{const button=[...document.querySelectorAll('button')].find(el=>el.textContent.trim()===${JSON.stringify(text)}&&!el.closest('[hidden]')&&!el.disabled);if(!button)return false;button.click();return true;})()`);
 const rpc=(method,params={})=>read(`window.cowork.call(${JSON.stringify(method)},${JSON.stringify(params)})`);
 const input=async text=>{await read(`(()=>{const el=document.querySelector('[aria-label="消息输入"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,${JSON.stringify(text)});el.dispatchEvent(new Event('input',{bubbles:true}));})()`);};
+const field=(selector,text)=>read(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,${JSON.stringify(text)});el.dispatchEvent(new Event(el.tagName==='SELECT'?'change':'input',{bubbles:true}));})()`);
+const tab=name=>read(`[...document.querySelectorAll(".creation-tabs button")].find(el=>el.textContent.startsWith(${JSON.stringify(name)})).click()`);
 const snapshot=async name=>{
   const target=process.env.COWORK_CREATION_SCREENSHOTS;if(!target)return;
   window.webContents.invalidate();await delay(200);await fs.mkdir(target,{recursive:true});
@@ -57,9 +59,15 @@ async function tryToolbar(cid, workspace) {
     const payload = JSON.parse(Buffer.concat(buffers).toString());
     requests.push(payload);
     const completed = payload.messages.filter(message => message.role==='tool' && /^creation-[0-4]$/.test(message.tool_call_id)).length;
-    const response = responses[completed];
+    const standalone=payload.messages.length===1&&payload.messages[0].role==='user';
+    const plan=standalone&&payload.messages[0].content.includes('产品设计搭档');
+    const proposal={goal:'每天看跟进名单',columns:['客户','阶段'],rows:[['甲公司','跟进'],['乙公司','完成'],['丙公司','跟进']],
+      rules:['按阶段筛选'],questions:['只看未完成的吗？'],advice:['可以合并两个重复的筛选入口。'],
+      options:['list','cards','summary'].map((kind,i)=>({kind,field:'阶段',title:['跟进名单','逐个查看','按阶段汇总'][i],
+        why:['快速查找客户','点开看详情','先看各阶段数量'][i],cost:['列多要横向滚动','要多次展开','不显示客户名'][i]}))};
+    const response = standalone?null:responses[completed];
     const delta = response ? {tool_calls:[{index:0,id:'creation-'+completed,type:'function',
-      function:{name:response[0],arguments:JSON.stringify(response[1])}}]} : {content:'已完成候选试跑。'};
+      function:{name:response[0],arguments:JSON.stringify(response[1])}}]} : {content:plan?JSON.stringify(proposal):standalone?'单独的试算结果':'已完成候选试跑。'};
     const chunk = (body,finish_reason=null) => 'data: '+JSON.stringify({id:'creation-fixture',object:'chat.completion.chunk',
       model:'creation-fixture',choices:[{index:0,delta:body,finish_reason}]})+'\n\n';
     res.writeHead(200,{'Content-Type':'text/event-stream','Connection':'close'});
@@ -99,6 +107,53 @@ async function tryToolbar(cid, workspace) {
     await until('!!document.querySelector(".creation-preview-content .usage-sparkline")');
     assert.equal((await rpc('conversation.get',{conversation_id:cid})).run.status,'completed');
     await snapshot('creation-workbench');
+    await tab('验证');await click('添加例子');
+    await field('.creation-case textarea','查看本次用量');
+    await field('.creation-case input','生成速度');
+    await read('document.querySelector(".creation-case summary").click()');
+    await field('.creation-case details input','未安装的按钮');await click('检查按钮');
+    await until('document.querySelector(".creation-mismatch")?.textContent.includes("实际找到 0 个")');
+    await field('.creation-case details input','用量统计');await click('检查按钮');
+    await until('document.querySelector(".creation-results")?.textContent.includes("点击后出现预期文字")');
+    await assert.rejects(rpc('creation.check',{conversation_id:cid,hash:'obsolete',button:'用量统计',text:'生成速度'}),/预览已变化/);
+    await snapshot('creation-checks');
+    await click('用当前做法试算全部例子');
+    await until('document.querySelector(".creation-case")?.textContent.includes("单独的试算结果")');
+    assert.ok(!requests.at(-1).tools?.length);
+    assert.ok(!requests.at(-1).messages[0].content.includes('生成速度'));
+    await click('探索方案');
+    await field('.creation-notebook textarea','每天快速找到需要跟进的客户');
+    await click('生成三种可操作方案');
+    await until('document.querySelectorAll(".study-choices input").length===3');
+    await read('document.querySelectorAll(".study-choices input")[2].click()');
+    await until('document.querySelectorAll(".board-stat button").length===2');
+    assert.equal(await read('document.querySelector("[aria-label=按哪一列筛选]").value'),'阶段');
+    await field('input[placeholder^="筛选值"]','跟进');
+    await until('document.querySelectorAll(".board-table tbody tr").length===2');
+    await snapshot('creation-board-source');
+    const sourceFile=path.join(process.env.COWORK_APP_DATA_DIR,'跟进.csv');
+    await fs.writeFile(sourceFile,'客户,阶段\n客户甲,跟进\n客户乙,完成\n客户丙,跟进\n');
+    const originalDialog=electron.dialog.showOpenDialog;
+    try{
+      electron.dialog.showOpenDialog=async()=>({canceled:false,filePaths:[sourceFile]});
+      await click('选择表格');
+      await until('document.querySelector(".board-table")?.innerText.includes("客户甲")');
+    }finally{electron.dialog.showOpenDialog=originalDialog;}
+    await fs.writeFile(sourceFile,'客户,阶段\n星辰,跟进\n云帆,完成\n青木,跟进\n');
+    await click('应用到独立聊天首页');await click('应用看板');
+    await until('document.querySelector(".creation-notebook")?.innerText.includes("源表已更新")');
+    assert.equal((await rpc('studio.get',{kind:'boards',scope:'personal'})).value.length,0);
+    await click('重新读取');
+    await until('document.querySelector(".board-table")?.innerText.includes("星辰")');
+    await click('应用到独立聊天首页');await click('应用看板');
+    await until('document.querySelector(".creation-notebook")?.textContent.includes("调整当前看板")');
+    await field('input[placeholder^="筛选值"]','完成');
+    await click('用同一批资料对照原版');
+    await until('document.querySelector(".creation-notebook")?.textContent.includes("筛选变化影响 3 条")');
+    await tab('想法');
+    assert.equal(await read('document.querySelectorAll(".creation-choice select")[1].value'),'pending');
+    await field('.creation-notebook textarea','让我快速查看用量');
+    await tab('预览');
     // A later disk edit must not replace the version the user just previewed.
     await fs.writeFile(path.join(workspace,'interface/manifest.json'),JSON.stringify(broken));
     await click('应用');
@@ -144,9 +199,9 @@ async function run(){
   await click('AI 主题');await until('document.querySelector("[aria-label=修改范围]").value==="主题"');
   await snapshot('creation-workbench');
   await input('保留设计输入');
-  await click('主题');await until('Boolean(document.querySelector(".theme-tile"))');
+  await click('更多工具');await click('主题');await until('Boolean(document.querySelector(".theme-tile"))');
   await snapshot('creation-themes');
-  await click('AI 设计');
+  await tab('预览');
   assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'保留设计输入');
   await click('退出创造');await until('!document.querySelector(".creation-workbench")');
   await until('Boolean(document.querySelector("[aria-label=消息输入]"))');
@@ -157,6 +212,28 @@ async function run(){
   await until('Boolean(document.querySelector("[aria-label=消息输入]"))');
   assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'保留设计输入');
   assert.equal(await read('document.querySelector("[aria-label=修改范围]").value'),'主题');
+  await tab('想法');await click('添加要求');
+  await field('.creation-notebook textarea','让我快速查看用量');
+  await field('[aria-label="要求 1"]','用量统计放在顶部');
+  await field('.creation-choice select','confirmed');
+  await click('保存笔记版本');
+  await until('document.querySelector(".creation-notebook")?.textContent.includes("已保存")');
+  await snapshot('creation-ideas');
+  await field('.creation-choice select','dropped');
+  await click('版本');await read('document.querySelector(".creation-version summary").click()');
+  await click('恢复第 1 版笔记');await click('恢复笔记');
+  await until('document.querySelector(".creation-notebook")?.textContent.includes("已恢复设计笔记")');
+  await tab('想法');
+  assert.equal(await read('document.querySelector(".creation-choice select").value'),'confirmed');
+  await click('探索方案');await click('添加做法');
+  await field('[aria-label="做法 1"]','按周汇总');
+  await click('添加做法');await field('[aria-label="做法 2"]','突出当天用量');
+  await click('按所选做法拟请求');await click('追加请求');
+  await until('document.querySelector("[aria-label=消息输入]").value.includes("突出当天用量")');
+  const combined=await read('document.querySelector("[aria-label=消息输入]").value');
+  assert.ok(combined.startsWith('保留设计输入')&&combined.includes('按周汇总')&&combined.includes('用量统计放在顶部'));
+  await input('保留设计输入');
+  await tab('预览');
   // Publish an actual scoped candidate through the same repository used by tools.
   const {execFileSync}=require('node:child_process');
   execFileSync(path.resolve(__dirname,'../../.venv/Scripts/python.exe'),['-X','utf8','-B','-c',
@@ -202,21 +279,40 @@ async function run(){
   await read('[...document.querySelectorAll(".modal button")].find(el=>el.textContent.trim()==="恢复界面").click()');
   await until('document.querySelector(".creation-tools-footer").textContent.includes("界面已恢复")');
   assert.equal((await rpc('themes.list')).active,originalTheme);
+  if(!await read('document.querySelector(".creation-tabs button[aria-expanded=true]")!==null'))await click('更多工具');
   await click('插件');await until('document.querySelector(".creation-management").textContent.includes("拷问模式")');
   await snapshot('creation-plugins');
   await read('[...document.querySelectorAll(".plugin-card")].find(el=>el.textContent.includes("拷问模式")).querySelector("button").click()');
   await until('[...document.querySelectorAll(".plugin-card")].find(el=>el.textContent.includes("拷问模式"))?.textContent.includes("已停用")');
   assert.equal((await rpc('modes.list')).find(item=>item.mode==='grilling').enabled,false);
-  await click('AI 设计');
+  await tab('预览');
   await rpc('themes.appearance',{value:{mode:'dark',reading:{}}});
   window.setMinimumSize(0,0);window.setSize(900,760);window.webContents.setZoomFactor(1.25);
   await until('document.documentElement.dataset.theme==="dark"');
   assert.ok(await read('document.querySelector(".creation-workbench").scrollWidth<=innerWidth+1'));
   await snapshot('creation-narrow-dark');
   window.setSize(1400,930);window.webContents.setZoomFactor(1);
+  await click('重新开始');await click('开始新方案');
+  await until('document.querySelector(".creation-choice select")?.value==="confirmed" && document.querySelector(".creation-notebook textarea")?.value===""');
+  assert.equal(await read('document.querySelector(".creation-notebook textarea").value'),'');
+  const newSession=(await rpc('conversation.list')).find(row=>row.meta.creation_previous_id===cid);
+  assert.notEqual(newSession.meta.workspace_dir,workspace);
+  assert.equal((await rpc('conversation.get',{conversation_id:newSession.id})).messages.length,0);
+  await tab('验证');
+  assert.equal(await read('document.querySelector(".creation-case textarea").value'),'查看本次用量');
+  assert.match(await read('document.querySelector(".creation-results").textContent'),/待检查/);
+  await click('探索方案');await click('调整当前看板');
+  await until('document.querySelectorAll(".board-table tbody tr").length===2');
+  assert.equal(await read('document.querySelector(".creation-notebook textarea").value'),'每天快速找到需要跟进的客户');
+  await snapshot('creation-board');
+  await tab('版本');await click('找回上一份设计');
+  await until('document.querySelector(".creation-notebook textarea")?.value==="让我快速查看用量"');
   await click('退出创造');await until('!document.querySelector(".creation-workbench")');
   await until('Boolean(document.querySelector("[aria-label=消息输入]"))');
   assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'保留原对话输入');
+  await until('document.querySelectorAll(".project-board .board-table tbody tr").length===2');
+  assert.ok(await read('document.querySelector(".project-board").innerText.includes("星辰")'));
+  await snapshot('home-board');
   assert.equal(errors.filter(error=>/workbench_render_failed|Uncaught|Maximum update/.test(error)).length,0,errors.join('\n'));
   clearTimeout(deadline);console.log('CREATION_MODE_OK', {platform:process.platform, displayScale:electron.screen.getPrimaryDisplay().scaleFactor, testedZoom:1.25});await rpc('app.quit');
 }

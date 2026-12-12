@@ -51,6 +51,7 @@ allowed.add('task.context');
 for (const method of ['file.render', 'file.render_result', 'file.renderers', 'file.review_records', 'file.review_batch', 'file.review_image', 'file.install_renderer']) allowed.add(method);
 for (const method of ['reviews.create', 'reviews.list', 'reviews.get', 'reviews.update', 'reviews.generate', 'reviews.open', 'reviews.save', 'reviews.rebase']) allowed.add(method);
 allowed.add('host.recovery.get'); allowed.add('host.recovery.save');
+for (const method of ['home.get', 'home.propose', 'home.apply', 'studio.versions', 'studio.trial', 'studio.extract', 'studio.plan', 'studio.table', 'studio.get', 'studio.set', 'studio.origin', 'studio.simplify']) allowed.add(method);
 for (const method of ['modes.list', 'modes.enable', 'creation.candidate']) allowed.add(method);
 allowed.add('visualization.get'); allowed.add('visualization.state');
 for (const method of ['workbench.list', 'workbench.profiles', 'workbench.open', 'workbench.close', 'workbench.control', 'workbench.read', 'workbench.input', 'workbench.reply', 'workbench.resize', 'workbench.activate', 'file.save_copy']) allowed.add(method);
@@ -431,6 +432,7 @@ else {
       if (method === 'clipboard.write') { await clipboard.writeText(String(params.text || '')); return { ok: true }; }
       if (method === 'dialog.choose') {
         const filters = params.kind === 'skill' ? [{ name: '技能包', extensions: ['zip'] }]
+          : params.kind === 'board' ? [{ name: '表格', extensions: ['csv','tsv','xlsx'] }]
           : params.kind === 'theme' ? [{ name: '主题', extensions: ['cowork-theme', 'json'] }] : [];
         const result = await dialog.showOpenDialog(window, { title: '选择文件', filters, properties: params.kind === 'files' ? ['openFile','multiSelections'] : ['openFile'] });
         return params.kind === 'files' ? (result.canceled ? [] : result.filePaths) : result.canceled ? null : result.filePaths[0];
@@ -470,6 +472,7 @@ else {
         return session;
       }
       if (method === 'creation.preview_state') return creationPreview.state(params.conversation_id);
+      if (method === 'creation.check') return creationPreview.check(params.conversation_id, params.hash, params.button, params.text);
       if (method === 'creation.preview_use') return servePlugin(creationPreview.use(params.conversation_id,params.hash));
       if (method === 'creation.preview_clear') return creationPreview.clear(params.conversation_id,params.hash);
       if (method === 'creation.preview') {

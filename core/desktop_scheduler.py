@@ -2,6 +2,7 @@
 import json
 import hashlib
 import logging
+from pathlib import Path
 import threading
 import time
 import uuid
@@ -84,10 +85,15 @@ class DesktopScheduler:
                 "conversation_id": record["session_id"], "run_id": claim.get("run_id") or "",
                 "history_id": record["id"], "error": record.get("error") or ""}
 
-    def run(self, favorite_id, scheduled_at=0, *, source="task", operation_id="", manager=None, run_context=None):
+    def run(self, favorite_id, scheduled_at=0, *, source="task", operation_id="", manager=None, run_context=None, inputs=None):
         if source not in {"task", "schedule"}:
             raise ValueError("运行来源必须为 task 或 schedule。")
         source = "schedule" if scheduled_at else source
+        input_hash = ""
+        if inputs is not None:
+            if source != "task" or not operation_id or not isinstance(inputs, dict):
+                raise ValueError("本次资料只能用于手动运行。")
+            input_hash = hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         with self.lock:
             if self.s.closing:
                 raise ValueError("后台正在退出，任务尚未启动。")
@@ -96,6 +102,8 @@ class DesktopScheduler:
             if previous:
                 if previous.get("source", source) != source:
                     raise ValueError("同一运行标识不能用于不同的运行来源。")
+                if previous.get("input_hash", "") != input_hash:
+                    raise ValueError("这次运行已经提交，请先查看运行记录。")
                 return {**self.receipt(previous), "claimed": True}
             favorite = self.s.automations._find(favorite_id)
             schedule = favorite.get("schedule") or {}
@@ -104,6 +112,27 @@ class DesktopScheduler:
             if source == "schedule" and not schedule:
                 raise ValueError("任务没有定时计划。")
             prompt = favorite_effective_prompt(favorite) if source == "schedule" else favorite.get("prompt") or ""
+            paths = []
+            project = self.s.automations.project(favorite) if favorite.get("reusable") else None
+            if inputs is not None:
+                if not favorite.get("reusable"):
+                    raise ValueError("请从常用任务中选择已保存的做法。")
+                self.s.automations._check_revision(favorite, inputs.get("revision"))
+                prompt, paths = inputs.get("prompt"), inputs.get("paths")
+                if not isinstance(prompt, str) or not prompt.strip():
+                    raise ValueError("请填写这次要做的事。")
+                if not isinstance(paths, list) or not all(isinstance(path, str) and Path(path).is_absolute() for path in paths):
+                    raise ValueError("请选择本次要使用的文件。")
+                if any(not Path(path).is_file() or Path(path).stat().st_size > 50 * 1024 * 1024 for path in paths):
+                    raise ValueError("附件不存在或超过 50 MiB，请重新选择。")
+                if inputs.get("project_path"):
+                    if favorite.get("workspace_dir"):
+                        raise ValueError("这项做法只能在原项目中运行。")
+                    project = self.s.sidebar.find_project(inputs["project_path"])
+                    if not project or project.get("archived") or project.get("hidden"):
+                        raise ValueError("所选项目不可用，请重新选择。")
+            if favorite.get("requires_files") and not paths and (source == "task" or schedule.get("prompt_mode") != "custom"):
+                raise ValueError("这项做法需要新资料，请在常用任务中选择本次要使用的文件。")
             snapshot_manager = self.s.automations.manager()
             self.s.automations.validate(favorite, snapshot_manager, include_delivery=source == "schedule")
             if manager is not None:
@@ -128,6 +157,8 @@ class DesktopScheduler:
                                 for name in favorite.get("skill_names") or []})
             claim = {"favorite": favorite, "record": record, "run_id": run_id, "done": False,
                      "source": source, "submission_status": "preparing"}
+            if input_hash:
+                claim["input_hash"] = input_hash
             # Once claimed, restart only reconciles receipts. It never repeats
             # tools whose external effect cannot be proven absent after a crash.
             self.s.store.put_state(key, claim)
@@ -135,7 +166,7 @@ class DesktopScheduler:
             self.starting.add(key)
         try:
             conversation = self.s.dispatch("conversation.create", {"scheduled_run": {"history_id": record["id"], "run_id": run_id} if scheduled_at else None,
-                "workspace_dir": favorite.get("workspace_dir") if favorite.get("execution_mode") == "workspace" else None})
+                **({"project_path": project["path"]} if project else {"workspace_dir": favorite.get("workspace_dir") or None})})
             cid = conversation["id"]
             self.s.storage.upsert_conversation(cid, title=favorite["name"])
             self.s.storage.update_conversation_meta(cid, {"selected_skill_names": favorite.get("skill_names") or [],
@@ -145,8 +176,9 @@ class DesktopScheduler:
                 self.s.store.put_state(key, claim)
                 self.record(claim)
             if prompt:
+                attachments = self.s.dispatch("workspace.attach", {"conversation_id": cid, "paths": paths}) if paths else []
                 result = self.s.dispatch("conversation.send", {"conversation_id": cid, "request_id": run_id, "message_id": uuid.uuid4().hex,
-                    "text": prompt, "attachments": [], "model_id": model_id,
+                    "text": prompt, "attachments": attachments, "model_id": model_id,
                     "preferences": {"selected_skill_names": favorite.get("skill_names") or [], "mode": "work"}})
                 if not result.get("accepted"):
                     raise RuntimeError("后台未确认接收任务，请查看运行记录；不会自动重复提交。")

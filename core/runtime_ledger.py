@@ -106,15 +106,23 @@ class RuntimeLedger:
                             (key, seq, seq, source, kind, at, at if weight else None, weight))
             elif op["kind"] == "messages":
                 cid = op["conversation_id"]
+                title = op["title"]
                 if op["mode"] == "rewrite":
                     self.storage._invalidate_context_for_rewrite(db, cid, op["messages"])
                     db.execute("DELETE FROM messages WHERE conversation_id=?", (cid,))
                 else:
+                    # A task chat already has a name, possibly renamed by the
+                    # user. The worker's suggested title can be an attachment
+                    # preamble. Resolve it at commit time, including on replay.
+                    named = db.execute("""SELECT title FROM conversations WHERE id=?
+                        AND json_extract(meta, '$.automation_task_id') IS NOT NULL""", (cid,)).fetchone()
+                    if named and named[0]:
+                        title = named[0]
                     for identity in op.get("removed", []):
                         db.execute("DELETE FROM messages WHERE conversation_id=? AND id=?", (cid, identity))
                     for position, identity in enumerate(op.get("retained_ids", [])):
                         db.execute("UPDATE messages SET position=? WHERE conversation_id=? AND id=?", (position, cid, identity))
-                self.storage._upsert_conversation_in_connection(db, cid, title=op["title"], status=op["status"],
+                self.storage._upsert_conversation_in_connection(db, cid, title=title, status=op["status"],
                     meta=op["meta"], touch_activity=bool(op["messages"]) or op["mode"] == "rewrite")
                 for position, message in enumerate(op["messages"], op["start"]):
                     self.storage._insert_message_row(db, "messages", "conversation_id", cid, message, position, op["created_at"])

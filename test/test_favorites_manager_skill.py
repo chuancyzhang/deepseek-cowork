@@ -2,6 +2,7 @@
 import copy
 from datetime import datetime
 import importlib.util
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -15,10 +16,11 @@ from core.desktop_config import DesktopConfigManager
 from core.desktop_scheduler import DesktopScheduler
 from core.desktop_store import DesktopStore
 from core.favorites_manager import compute_next_run_at, normalize_favorite
+from core.sidebar_projects import DesktopSidebar
 from core.task_automation import TaskAutomationService, TaskConflict, editable_task
 
 ROOT = Path(__file__).resolve().parents[1]
-QA = ROOT / ".tmp" / "task-automation"
+QA = Path(os.environ.get("COWORK_QA_ROOT", ROOT / ".tmp" / "task-automation"))
 QA.mkdir(parents=True, exist_ok=True)
 spec = importlib.util.spec_from_file_location("automation_skill_test", ROOT / "skills/task-automation/impl.py")
 skill = importlib.util.module_from_spec(spec)
@@ -31,6 +33,7 @@ class Host:
             self.config = DesktopConfigManager(migrate_legacy=False)
         self.storage = ChatStorage(str(root / "history.sqlite"))
         self.store = DesktopStore(self.storage)
+        self.sidebar = DesktopSidebar(self)
         self.runs, self.sent, self.events, self.unavailable = {}, [], [], set()
         self.store.get_run = lambda run_id: self.runs.get(run_id)
         self.closing, self.on_send, self.lose_receipt, self.fail_send = False, None, False, False

@@ -1,0 +1,334 @@
+import {useEffect, useRef, useState} from 'react';
+import {FileText, LoaderCircle, Paperclip, X} from 'lucide-react';
+import Dialog from './Dialog';
+import {useFormDraft} from './Management';
+import {operation,rpc} from './managementApi';
+import {useHostField} from './host/context';
+import {useOptionalWorkbench} from './host/Host';
+import {taskInProject, type TaskDialogRequest, type ReusableTask, type TaskTemplate} from './reusableTasks';
+import type {ProjectRecord, Settings} from './types';
+import {pathKey,projectLayoutPath} from './projects';
+import './reusableTask.css';
+
+type Suggestion = TaskTemplate & {project?: ProjectRecord | null; task_id?: string};
+type Loaded = {tasks: ReusableTask[]; suggestion: Suggestion; task?: ReusableTask};
+type Props = {openConversation?: (id: string) => void};
+const noDirty = () => {};
+
+export function ReusableTaskDialog(props: Props) {
+  const [request, setRequest] = useHostField<TaskDialogRequest | null>('reusableTask:dialog', null);
+  return request && <TaskDialog {...props} request={request} close={() => setRequest(null)}/>;
+}
+
+function TaskDialog({request, close, openConversation}: Props & {request: TaskDialogRequest; close: () => void}) {
+  const [data, setData] = useState<Loaded | null>(null);
+  const [failure, setFailure] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setFailure('');
+    async function load() {
+      const [tasks, draft] = await Promise.all([
+        rpc<ReusableTask[]>('favorites.list'),
+        request.kind === 'answer' ? rpc<Suggestion>('favorites.from_answer', {
+          conversation_id:request.conversation_id, message_id:request.message_id,
+        }) : undefined,
+      ]);
+      if (!live) return;
+      if (request.kind === 'run') {
+        const task = tasks.find(item => item.id === request.task.id);
+        if (!task?.reusable) throw Error('没有找到这项做法，请返回常用任务查看。');
+        setData({tasks, task, suggestion:{...task, project:request.project}});
+      } else if (request.kind === 'save') {
+        setData({tasks, suggestion:{...request.template, project:request.project}});
+      } else if (draft) {
+        const original = tasks.find(item => item.id === draft.task_id && item.reusable);
+        setData({tasks, suggestion:original ? {...draft, name:original.name} : draft});
+      }
+    }
+    void load().catch(error => {if (live) setFailure(error.message);});
+    return () => {live = false;};
+  }, [request, attempt]);
+  if (!data) return <Dialog title={request.kind === 'run' ? request.task.name : '下次照这样做'} onClose={close}>
+    {failure ? <><p role="alert" className="error-text">{failure}</p>
+      <button className="secondary" onClick={() => setAttempt(value => value+1)}>重试</button></>
+      : <p role="status"><LoaderCircle className="spin" size={16}/> 正在读取做法…</p>}
+  </Dialog>;
+  return <TaskForm request={request} {...data} close={close} openConversation={openConversation}/>;
+}
+
+function TaskForm({request, tasks, suggestion, task, close, openConversation}: Loaded & Props & {
+  request: TaskDialogRequest; close: () => void;
+}) {
+  const c = useOptionalWorkbench();
+  const [settings] = useHostField<Settings | null>('settings', null);
+  const [current, setCurrent] = useState(task);
+  const [choices, setChoices] = useState(tasks);
+  const [paths, setPaths] = useState<string[]>([]);
+  const [future, setFuture] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState('');
+  const [stage,setStage]=useState('');
+  const [trial,setTrial]=useState<{key:string;before?:string;after:string;source:string}|null>(null);
+  const resultRef=useRef<HTMLElement>(null);
+  useEffect(()=>{if(trial)resultRef.current?.scrollIntoView({block:'nearest'});},[trial]);
+  const [past,setPast]=useState<(TaskTemplate & {updated_at:number;revision:number})[]>();
+  const [fork,setFork]=useState(false);
+  const [proposed,setProposed]=useState('');
+  const [clean,setClean]=useState<{prompt:string;changes:string;source:string}>();
+  const [undoClean,setUndoClean]=useState('');
+  const [sample,setSample]=useState('');
+  const [expected,setExpected]=useState('');
+  const [batch,setBatch]=useState<{key:string;rows:{sample:string;expected:string;before?:string;after?:string;error?:string}[]}>();
+  const [batchError,setBatchError]=useState('');
+  const controller=useRef<AbortController|null>(null);
+  useEffect(()=>()=>controller.current?.abort(),[]);
+  const requests = useRef(new Map<string,string>());
+  const project = suggestion.project || (task?.workspace_dir ? settings?.projects.find(p=>taskInProject(task,p)) : undefined);
+  const [destination,setDestination]=useState(project?.path || '');
+  // An unfinished edit to a global task may still refer to one project's work.
+  const scopeKey=project ? pathKey(projectLayoutPath(project)) : '';
+  const key = request.kind === 'answer' ? request.conversation_id + ':' + request.message_id
+    : JSON.stringify([request.kind,scopeKey,request.kind==='run' ? request.task.id : suggestion.name]);
+  const form = useFormDraft('reusable:' + key, {
+    name:suggestion.name, prompt:suggestion.prompt, requires_files:Boolean(suggestion.requires_files),
+    local:Boolean(project),
+  }, noDirty);
+  const value = form.value;
+  const needsFiles=!!value.requires_files;
+  const set = (name: string, next: string | boolean) => form.change({...value, [name]:next});
+  const prompt = value.prompt.trim(), name = value.name.trim();
+  const local = fork ? !!destination : Boolean(project && value.local);
+  const targetProject = fork ? settings?.projects.find(p=>p.path===destination) : project;
+  const matches = choices.filter(item => item.name.trim().toLowerCase() === name.toLowerCase() &&
+    Boolean(item.workspace_dir) === local && taskInProject(item, local ? targetProject : null));
+  const duplicate = !current && matches.length === 1 && matches[0].reusable ? matches[0] : undefined;
+  const changed = current && (current.prompt !== prompt || Boolean(current.requires_files)!==needsFiles);
+  const updating = Boolean(!fork && (current && changed && future || duplicate));
+  const previous=current||duplicate;
+  const inherited = previous?.schedule;
+  const scope = current?.workspace_dir ? settings?.projects.find(p => taskInProject(current,p))?.name || current.workspace_dir
+    : project?.name || '独立聊天';
+  const inputs={id:previous?.id,revision:previous?.revision,prompt,paths,sample,requires_files:needsFiles,model_id:settings?.selected_model_id};
+  const trialKey=JSON.stringify(inputs);
+  const reviewed=trial?.key===trialKey ? trial : null;
+  const saveCopy=fork||!current;
+  const ready = !busy && !!prompt && (saveCopy ? !!name && (!matches.length || !!duplicate) && (!local||!!targetProject)
+    : updating || !current?.requires_files || paths.length>0);
+  const [examples,setExamples]=useHostField<{sample:string;expected:string}[]>('form:examples:'+key,[]);
+  const batchKey=JSON.stringify({...inputs,paths:[],sample:'',examples});
+  async function replay(){
+    if(!current||busy||controller.current||!examples.length)return;
+    const abort=controller.current=new AbortController();
+    setBusy(true);setBatchError('');setBatch({key:batchKey,rows:[]});
+    try{
+      for(const [index,ex] of examples.entries()){
+        setStage('正在复查 '+(index+1)+' / '+examples.length+'…');
+        try{
+          const result=await operation('studio.trial',{...inputs,paths:[],sample:ex.sample},undefined,abort.signal);
+          setBatch(b=>b&&{...b,rows:[...b.rows,{...ex,...result}]});
+        }catch(error){
+          if(abort.signal.aborted){setBatchError('复查已停止，完成的结果保留在下方。');break;}
+          setBatch(b=>b&&{...b,rows:[...b.rows,{...ex,error:(error as Error).message}]});
+        }
+      }
+    }finally{controller.current=null;setBusy(false);setStage('');}
+  }
+  async function inspect(action:'trial'|'extract'|'versions'|'simplify'){
+    if(busy||controller.current)return;
+    const abort=new AbortController();
+    controller.current=abort;
+    setBusy(true);setFailure('');setStage(action==='trial'?'正在只读试算…':action==='extract'?'正在整理要求…':'正在读取版本…');
+    try{
+      if(action==='versions')setPast(await rpc('studio.versions',{id:previous?.id}));
+      else if(action==='simplify'){
+        setStage('正在检查可以合并的要求…');
+        const result=await operation('studio.simplify',{prompt,model_id:settings?.selected_model_id},undefined,abort.signal);
+        setClean({...result,source:prompt});
+      }
+      else {
+        if(action==='trial')setTrial(null);
+        const result=await operation('studio.'+action,action==='extract'?{...request,model_id:c?.current?.meta.selected_model_id}:inputs,
+          job=>{if(job.message)setStage(job.message);},abort.signal);
+        if(action==='extract')setProposed(result);
+        else setTrial({...result,key:trialKey});
+      }
+    }catch(error){if(!abort.signal.aborted)setFailure((error as Error).message);}
+    finally{controller.current=null;setStage('');setBusy(false);}
+  }
+  async function cancel() {
+    if (busy) return;
+    if (form.dirty || paths.length || sample || proposed || needsFiles!==!!suggestion.requires_files) {
+      if (c && await c.confirm('放弃这次编辑？', '已保存的做法和历史结果会保留。', ['继续编辑','放弃编辑']) !== 1) return;
+      form.done(form.saved);
+    }
+    close();
+  }
+  async function choose() {
+    setBusy(true);
+    try {
+      const files = await rpc<string[]>('dialog.choose', {kind:'files'});
+      if (files.length) {setPaths(previous => [...new Set([...previous,...files])]); setFailure('');}
+    } catch (error) {setFailure((error as Error).message);}
+    finally {setBusy(false);}
+  }
+  // Reconcile a lost receipt with the same request. A deliberate edit starts
+  // a new operation and never changes a submitted task in place.
+  function requestId(method: string, payload: unknown) {
+    const fingerprint = method + JSON.stringify(payload);
+    if (!requests.current.has(fingerprint)) requests.current.set(fingerprint, crypto.randomUUID());
+    return requests.current.get(fingerprint)!;
+  }
+  async function submit() {
+    if (!ready) return;
+    if (updating && !reviewed) return inspect('trial');
+    setBusy(true);setFailure('');
+    try {
+      const target=current;
+      if(saveCopy || updating){
+        const fields=updating?{id:previous!.id,revision:previous!.revision,prompt,
+          ...(needsFiles!==!!previous!.requires_files?{requires_files:needsFiles}:{})}:{
+          name,prompt,reusable:true,requires_files:needsFiles,
+          execution_mode:local?'workspace':'chat',workspace_dir:local?targetProject!.path:'',
+          ...(fork && current?.skill_names?{skill_names:current.skill_names}:{}),
+        };
+        await rpc('favorites.save',{value:fields,request_id:requestId('save',fields)});
+        form.done();close();
+        c?.setNotice(updating?'做法已更新，原版可在「历史版本」找回。':'已保存到常用任务，下次可以直接使用。');
+        return;
+      }
+      if(!target)return;
+      const input = {id:target.id, revision:target.revision, prompt, paths,
+        project_path:!target.workspace_dir && project ? project.path : ''};
+      const receipt = await rpc<{conversation_id:string; error?:string; status:string}>('favorites.reuse',
+        {...input, request_id:requestId('run',input)});
+      if (receipt.error || !receipt.conversation_id) {
+        if (receipt.status === 'error') requests.current.clear();
+        throw Error(receipt.error || '这次提交还没有回执，请重试核对。');
+      }
+      form.done(); close();
+      if (openConversation) openConversation(receipt.conversation_id);
+      else await c?.switchConversation(receipt.conversation_id);
+    } catch (error) {setFailure((error as Error).message);}
+    finally {setBusy(false);}
+  }
+  async function refresh() {
+    setBusy(true);
+    try {
+      const items = await rpc<ReusableTask[]>('favorites.list');
+      if (current) {
+        const next = items.find(item => item.id === current.id);
+        if (!next?.reusable) throw Error('原做法已删除，仍可复制当前内容。');
+        setCurrent(next);setTrial(null);
+      }
+      setChoices(items); setFailure('');
+    } catch (error) {setFailure((error as Error).message);}
+    finally {setBusy(false);}
+  }
+  function rename() {
+    let candidate = name + '（副本）', count = 2;
+    while (choices.some(item => item.name === candidate)) candidate = name + '（副本 ' + count++ + '）';
+    set('name',candidate);
+  }
+  const filePicker=<div className="reusable-files">
+    <div><strong>这次使用的资料</strong>
+      <button type="button" className="secondary" onClick={()=>void choose()}><Paperclip size={15}/>选择文件</button></div>
+    {!paths.length?<small>{needsFiles?'请先选择新文件，原附件不会带入。':'可以直接运行，也可以添加新文件。'}</small>
+      :paths.map(path=><div key={path} title={path}><FileText size={15}/><span>{path.split(/[\\/]/).pop()}</span>
+        <button type="button" className="icon-button" aria-label={'移除 '+path} onClick={()=>setPaths(paths.filter(item=>item!==path))}><X size={14}/></button></div>)}
+  </div>;
+  return <Dialog className={'reusable-task'+(reviewed?' trial-open':'')} title={current?current.name:'下次照这样做'} onClose={()=>void cancel()}>
+    <form onSubmit={event=>{event.preventDefault();void submit();}}>
+      <fieldset disabled={busy}>
+        {current&&!fork?<><div className="trial-toolbar"><small>{updating?'先试用，确认后才影响后续任务':'将在「'+scope+'」新开聊天'}</small>
+          <button className="text-link" type="button" onClick={()=>past?setPast(undefined):void inspect('versions')}>历史版本</button>
+          <button className="text-link" type="button" onClick={()=>{rename();setFork(true);}}>另存一份</button></div>
+          {past&&<div className="trial-history">{!past.length?<small>还没有旧版。</small>:past.map(v=><details key={v.revision}>
+            <summary>第 {v.revision} 版 · {new Date(v.updated_at*1000).toLocaleDateString()} · {v.prompt.slice(0,24)}</summary>
+            <p>{v.prompt}</p><button className="secondary" type="button" onClick={()=>{form.change({...value,prompt:v.prompt,requires_files:!!v.requires_files});setFuture(true);setPast(undefined);}}>作为草稿恢复</button>
+          </details>)}</div>}
+          {filePicker}
+        </>:<label>任务名称<input autoFocus required value={value.name} placeholder="给这项做法起个名字" onChange={e=>set('name',e.target.value)}/></label>}
+        <label>{current&&!fork?'这次怎么做':'下次保留的做法'}
+          <textarea required rows={5} value={value.prompt} placeholder="写下要完成的工作、判断标准和输出格式" onChange={e=>{setUndoClean('');set('prompt',e.target.value);}}/>
+          {!current&&<small>请核对要求。附件和原回答不会保存到任务里。</small>}
+        </label>
+        {request.kind==='answer'&&<div className="trial-history">
+          <button type="button" className="text-link" onClick={()=>void inspect('extract')}>请 AI 从成品中提炼做法</button>
+          <small>使用当前模型处理选中回答及之前的相关对话，最多 12 条。</small>
+          {proposed&&<><p>{proposed}</p><button type="button" className="secondary" onClick={()=>{set('prompt',proposed);setProposed('');}}>用作草稿</button></>}
+        </div>}
+        {current&&<div className="trial-history">
+          <div className="trial-toolbar"><button type="button" className="text-link" title="仅把上面的做法交给当前模型" disabled={!prompt}
+            onClick={()=>void inspect('simplify')}>帮我理顺做法</button>
+            {undoClean&&<button type="button" className="text-link" onClick={()=>{set('prompt',undoClean);setUndoClean('');}}>撤销精简</button>}</div>
+          {clean&&clean.source===prompt&&<>
+            <strong>建议修改 · 请核对例外和限制</strong><p>{clean.changes}</p><p>{clean.prompt}</p>
+            <div className="trial-toolbar"><button type="button" className="secondary" disabled={clean.prompt===prompt}
+              onClick={()=>{setUndoClean(prompt);set('prompt',clean.prompt);setClean(undefined);}}>先用这版草稿</button>
+              <button type="button" className="text-link" onClick={()=>setClean(undefined)}>保留原文</button></div>
+          </>}
+        </div>}
+        {current&&!fork&&changed&&<div className="reusable-choice" role="group" aria-label="改动适用范围">
+          <label><input type="radio" name="scope" checked={!future} onChange={()=>setFuture(false)}/>仅这次</label>
+          <label><input type="radio" name="scope" checked={future} onChange={()=>setFuture(true)}/>以后也这样</label>
+        </div>}
+        {saveCopy&&<>
+          <label className="reusable-check"><input type="checkbox" checked={needsFiles} onChange={e=>{set('requires_files',e.target.checked);}}/>每次运行前选择新文件</label>
+          {fork?<label>副本保存到<select value={destination} onChange={e=>setDestination(e.target.value)}>
+            <option value="">我的所有项目</option>{settings?.projects.filter(p=>!p.hidden&&!p.archived).map(p=><option key={p.path} value={p.path}>{p.name}</option>)}
+          </select><small>不复制原计划、文件或历史结果。</small></label>:project?<label>保存到<select value={local?'project':'all'} onChange={e=>set('local',e.target.value==='project')}>
+            <option value="project">仅「{project.name}」项目</option><option value="all">我的所有项目</option>
+          </select></label>:<small>保存到「我的所有项目」的常用任务</small>}
+          {!!matches.length&&<div className="reusable-duplicate" role="status">
+            <strong>{duplicate?'已有同名做法':'已有同名任务，请换个名称'}</strong>
+            {duplicate&&<p>{duplicate.prompt}</p>}
+            <button type="button" className="text-link" onClick={rename}>另存一份</button>
+          </div>}
+        </>}
+        {updating&&inherited&&<small>定时计划{inherited.enabled?'已启用':'已暂停'}。{inherited.prompt_mode==='custom'?'计划使用独立说明，不受影响。':'之后将按新版执行。'}历史结果保留。</small>}
+        {!current&&updating&&filePicker}
+        <details className="trial-history" open={updating&&!paths.length||undefined}>
+          <summary>试用样例与预期{examples.length?' · '+examples.length+' 个例子':''}</summary>
+          {saveCopy&&!updating&&filePicker}
+          <label>样例<textarea aria-label="试用样例" rows={2} placeholder="粘贴一小段业务数据，或使用选中的文件" value={sample} onChange={e=>setSample(e.target.value)}/></label>
+          <label>期望结果<input aria-label="期望结果" value={expected} onChange={e=>setExpected(e.target.value)} placeholder="例如，退款合计 200 元"/></label>
+          {current&&<><button type="button" className="text-link" disabled={!sample.trim()||!expected.trim()} onClick={()=>{
+            setExamples([{sample,expected},...examples.filter(v=>v.sample!==sample)]);
+          }}>在本机保留例子</button>
+          {examples.map((ex,i)=><div className="trial-toolbar" key={i}>
+            <button type="button" className="text-link" onClick={()=>{setSample(ex.sample);setExpected(ex.expected);}}>{ex.expected.slice(0,32)}</button>
+            <button type="button" onClick={()=>setExamples(examples.filter(v=>v!==ex))}>移除</button>
+          </div>)}
+          {examples.length>0&&<button className="secondary" type="button" disabled={busy||!prompt} onClick={()=>void replay()}>复查全部例子（{examples.length}）</button>}
+          {batch?.key===batchKey&&<>
+            <small>仅用已保存的例子，不附加当前文件。文字匹配只供定位，结论请手动核对。</small>
+            {batch.rows.map((row,i)=><details key={i}>
+              <summary>例子 {i+1} · {row.error?'未完成':row.after?.includes(row.expected)?'包含预期文字':'未找到预期文字'}</summary>
+              <p>输入 · {row.sample}</p><p>预期 · {row.expected}</p>
+              {row.before&&<p>原版 · {row.before}</p>}
+              {row.error?<p role="alert">{row.error}</p>:<p>草稿 · {row.after}</p>}
+            </details>)}
+            {batchError&&<small role="status">{batchError}</small>}
+          </>}</>}
+        </details>
+        <small>试用只把做法、样例和所选文件的文字交给当前模型。表格读取第一张表。不会调用工具、发消息或启动计划。</small>
+        {reviewed&&<section ref={resultRef} className="trial-result" aria-label="试用结果">
+          <strong>只读试用 · {reviewed.source}</strong>
+          <div>{reviewed.before&&<article><strong>原版</strong><p>{reviewed.before}</p></article>}
+            <article><strong>草稿</strong><p>{reviewed.after}</p></article></div>
+          {expected&&<p>你的预期 · {expected}（请核对实际结果）</p>}
+        </section>}
+      </fieldset>
+      {stage&&<div role="status" className="trial-toolbar"><span>{stage}</span><button type="button" className="secondary" onClick={()=>controller.current?.abort()}>停止</button></div>}
+      {failure&&<div role="alert"><p className="error-text">{failure}</p>
+        <button type="button" className="text-link" disabled={busy} onClick={()=>void refresh()}>读取最新版本并保留输入</button></div>}
+      <div className="button-row">
+        <button type="button" className="secondary" disabled={busy} onClick={()=>void cancel()}>取消</button>
+        {(!updating||reviewed)&&<button type="button" className="secondary" disabled={busy||!prompt} onClick={()=>void inspect('trial')}>{reviewed?'重新试用':'只读试用'}</button>}
+        <button type="submit" className="primary" disabled={!ready}>{busy&&<LoaderCircle className="spin" size={16}/>}
+          {updating ? reviewed?'确认采用新版':'对比试用' : saveCopy?'保存做法':'开始运行'}</button>
+      </div>
+    </form>
+  </Dialog>;
+}

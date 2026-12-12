@@ -20,8 +20,10 @@ test('preview snapshot is immutable, installation and rollback preserve versions
     await fs.writeFile(path.join(exported.path, 'index.html'), 'changed after preview');
     await host.install(preview.token);
     assert.equal((await host.load('cowork.writing')).hash, preview.hash);
-    await host.rollback('cowork.writing');
-    assert.equal((await host.load('cowork.writing')).hash, base.hash);
+    const reopened = new PluginHost(path.join(root,'data'), path.resolve('plugins/writing'));
+    assert.equal((await reopened.load('cowork.writing')).hash, preview.hash);
+    await reopened.rollback('cowork.writing');
+    assert.equal((await reopened.load('cowork.writing')).hash, base.hash);
     await assert.rejects(() => host.load('../escape'));
   } finally { await fs.rm(root, {recursive:true, force:true}); }
 });
@@ -41,6 +43,10 @@ test('v2 packages hash local assets, compose panels, reject command collisions a
     const back=await host.rollbackPreview('example.task-notes');assert.equal(back.hash,preview.hash);await host.install(back.token);
     await host.disable('example.task-notes');
     assert.equal((await host.inventory()).catalog.find(item=>item.id==='example.task-notes').enabled,false);
+    const reopened=new PluginHost(path.join(root,'data'),path.resolve('plugins/writing'));
+    const restored=await reopened.inventory();
+    assert.equal(restored.catalog.find(item=>item.id==='example.task-notes').enabled,false);
+    assert.ok(!restored.selected['panel:tasks'].includes('example.task-notes/notes'));
     const enabled=await host.enablePreview('example.task-notes');await host.install(enabled.token);
     assert.ok((await host.inventory()).selected['panel:tasks'].includes('example.task-notes/notes'));
     const manifest=JSON.parse(await fs.readFile(path.join(source,'manifest.json'),'utf8'));manifest.id='example.other';

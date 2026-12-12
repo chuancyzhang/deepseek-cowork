@@ -1,0 +1,31 @@
+.capabilities-layout .expert-page { max-width: 740px; overflow-wrap: anywhere; }
+.capabilities-layout .expert-row { align-items: center; padding-inline: 0; }
+.expert-row .resource-body small { color: var(--muted); line-height: 1.65; margin-top: 4px; overflow-wrap: anywhere; }
+.expert-page .detail-form .form-grid { border: none; padding: 0; margin: 0; min-width: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.expert-page .form-grid > * { min-width: 0; }
+.expert-page .form-grid > .wide { grid-column: 1 / -1; }
+.expert-page .form-actions { flex-wrap: wrap; }
+.expert-page p { line-height: 1.7; font-size: calc(13px * var(--font-scale)); }
+.expert-page .expert-order,
+.expert-page .expert-member { display: flex; align-items: center; gap: 10px; }
+.expert-page .expert-order { flex-wrap: wrap; justify-content: space-between; }
+.expert-page .expert-order .segmented { margin: 0; }
+.expert-page .expert-roles { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+.expert-page .expert-roles > p { margin: 0 0 4px; }
+.expert-page .expert-role { display: grid; gap: 9px; padding: 13px; border: 1px solid var(--line); border-radius: 10px; grid-template-columns: minmax(0, 1fr); }
+.expert-page .expert-member > span { color: var(--muted); font-variant-numeric: tabular-nums; padding-inline: 3px; }
+.expert-page .expert-member > input { flex: 1; min-width: 0; }
+.expert-page .expert-member > select { max-width: 34%; min-width: 0; text-overflow: ellipsis; }
+.expert-page .expert-member .resource-actions { width: auto; gap: 1px; }
+.expert-page .expert-role textarea { min-height: 68px; }
+.expert-page .expert-roles > button { justify-self: start; }
+@container capabilities (max-width: 570px) {
+  .capabilities-layout .expert-row { flex-wrap: wrap; }
+  .expert-row > .resource-actions { width: 100%; justify-content: flex-end; flex-wrap: wrap; }
+  .expert-page .detail-form .form-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .expert-page .expert-member { flex-wrap: wrap; }
+  .expert-page .expert-member > input { flex-basis: calc(100% - 40px); }
+  .expert-page .expert-member > select { max-width: none; flex: 1; }
+  .expert-page .skill-picker { grid-template-columns: minmax(0, 1fr); }
+  .capabilities-layout .skill-modes { flex-wrap: wrap; }
+}

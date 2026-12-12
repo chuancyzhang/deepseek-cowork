@@ -31,7 +31,7 @@ const {Backend}=require('../electron/backend.cjs'),originalCall=Backend.prototyp
 let window,backend,slowSearch,fastSearch,searchFailure=false,taskReadRelease,stopFailure=false,browserHost;
 let preparingSearch=false, retryRequested=false;
 let enterpriseSignedIn=false, enterpriseCredential=false, deferEnterpriseCatalog=false, staleEnterpriseCatalog;
-let enterpriseLoginStatus=null, enterpriseLoginJob=null;
+let enterpriseLoginStatus=null, enterpriseLoginJob=null, methodSpace=null;
 const businessCapabilities=[
   {id:'analysis',kind:'skill',name:'经营数据分析规范',description:'按销售、成本与利润三项指标完成经营分析。',version:2,selection_key:'enterprise.demo.analysis'},
   {id:'sales',kind:'mcp',name:'经营数据服务',description:'读取销售、成本和费用明细。',version:1,selection_key:'mcp-server-enterprise_demo_sales',requires_credential:true,endpoint_host:'data.example.test'},
@@ -48,12 +48,35 @@ Backend.prototype.call=async function(method,p={}){
   backend=this;
   if(modelSyncProbe && method==='enterprise.sync_models')return modelSyncProbe.sync(p.generation);
   if(method==='conversation.get' && p.display_window)displayReads++;
+  if(method==='home.propose' && p.request==='改成单列，其他不动') {
+    return {layout:{...p.layout,layout:'list'},reason:'改为单列，保留原先的顺序。'};
+  }
   if(historyRows && method==='favorites.history')return historyRows.filter(r=>(!p.task_id || r.favorite_id===p.task_id) && (p.result_filter!=='issue'||r.issue));
   if(method==='conversation.send' && submitHistory)return submitHistory(p);
   if (settingsProbe) await settingsProbe(method,p);
   if(process.env.COWORK_TEST_SETTINGS && method==='themes.appearance' && p.patch?.reading?.font_scale===1.5)
     throw Error('测试：字号写入失败');
   if(method==='enterprise.status' && enterpriseLoginStatus!==null) return enterpriseLoginStatus;
+  if(methodSpace&&method.startsWith('team.')){
+    const {space,share}=methodSpace;
+    if(method==='team.list')return {items:[space]};
+    assert.equal(p.space_id,space.id);
+    if(method==='team.detail')return space;
+    if(method==='team.collection')return {items:p.collection==='shares'&&share?[share]:[]};
+    if(method==='team.object'&&p.id===share?.id)return share;
+    if(method==='team.execute'&&p.action==='share.publish'){
+      assert.ok(p.operation_id);
+      const {title,body,source_state}=p.payload;
+      assert.equal(source_state,'manual');
+      const next=(share?.revision||0)+1;
+      if(share){assert.equal(p.payload.id,share.id);assert.equal(p.payload.revision,share.revision);}
+      const id='demo-share';
+      methodSpace.share={id,title,author_name:'测试成员',state:'active',latest:next,revision:next,
+        snapshots:[{number:next,body},...share?.snapshots||[]]};
+      return {id,revision:next};
+    }
+    throw Error('Unexpected test action '+method);
+  }
   if(method==='team.list' && enterpriseLoginStatus!==null) return {items:[]};
   if(method==='enterprise.logout' && enterpriseLoginStatus!==null){enterpriseLoginStatus={connection_source:enterpriseLoginStatus.connection_source,connection:enterpriseLoginStatus.connection};return enterpriseLoginStatus;}
   if(method==='enterprise.bind' && enterpriseLoginStatus!==null) {
@@ -245,6 +268,77 @@ async function checkProjectActions(original, occupied) {
   assert.equal((await rpc('conversation.list')).filter(chat=>chat.meta.workspace_dir===replacement).length,1);
   assert.equal((await rpc('conversation.get',{conversation_id:oldChat.id})).meta.workspace_dir,original);
 }
+async function checkHomeLayout() {
+  const open=async()=>{
+    await clickText('.chat-header-tools button','定制首页');
+    await until('!!document.querySelector(".home-dialog .home-controls")');
+  };
+  const apply=async()=>{
+    await clickText('.home-dialog .home-footer button','应用首页');
+    await until('!document.querySelector(".home-dialog")');
+  };
+  await fill('[aria-label="消息输入"]','首页变化不能清掉我在写的内容');
+  await open();
+  await clickText('.home-picks button','处理任务');
+  await clickText('.home-picks button','靛蓝');
+  await read('document.querySelector("[aria-label=上移常用入口]").click()');
+  await fill('.home-controls input','今天，先看哪项工作？');
+  await snap('home-editor');
+  await fill('#home-instruction','改成单列，其他不动');
+  await clickText('.home-command button','生成预览');
+  await until('!!document.querySelector(".home-proposal .home-list")');
+  assert.equal(await read('document.querySelector(".welcome>.home-board h2").textContent'),'今天，想一起完成什么？');
+  await clickText('.home-reason button','撤销这次生成');
+  assert.equal(await read('document.querySelector("#home-instruction").value'),'改成单列，其他不动');
+  assert.ok(await read('!!document.querySelector(".home-proposal .home-cards")'));
+  await fill('#home-instruction','');
+  await clickText('.home-footer button','取消');
+  await until('!!document.querySelector("[aria-label=如何处理首页草稿？]")');
+  await clickText('.native-dialog .button-row button','保留草稿并离开');
+  await until('!!document.querySelector(".home-resume")');
+  assert.equal(await read('document.querySelector(".welcome h2").textContent'),'今天，想一起完成什么？');
+  await open();
+  assert.equal(await read('document.querySelector(".home-controls input").value'),'今天，先看哪项工作？');
+  await clickText('.home-preview-head button','对比原版');
+  assert.equal(await read('document.querySelector(".home-footer .primary").disabled'),true);
+  await clickText('.home-preview-head button','回到草稿');
+  const size=window.getSize();
+  window.setSize(900,700);window.webContents.setZoomFactor(1.25);
+  await delay(150);
+  assert.ok(await read('[...document.querySelectorAll(".home-dialog,.home-controls,.home-proposal")].every(el=>el.scrollWidth<=el.clientWidth+1)'));
+  await snap('home-editor-narrow');
+  window.webContents.setZoomFactor(1);window.setSize(...size);
+  await apply();
+  assert.deepEqual(await read('[...document.querySelectorAll(".welcome .tone-ocean .home-block")].map(el=>el.ariaLabel)'),['常用任务','常用入口','最近聊天']);
+  assert.equal((await rpc('home.get',{scope:'personal'})).revision,-1);
+  await snap('home-custom');
+  await clickText('.home-entry button','导入做法');
+  await until('!!document.querySelector(".home-transfer textarea")');
+  await fill('.home-transfer textarea','不完整');
+  await clickText('.home-transfer .home-footer button','核对并另存');
+  await until('document.querySelector(".home-transfer [role=status]")?.textContent.includes("完整")');
+  await clickText('.home-transfer .home-footer button','关闭');
+  await until('!!document.querySelector("[aria-label=放弃这次编辑？]")');
+  await clickText('.native-dialog .button-row button','继续编辑');
+  assert.equal(await read('document.querySelector(".home-transfer textarea").value'),'不完整');
+  await fill('.home-transfer textarea',JSON.stringify({kind:'cowork-task',version:1,name:'分析周报',prompt:'按客户汇总',requires_files:true}));
+  await clickText('.home-transfer .home-footer button','核对并另存');
+  await until('!!document.querySelector(".reusable-task select")');
+  assert.equal(await read('document.querySelector(".reusable-task select").value'),'project');
+  assert.equal(await read('document.querySelector(".reusable-task textarea").value'),'按客户汇总');
+  await clickText('.reusable-task button','取消');
+  await until('!document.querySelector(".reusable-task")');
+  assert.equal((await rpc('favorites.list')).some(item=>item.name==='分析周报'),false);
+  await open();
+  await clickText('.home-preview-head button','版本');
+  await clickText('.home-versions button','恢复最初的首页');
+  await apply();
+  assert.equal(await read('document.querySelector(".welcome h2").textContent'),'今天，想一起完成什么？');
+  assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'首页变化不能清掉我在写的内容');
+  await clickText('.home-shortcut-actions button','数据分析');
+  assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'首页变化不能清掉我在写的内容\n\n帮我分析这份数据，找出关键趋势。');
+  await fill('[aria-label="消息输入"]','');
+}
 async function checkHomeProjectMenu() {
   await until('document.querySelector(".workbench-home .home-project-trigger")?.textContent==="客户档案"');
   assert.deepEqual(await read('[...document.querySelectorAll(".home-shortcut-actions button")].map(button=>button.textContent)'),
@@ -253,6 +347,7 @@ async function checkHomeProjectMenu() {
   assert.equal(await read('(()=>{const home=document.querySelector(".workbench-home").getBoundingClientRect(),title=document.querySelector(".workbench-home .welcome").getBoundingClientRect(),footer=document.querySelector(".home-composer-footer").getBoundingClientRect();return title.top-home.top>40&&home.bottom-footer.bottom>title.top-home.top;})()'),true);
   await fill('[aria-label="消息输入"]','');
   await snap('home');
+  await checkHomeLayout();
   await checkModelPicker('model-picker');
   await read('document.querySelector(".home-project-trigger").click()');
   await until('document.activeElement===document.querySelector(".home-project-search input")');
@@ -560,6 +655,43 @@ async function checkEnterpriseModelSync() {
     notify('settings_changed');
   }
 }
+async function checkSharedMethod(){
+  methodSpace={space:{name:'产品部',id:'method-space'}};
+  const task=await rpc('favorites.save',{value:{name:'团队周报',prompt:'只看本周',reusable:true,requires_files:true}});
+  await clickText('.sidebar-destinations button','团队空间');
+  await until('!!document.querySelector(".library-collection")');
+  await read('document.querySelector(".library-collection").click()');
+  await until('document.querySelector(".segmented")?.textContent.includes("做法")');
+  await clickText('.segmented button','做法');
+  const button=async name=>{
+    await until('[...document.querySelectorAll("button")].some(e=>!e.disabled&&e.textContent.trim()==='+JSON.stringify(name)+')');
+    await clickText('button',name);
+  };
+  const select=async()=>{
+    await until('document.querySelector("[aria-label=选择要分享的做法]")?.textContent.includes("团队周报")');
+    await read('(()=>{const e=document.querySelector("[aria-label=选择要分享的做法]");e.value='+JSON.stringify('task-'+task.id)+';e.dispatchEvent(new Event("change",{bubbles:true}));})()');
+  };
+  await select();await button('分享为新做法');await button('确认发布');
+  await button('查看版本');await button('关注此版本');
+  await until('document.querySelector(".studio-panel")?.innerText.includes("正在关注第 1 版")');
+  const first=JSON.parse(methodSpace.share.snapshots[0].body);
+  assert.deepEqual(Object.keys(first.payload).sort(),['kind','name','prompt','requires_files','version']);
+  await rpc('favorites.save',{value:{id:task.id,revision:task.revision,prompt:'只看本周，按地区汇总'}});
+  await clickText('.studio-panel button','刷新');
+  await until('document.querySelector(".studio-panel select")?.disabled===false');
+  await button('查看版本');await select();
+  await until('!!document.querySelector(".studio-panel input[type=checkbox]")');
+  await read('document.querySelector(".studio-panel input[type=checkbox]").click()');
+  await button('发布新版');await button('确认发布');
+  await until('document.querySelector(".studio-panel")?.innerText.includes("有新版")');
+  await button('查看版本');
+  await until('document.querySelector(".studio-panel")?.innerText.includes("＋ 只看本周，按地区汇总")');
+  await snap('shared-method');
+  await button('导入前核对');await until('!!document.querySelector(".reusable-task")');
+  await clickText('.reusable-task button','取消');
+  assert.equal(methodSpace.share.snapshots.length,2);
+  methodSpace=null;
+}
 async function checkEnterpriseLogin() {
   const personalForm='document.querySelector(".management-content .detail-form input[type=url]")';
   enterpriseLoginStatus={connection_source:'package',connection:{platform_name:'示例企业',platform_url:'https://enterprise.example.test'}};
@@ -597,6 +729,7 @@ async function checkEnterpriseLogin() {
   await read('document.querySelector(".enterprise-audit summary").click()');
   assert.ok(await read('document.querySelector(".enterprise-audit").textContent.includes("员工工号")'));
   await snap('enterprise-data-security');
+  await checkSharedMethod();
   await openAccountMenu('settings');
   await until('!!document.querySelector(".settings-shell")');
   await clickText('.settings-nav button','回答偏好');

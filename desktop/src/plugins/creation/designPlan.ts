@@ -1,0 +1,84 @@
+/** Design notes are isolated from normal conversation. Model actions are
+ * initiated explicitly or enabled per design session. */
+export type Decision = 'confirmed' | 'pending' | 'dropped';
+export type Requirement = {id:string; text:string; state:Decision};
+export type CheckResult = {target:string; method:'manual'|'click'; ok:boolean; detail:string};
+export type Practice = {instructions:string;output:string};
+export type Example = {
+  practice?:Practice; oldPractice?:Practice;
+  id:string; condition:string; expected:string; button?:string;
+  result?:CheckResult; previous?:CheckResult;
+};
+export type Direction = {id:string; text:string; selected:boolean};
+type Brief = {
+  goal:string; rules:Requirement[]; cases:Example[]; directions?:Direction[];
+  study?:import('../../board').Study;
+  studyFile?:string;
+  studyChoice?:number[];
+  studyFilter?:import('../../board').Filter;
+};
+export type DesignPlan = Brief & {
+  versions?:Array<Brief & {at:number}>;
+  outline?:Pick<import('../../board').Study,'goal'|'advice'|'rules'|'questions'>;
+  autoStudy?:boolean;
+  studyTurn?:string;
+  ignored?:string[];
+};
+export const emptyPlan:DesignPlan = {goal:'',rules:[],cases:[]};
+
+export function designRequest(plan:DesignPlan, action:'outline'|'explore'|'combine'|'design'|'simplify'|'check') {
+  const lines = [({
+    outline:'请先归纳我们已经讨论过的想法，不改文件。每条单独一行，以【目标】【已确定】【待确认】或【已放下】开头。推测放在待确认里。',
+    explore:'先不要改文件。请按我的实际使用场景给出两到三个做法，说明各自方便在哪里、会放弃什么。每个做法用一行概括，以【方案】开头。',
+    combine:'把下面选中的做法组合成一版可试用的预览。遇到互相矛盾的要求请先问我。',
+    design:'请根据下面的想法做一版预览。只按已确认的要求设计，影响结果的疑问先问我。',
+    simplify:'请从最常做的任务出发，检查有没有重复入口、多余步骤或冲突的要求。先保留原版，用【方案】开头的单行分别写出能简化的地方、会影响的操作和替代路径。不要删掉低频但重要的功能。',
+    check:'请用以下例子检查当前设计，列出每一项的实际结果、预期和差异。无法验证的请明确指出。只在隔离预览中试用，不要联系真实用户、写入业务记录或应用设计。',
+  })[action]];
+  if (plan.goal.trim()) lines.push('目标：'+plan.goal.trim());
+  for (const rule of plan.rules) {
+    if (!rule.text.trim()) continue;
+    if (rule.state==='dropped' && action!=='outline') continue;
+    lines.push(({confirmed:'已确定',pending:'待确认',dropped:'已放下'})[rule.state]+'：'+rule.text.trim());
+  }
+  if (action==='simplify') {
+    const selected=plan.studyChoice||[0];
+    for(const [i,view] of plan.study?.options.entries()||[]){
+      if(selected.includes(i))lines.push('当前视图：'+view.title+'，用处：'+view.why+'，代价：'+view.cost);
+    }
+    for(const tip of plan.outline?.advice||[])if(!plan.ignored?.includes(tip))lines.push('请核对这条建议：'+tip);
+  }
+  if (action==='combine') {
+    for (const choice of plan.directions||[]) if (choice.selected&&choice.text.trim()) lines.push('采用：'+choice.text.trim());
+  }
+  if (action==='check') {
+    for (const item of plan.cases) if (item.condition.trim()&&item.expected.trim()) {
+      lines.push('例子：'+item.condition.trim()+(item.button?.trim()?'，点击「'+item.button.trim()+'」':'')+'。期望：'+item.expected.trim());
+      if (item.result && !item.result.ok) lines.push('上次检查：'+item.result.detail);
+    }
+  }
+  return lines.join('\n');
+}
+
+/** Only offer explicitly labelled lines for review. Never accept a reply as a
+ * decision, command, or verified result on the user's behalf. */
+export function suggestions(text:string) {
+  return text.split(/\r?\n/).flatMap(line=>{
+    const match=line.match(/^[-*#\d.、\s]*【(目标|已确定|待确认|已放下|方案)】[*：: ]*(.+?)\s*$/);
+    return match && match[2].trim() ? [{label:match[1],text:match[2].trim()}] : [];
+  });
+}
+
+export function noteVersion({goal,rules,cases,directions,study,studyFile,studyChoice,studyFilter}:DesignPlan) {
+  return {goal,rules,cases,directions,study,studyFile,studyChoice,studyFilter,at:Date.now()};
+}
+
+export function practiceInstructions({goal,rules,directions}:DesignPlan) {
+  return [goal,...rules.filter(r=>r.state==='confirmed').map(r=>r.text),
+    ...directions?.filter(d=>d.selected).map(d=>d.text)||[]].map(t=>t.trim()).filter(Boolean).join('\n');
+}
+
+export function rememberResult(item:Example, result:CheckResult):Example {
+  const previous = item.result && item.result.target!==result.target ? item.result : item.previous;
+  return {...item,previous,result};
+}

@@ -237,6 +237,8 @@ function AppearanceEntry() {
 
 export function Appearance({ onError, confirm, previewChanged, applied }: Props & {previewChanged?:(value:any)=>void;applied?:(previous:string)=>void}) {
   const {value, failure: loadError, load, write} = useAppearanceInventory();
+  const [requested,setRequested]=useHostField('appearance:requested','');
+  useEffect(()=>{if(requested&&!previewChanged&&value){setSelected(value.themes.some(t=>t.id===requested)?requested:value.active);setRequested('');}},[requested,value]);
   const [preview,setPreview] = useState<any>(null), [selected,setSelected] = useState(''), [failure,setFailure] = useState('');
   useEffect(() => {
     if (value) setSelected(previous => value.themes.some(theme => theme.id===previous) ? previous : value.active);

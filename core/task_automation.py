@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -14,7 +15,8 @@ import uuid
 from core.favorites_manager import favorite_run_issue, normalize_favorite, schedule_timezone
 
 log = logging.getLogger("desktop.automation")
-TASK_FIELDS = frozenset({"name", "description", "prompt", "skill_names", "execution_mode", "workspace_dir", "schedule"})
+TASK_FIELDS = frozenset({"name", "description", "prompt", "skill_names", "execution_mode", "workspace_dir",
+                         "schedule", "reusable", "requires_files"})
 SCHEDULE_FIELDS = frozenset({"enabled", "timezone", "schedule_type", "time_of_day", "weekdays", "day_of_month",
     "interval_minutes", "one_time_at", "run_at", "delay_seconds", "cron_expression", "prompt_mode", "custom_prompt", "delivery"})
 TRIGGER_FIELDS = frozenset({"timezone", "schedule_type", "time_of_day", "weekdays", "day_of_month",
@@ -23,6 +25,47 @@ TRIGGER_FIELDS = frozenset({"timezone", "schedule_type", "time_of_day", "weekday
 
 class TaskConflict(ValueError):
     pass
+
+
+_REFINEMENT = re.compile(r"^(?:请|帮我|这次|以后)*(?:再|增加|加上|加一|补充|改成|改为|换成|去掉|不要|继续|还要|另加)")
+
+
+def _task_instruction(message, workspace):
+    """Suggest a short, editable request, never a copy of the generated answer."""
+    from core.skill_from_conversation import sanitize_conversation_messages
+    meta = message.get("meta") or {}
+    files = meta.get("desktop_attachments") or meta.get("user_added_files") or []
+    # Old user messages can contain an expanded file or reference snapshot.
+    raw = meta.get("display_content", "" if files or meta.get("conversation_refs") else message.get("content"))
+    if not isinstance(raw, str):
+        return "", bool(files)
+    # Only suggest the introductory instructions. Stop at pasted material
+    # rather than copying unstructured rows after a table or code block.
+    text = raw.strip()
+    for file in files:
+        name = file.get("name") if isinstance(file, dict) else os.path.basename(str(file))
+        if name:
+            text = text.replace(name, "本次提供的文件")
+    lines = []
+    for row in text.splitlines():
+        line = row.strip()
+        if not line:
+            if lines:
+                break
+            continue
+        if len(lines) >= 12 or len(line) > 500:
+            break
+        if re.search(r'[\\/\t|<>@]|[A-Za-z0-9_-]{24,}|\.[a-zA-Z]{2,6}(?![a-zA-Z])|^\s*[\[{]|^\x60{3}', line):
+            break
+        if re.search(r'^[^,，:：]{1,40}[,，:：]\s*[-+￥¥$]?\d|^[^,]+,[^,]+,|\d{7,}', line):
+            break
+        if lines and not re.match(r'^(?:[-*•]|\d+[.、）)]|请|按|保留|需要|先|再|只|同时|每|对|将|给|提供|排序|输出|列出|汇总|统计|生成|标记|格式|要求|不要|不含|如果)', line):
+            break
+        _cleaned, findings = sanitize_conversation_messages([{"content": line}], workspace_dir=workspace)
+        if findings:
+            break
+        lines.append(line)
+    return "\n".join(lines), bool(files)
 
 
 def editable_task(value):
@@ -47,10 +90,70 @@ class TaskAutomationService:
     def manager(self):
         return self.host.state.skill_catalog.snapshot().manager
 
+    def project(self, task):
+        # Existing favorites retain their saved directory. Validate the same
+        # current project root that conversation.create resolves at launch.
+        path = task.get("workspace_dir")
+        if path and (task.get("reusable") or not os.path.isdir(path)):
+            return self.host.sidebar.find_project(path)
+        return None
+
+    def from_answer(self, conversation_id, message_id):
+        from core.conversation_actions import regeneration_source
+        record = self.host.conversations.record(conversation_id)
+        meta = record["meta"]
+        if meta.get("team_space_required"):
+            raise ValueError("团队空间里的内容不能保存为个人做法。")
+        messages = self.host.storage.get_messages(conversation_id)
+        source = regeneration_source(messages, message_id)
+        workspace = meta.get("workspace_dir") or meta.get("workspace_path") or ""
+        instruction, files = _task_instruction(source, workspace)
+        # Only walk back through consecutive refinements of the same request.
+        parts = [instruction]
+        before = next(i for i, message in enumerate(messages) if message["id"] == source["id"])
+        for row in reversed(messages[:before]):
+            if files or len(parts) >= 4 or not _REFINEMENT.match(parts[0]):
+                break
+            flags = row.get("meta") or {}
+            if row.get("role") != "user" or any(flags.get(flag) for flag in ("hidden", "ui_hidden", "context_hidden", "same_turn_guidance")):
+                continue
+            if "display_content" not in flags:
+                break
+            base, files = _task_instruction(row, workspace)
+            if not base:
+                break
+            parts.insert(0, base)
+        instruction = "\n".join(parts)
+        project = self.host.sidebar.find_project(workspace) if workspace and meta.get("workspace_source") != "chat" else None
+        if project and (project.get("archived") or project.get("hidden")):
+            project = None
+        label = re.sub(r"^(?:请|帮我|给我)*(?:(?:根据|使用|用|从)\s*本次提供的文件[，,\s]*)?", "", instruction)
+        name = re.split(r"[，,。！？\n]", label, 1)[0][:24]
+        log.info("automation_draft_ready session=%s message=%s requires_files=%s", conversation_id, message_id, files)
+        return {"name": name, "prompt": instruction, "requires_files": files, "project": project,
+                "task_id": meta.get("automation_task_id") or ""}
+
+    def _check_name(self, task):
+        # Old tasks could share a name. An answer can only update a specific
+        # saved method by id + revision, never overwrite a namesake by inference.
+        if not task.get("reusable"):
+            return
+        from core.sidebar_projects import project_paths
+        project = self.project(task)
+        paths = project_paths(project) if project else (task["workspace_dir"],)
+        scope = {os.path.normcase(path) for path in paths}
+        if any(other["id"] != task["id"] and other["name"].casefold() == task["name"].casefold()
+               and os.path.normcase(other["workspace_dir"]) in scope for other in self.config.get_favorites()):
+            raise TaskConflict("这里已有同名任务。请换个名称，或确认后更新已有的做法。")
+
     def issues(self, task, manager=None, run_context=None, *, include_delivery=True):
         problems = []
-        if task.get("execution_mode") == "workspace" and not os.path.isdir(task.get("workspace_dir") or ""):
-            problems.append({"field": "workspace_dir", "reason": "工作区不存在，请重新选择。"})
+        if task.get("execution_mode") == "workspace":
+            project = self.project(task)
+            if task.get("reusable") and (not project or project.get("archived") or project.get("hidden")):
+                problems.append({"field": "workspace_dir", "reason": "请恢复原项目，或为做法选择其他项目。"})
+            elif not os.path.isdir(project["path"] if project else task.get("workspace_dir") or ""):
+                problems.append({"field": "workspace_dir", "reason": "工作区不存在，请重新选择。"})
         manager = manager or self.manager()
         for name in task.get("skill_names") or []:
             state = manager.get_skill_readiness(name, run_context)
@@ -99,6 +202,15 @@ class TaskAutomationService:
         with self.lock:
             task = self._find(task_id)
         return {"item": self.describe(task), "recent_runs": self.history(task_id, limit=5)}
+
+    def versions(self, task_id):
+        with self.lock:
+            task = self._find(task_id)
+            if not task.get("reusable"):
+                raise ValueError("请选择已保存的做法。")
+            # Ignore a staged snapshot if the corresponding config write failed.
+            rows = self.host.store.get_state("method_versions:" + task_id, [])
+            return [row for row in rows if row["revision"] < task["revision"]]
 
     @staticmethod
     def _check_revision(task, expected_revision):
@@ -182,6 +294,9 @@ class TaskAutomationService:
         for key in ("name", "description", "prompt", "execution_mode", "workspace_dir"):
             if key in task and not isinstance(task[key], str):
                 raise ValueError(f"{key} 必须为文本。")
+        for key in ("reusable", "requires_files"):
+            if key in task and not isinstance(task[key], bool):
+                raise ValueError(f"{key} 必须为布尔值。")
         if "skill_names" in task and (not isinstance(task["skill_names"], list) or
             any(not isinstance(name, str) or not name.strip() for name in task["skill_names"])):
             raise ValueError("skill_names 必须为非空技能标识组成的列表。")
@@ -219,13 +334,26 @@ class TaskAutomationService:
             updated.update(updated_at=now, revision=(old or {}).get("revision", 0) + 1,
                            last_operation_id=operation_id, last_operation_hash=fingerprint)
             normalized = normalize_favorite(updated, now_ts=now)
+            if old and bool(old.get("reusable")) != bool(normalized.get("reusable")):
+                raise ValueError("不能将原任务改为另一种类型，请另存一份。")
             # Pausing/removing a broken plan remains possible without repairing its dependencies first.
             only_disable = bool(old and "schedule" in task and
                 all(value == old.get(key) for key, value in task.items() if key != "schedule") and
                 (task["schedule"] is None or task["schedule"].get("enabled") is False and
                  all(value == (old.get("schedule") or {}).get(key) for key, value in task["schedule"].items() if key != "enabled")))
             if not only_disable:
+                self._check_name(normalized)
+                schedule = normalized.get("schedule") or {}
+                if normalized.get("requires_files") and schedule.get("enabled") and schedule.get("prompt_mode") != "custom":
+                    raise ValueError("定时执行无法临时选文件。请单独填写计划内容，注明从哪里获取资料。")
                 self.validate(normalized, manager, run_context)
+            # Snapshot only the committed method, never the new draft, attachments,
+            # workspace or schedule. Repeating an interrupted save is idempotent.
+            if old and old.get("reusable") and any(old[k] != normalized[k] for k in ("prompt", "requires_files")):
+                versions = self.host.store.get_state("method_versions:" + task_id, [])
+                if not versions or versions[0]["revision"] != old["revision"]:
+                    prior = {k: old[k] for k in ("revision", "updated_at", "prompt", "requires_files")}
+                    self.host.store.put_state("method_versions:" + task_id, [prior, *versions])
             with self.config.batch_save():
                 self.config.upsert_favorite(normalized)
             if operation_key:
@@ -290,6 +418,6 @@ class TaskAutomationService:
                 break
         return result
 
-    def run(self, task_id, source="task", *, scheduled_at=0, operation_id="", manager=None, run_context=None):
+    def run(self, task_id, source="task", *, scheduled_at=0, operation_id="", manager=None, run_context=None, inputs=None):
         return self.host.scheduler.run(task_id, scheduled_at, source=source, operation_id=operation_id,
-                                       manager=manager, run_context=run_context)
+                                       manager=manager, run_context=run_context, inputs=inputs)

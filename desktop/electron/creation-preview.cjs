@@ -31,7 +31,7 @@ async function until(probe, signal, message, timeout = 1800) {
   throw new Error(message);
 }
 
-async function trial(entry, plugin, theme, mode, signal) {
+async function trial(entry, plugin, theme, mode, signal, userCheck) {
   const win = new BrowserWindow({show:false, width:940, height:680, webPreferences:{
     offscreen:true, backgroundThrottling:false, contextIsolation:true, sandbox:true, nodeIntegration:false,
   }});
@@ -77,7 +77,7 @@ async function trial(entry, plugin, theme, mode, signal) {
     if (initial.overflow) throw new Error('候选界面产生了横向溢出。');
     checks.push('候选已加载');
     const toolbar = first.kind === 'toolbar';
-    if (toolbar && first.showRate) {
+    if (!userCheck && toolbar && first.showRate) {
       phase = 'simulation';
       if (await query(frame,clickButton,'模拟生成') !== 1) throw new Error('无法开始模拟生成。');
       const rate = () => query(frame, () => document.querySelector('.usage-toolbar-rate')?.textContent || '');
@@ -86,7 +86,7 @@ async function trial(entry, plugin, theme, mode, signal) {
       checks.push('模拟输出时工具栏的 tok/s 随输出更新');
     }
     const declared = plugin.previewChecks || [];
-    const actions = toolbar ? [{button:'用量统计',text:'生成速度'}, ...declared.filter(check => check.button !== '用量统计')] : declared;
+    const actions = userCheck ? [userCheck] : toolbar ? [{button:'用量统计',text:'生成速度'}, ...declared.filter(check => check.button !== '用量统计')] : declared;
     phase = 'interaction';
     for (const {button,text} of actions) {
       signal.throwIfAborted();
@@ -98,6 +98,7 @@ async function trial(entry, plugin, theme, mode, signal) {
       checks.push('点击「'+button+'」后显示「'+text+'」');
     }
     if (diagnostics.length) throw new Error(diagnostics[0]);
+    if (userCheck) return {ok:true,hash,phase};
     const surface = await query(frame,readSurface);
     phase = 'image';
     const screenshot = await wc.capturePage(undefined,{stayHidden:true});
@@ -106,7 +107,7 @@ async function trial(entry, plugin, theme, mode, signal) {
   } catch (error) {
     signal.throwIfAborted();
     const result = {ok:false,hash,checks,phase,error:error.message};
-    if (!wc.isDestroyed()) {
+    if (!userCheck && !wc.isDestroyed()) {
       const screenshot = await wc.capturePage(undefined,{stayHidden:true}).catch(() => null);
       if (screenshot && !screenshot.isEmpty()) result.screenshot = screenshot.toPNG().toString('base64');
     }
@@ -123,6 +124,7 @@ class CreationPreview {
     this.states = new Map();
     this.requests = new Map();
     this.retained = new Map();
+    this.checking = new Set();
   }
   state(cid) {
     return this.states.get(cid) || {revision:0,plugin:null,checking:false,error:''};
@@ -131,6 +133,31 @@ class CreationPreview {
     const state = {...value,revision:this.state(cid).revision+1};
     this.states.set(cid,state);
     this.publish({event:'creation_preview_changed',conversation_id:cid,data:state});
+  }
+  async check(cid, hash, button, text) {
+    if (![button,text].every(v => typeof v === 'string' && v.trim() && v.length <= 100)) {
+      throw new Error('请填写按钮名称和点击后应出现的文字，每项最多 100 个字符。');
+    }
+    const state = this.state(cid);
+    if (!state.plugin || state.checking || state.plugin.hash !== hash) throw new Error('预览已变化，请重新选择候选。');
+    if (this.checking.has(cid)) throw new Error('正在检查另一条样例，请稍后重试。');
+    this.checking.add(cid);
+    console.info('creation_case_started',{conversation_id:cid,hash});
+    try {
+      const {appearance} = await this.call('themes.list',{conversation_id:cid});
+      const dark = appearance.mode === 'dark' || appearance.mode === 'system' && nativeTheme.shouldUseDarkColors;
+      const theme = await this.call('themes.resolve',{dark});
+      const signal = AbortSignal.timeout(15000);
+      const result = await trial(this.entry,state.plugin,theme,dark?'dark':'light',signal,{button:button.trim(),text:text.trim()});
+      if (this.state(cid) !== state) throw new Error('预览已变化，请在新版上重新检查。');
+      console.info('creation_case_completed',{conversation_id:cid,hash,phase:result.phase,ok:result.ok});
+      return {ok:result.ok,hash,error:result.error || ''};
+    } catch (error) {
+      console.warn('creation_case_failed',{conversation_id:cid,hash,reason:error.name});
+      throw error;
+    } finally {
+      this.checking.delete(cid);
+    }
   }
   async run(cid, directory, runId, abort) {
     const previous = this.state(cid);

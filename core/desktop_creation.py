@@ -100,10 +100,14 @@ class DesktopCreation:
         require_mode(s.config, "creation")
         with s.lock:
             source = s.conversations.record(cid)
-            if source["meta"].get("creation_session"):
+            restart = p.get("restart") is True
+            if restart and not source["meta"].get("creation_session"):
+                raise ValueError("请打开要重新设计的创造会话。")
+            if source["meta"].get("creation_session") and not restart:
                 design_id = cid
             else:
-                design_id = source["meta"].get("creation_session_id")
+                origin = source["meta"].get("creation_source_id") if restart else cid
+                design_id = None if restart else source["meta"].get("creation_session_id")
                 existing = s.storage.get_conversation_record(design_id) if design_id else None
                 if (not existing or existing["meta"].get("archived")
                         or not existing["meta"].get("creation_session")
@@ -111,13 +115,32 @@ class DesktopCreation:
                     design_id = uuid.uuid4().hex
                     root = (Path(s.config.get_chat_workspace_root()) / design_id).resolve()
                     root.mkdir(parents=True, exist_ok=True)
-                    s.storage.upsert_conversation(design_id, title="设计我的工作台", meta={
+                    s.storage.upsert_conversation(design_id, title="重新设计工作台" if restart else "设计我的工作台", meta={
                         "workspace_dir": str(root), "workspace_path": str(root), "workspace_source": "chat",
-                        "desktop": True, "creation_session": True, "creation_source_id": cid,
+                        "desktop": True, "creation_session": True, "creation_source_id": origin,
+                        **({"creation_previous_id": cid} if restart else {}),
                         "mode": "execution", "manual_title": True,
                         **{key: source["meta"][key] for key in ("selected_model_id", "reasoning_effort") if key in source["meta"]}})
-                    s.storage.update_conversation_meta(cid, {"creation_session_id": design_id})
-                    log.info("creation_session_created source=%s session=%s", cid, design_id)
+                    if restart:
+                        # Start with a fresh history and directory. Only explicitly retained notes
+                        # belong in the new view, never model history or the original workspace.
+                        view = s.store.get_state("view:" + cid, {})
+                        plan = (view.get("workspace") or {}).get("creationPlan") or {}
+                        keep = p.get("keep") or {}
+                        initial = {
+                            "goal": plan.get("goal", "") if keep.get("goal") else "",
+                            "rules": [item for item in plan.get("rules", [])
+                                      if item.get("state") == "confirmed" and item.get("text", "").strip()]
+                            if keep.get("rules") else [],
+                            "cases": [{k: item[k] for k in ("id", "condition", "expected", "button") if k in item}
+                                      for item in plan.get("cases", [])] if keep.get("cases") else [],
+                        }
+                        s.store.put_state("view:" + design_id, {
+                            "creationOpen": True, "creationTab": "idea", "workspace": {"creationPlan": initial},
+                        })
+                    if not restart or (origin and s.storage.get_conversation_record(origin)):
+                        s.storage.update_conversation_meta(origin, {"creation_session_id": design_id})
+                    log.info("creation_session_created source=%s session=%s restart=%s", cid, design_id, restart)
             return {"conversation_id": design_id, "workspace": str(s.workspace(design_id)),
                     "plugin": CREATION.id}
 

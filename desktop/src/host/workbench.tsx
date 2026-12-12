@@ -5,6 +5,7 @@ import type {UsageView} from '../Usage';
 import {EventSelection,MessageProjection,mergeWindowEvents,isActive,mergeEvents,unwrapEvents,messageText,interactionRecords,type ProjectionIssue} from '../runtime';
 import {Drafts,type Draft} from '../drafts';
 import {reviewId} from '../reviews';
+import {emptyPlan,noteVersion} from '../plugins/creation/designPlan';
 import {emptyWorkspace,type WorkspaceView} from '../Workspace';
 import {newSideTab,showSideTab} from '../sideChats';
 import {themeStyle} from '../theme';
@@ -1108,7 +1109,7 @@ export function useWorkbenchController() {
     if (tab && host.get('navigation:route') === 'settings') host.set('management:tab:settings',tab);
   }
 
-  async function enterCreation(tab = 'design') {
+  async function enterCreation(tab = 'design', sheetPath?:string, shared?:Pick<import('../board').Study,'columns'|'options'>&{name:string}) {
     if (host.get('creation:opening',false) || host.get('loading',true)) return;
     host.set('creation:opening',true);
     try {
@@ -1119,6 +1120,15 @@ export function useWorkbenchController() {
       if (selectedId.current !== source) return;
       await switchConversation(result.conversation_id);
       if (selectedId.current !== result.conversation_id || conversationAt(host,result.conversation_id)?.id !== result.conversation_id) return;
+      if(sheetPath) {
+        const key=host.sessionKey('workspaceView',result.conversation_id);
+        const view=host.get<WorkspaceView>(key);
+        const plan=view.creationPlan||emptyPlan;
+        host.set(key,{...view,creationPlan:shared?{...emptyPlan,studyFile:sheetPath,goal:shared.name,
+          versions:[noteVersion(plan),...plan.versions||[]],studyChoice:shared.options.map((_,i)=>i),
+          study:{columns:shared.columns,options:shared.options,rows:[],goal:shared.name,rules:[],questions:[],advice:[]}}:
+          {...plan,studyFile:sheetPath}});
+      }
       setCreationOpen(true); setCreationTab(tab); setRoute('chat');
       await saveView(result.conversation_id); await refreshList();
     } finally {host.set('creation:opening',false);}

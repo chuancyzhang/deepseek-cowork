@@ -22,7 +22,8 @@ class Management:
         "skills.configure", "skills.read", "skills.write", "skills.import", "skills.export", "skills.delete",
         "skills.browser_status", "skills.browser_action",
         "mcp.list", "mcp.parse", "mcp.save", "mcp.delete", "mcp.test", "experts.list", "experts.save", "experts.delete",
-        "favorites.list", "favorites.save", "favorites.delete", "favorites.history", "favorites.run",
+        "favorites.list", "favorites.save", "favorites.delete", "favorites.history", "favorites.run", "favorites.reuse",
+        "favorites.from_answer",
         "variables.list", "variables.save", "variables.delete", "variables.undo",
         "themes.list", "themes.resolve", "themes.activate", "themes.appearance", "themes.delete",
         "themes.import", "themes.export", "themes.preview", "themes.commit_preview", "themes.discard_preview", "themes.fonts", "settings.general",
@@ -266,14 +267,24 @@ class Management:
         if method.startswith("favorites."):
             if action == "list":
                 return self.s.automations.list()
+            if action == "from_answer":
+                return self.s.automations.from_answer(p["conversation_id"], p["message_id"])
             if action == "history":
                 return self.s.automations.history(p.get("task_id", ""), limit=p.get("limit", 100), result_filter=p.get("result_filter", "all"), offset=p.get("offset", 0))
             if action == "save":
                 from core.task_automation import editable_task
                 value = p["value"]
-                return self.s.automations.save(editable_task(value), value.get("id") or "", value.get("revision"))
+                return self.s.automations.save(editable_task(value), value.get("id") or "", value.get("revision"),
+                                               operation_id=p.get("request_id") or "")
             if action == "delete":
                 return self.s.automations.delete(p["id"], p.get("revision"))
+            if action == "reuse":
+                # Only the native host can submit paths selected in the picker.
+                # The plugin SDK and model tools retain their existing run API.
+                return self.s.automations.run(p["id"], operation_id=p["request_id"], inputs={
+                    "revision": p["revision"], "prompt": p["prompt"], "paths": p.get("paths", []),
+                    "project_path": p.get("project_path", ""),
+                })
             return self.s.automations.run(p["id"], source=p.get("source") or "task", operation_id=p.get("request_id") or "")
         if method.startswith("variables."):
             if action == "list":

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, BookOpen, Boxes, CircleUserRound, Clock3, LoaderCircle, Plug, Puzzle, Sparkles, Star, Users, X } from 'lucide-react';
+import { ArrowLeft, BookOpen, Boxes, CircleUserRound, Clock3, LayoutGrid, LoaderCircle, Palette, Plug, Puzzle, Sparkles, Star, Users, X } from 'lucide-react';
 import { rpc } from './managementApi';
 import type { Settings } from './types';
 import {useHost, useHostField} from './host/context';
@@ -7,6 +7,7 @@ import {prepareFormDraft, publicFormDraft, restoreFormRecovery, sameFormValue, t
 import type { LibrarySelection } from './management/libraryCatalog';
 import type {EnterpriseCapability} from './enterpriseCapabilities';
 const RunHistory = lazy(() => import('./management/RunHistory'));
+const StudioCatalog=lazy(()=>import('./management/StudioCatalog'));
 const Capabilities = lazy(() => import('./management/Capabilities'));
 const SettingsPage = lazy(() => import('./management/SettingsPage'));
 const Library = lazy(() => import('./management/Library'));
@@ -16,7 +17,8 @@ const PluginManager = lazy(() => import('./plugins/PluginManager'));
 export const managementNames: Record<string, string> = { enterprise: '企业账号', capabilities: '能力', library: '资料库', favorites: '常用任务', team: '团队空间', settings: '设置' };
 const groups: Record<string, [string, string, any][]> = {
   enterprise: [['enterprise', '企业账号', Users]],
-  capabilities: [['skills', '技能', Sparkles], ['mcp', 'MCP 服务', Plug], ['experts', '专家', CircleUserRound], ['plugins', '插件', Puzzle]],
+  capabilities: [['skills', '技能', Sparkles], ['mcp', 'MCP 服务', Plug], ['experts', '专家', CircleUserRound],
+    ['apps', '应用', LayoutGrid], ['appearance', '外观', Palette], ['plugins', '插件', Puzzle], ['catalog', '全部能力', Boxes]],
   favorites: [['favorites', '常用任务', Star], ['schedule_history', '运行记录', Clock3]],
   library: [['library', '资料库', BookOpen]], team: [['team', '团队空间', Users]],
 };
@@ -63,7 +65,8 @@ export default function Management({ returnToChat, route, settings, updateSettin
     <div className="management-content"><Suspense fallback={<div className="loading"><LoaderCircle className="spin"/>正在打开…</div>}>
       {tab === 'schedule_history' ? <RunHistory openConversation={openConversation}/> : ['skills', 'mcp', 'experts', 'favorites'].includes(tab) ? <Capabilities key={tab} kind={tab} {...common} openConversation={openConversation} returnToChat={returnToChat}
         openEnterpriseAccount={openEnterpriseAccount} useEnterpriseCapability={useEnterpriseCapability}/>
-        : tab === 'plugins' ? <PluginManager/>
+        : tab === 'catalog' ? <StudioCatalog open={openTab}/>
+        : tab === 'plugins' || tab === 'apps' || tab === 'appearance' ? <PluginManager kind={tab}/>
         : tab === 'library' ? <Library onError={onError} confirm={confirm} registerLeave={registerLibraryLeave} onReference={onReference} projectsKey={JSON.stringify(settings?.projects || [])}/>
         : <Enterprise kind={tab} {...common} openConversation={openConversation}/>}
     </Suspense></div>

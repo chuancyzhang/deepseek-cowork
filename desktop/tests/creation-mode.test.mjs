@@ -9,7 +9,7 @@ import {build} from 'vite';
 const require=createRequire(import.meta.url),directory=path.dirname(fileURLToPath(import.meta.url));
 
 test('creation mode uses real IPC, preserves drafts, stages plugins and restores the built-in shell',{timeout:120000},async t=>{
-  const root=path.resolve(directory,'../../.tmp/creation-implementation');await mkdir(root,{recursive:true});
+  const root=process.env.COWORK_QA_ROOT||path.resolve(directory,'../../.tmp/creation-implementation');await mkdir(root,{recursive:true});
   const data=await mkdtemp(path.join(root,'ui-'));
   try {
     await build({root:path.resolve(directory,'..'),logLevel:'silent'});

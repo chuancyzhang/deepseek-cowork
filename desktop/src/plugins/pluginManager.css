@@ -1,0 +1,13 @@
+.plugin-manager .plugin-list { display: grid; gap: 0; }
+.plugin-manager .plugin-card { margin: 0; border-radius: 0; border-width: 0 0 1px; gap: 15px; padding: 20px 0; min-width: 0; }
+.plugin-manager .plugin-card > div:last-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.plugin-manager .plugin-card h3 { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; }
+.plugin-manager .plugin-card small { color: var(--muted); margin: 0; }
+.plugin-manager .plugin-card p { line-height: 1.65; margin: 5px 0; }
+.plugin-manager details { color: var(--muted); font-size: calc(12px * var(--font-scale)); margin-block: 12px; }
+.plugin-manager summary { cursor: pointer; }
+.plugin-manager .button-row:not(:empty) { margin-top: 12px; justify-content: flex-start; }
+.plugin-manager .button-row:empty { display: none; }
+.capability-appearance > .secondary { margin-top: 18px; }
+.capability-appearance > .form-actions { flex-wrap: wrap; }
+.capability-appearance .page-head { flex-wrap: wrap; }

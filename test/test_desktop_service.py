@@ -521,6 +521,35 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertEqual(call("conversation.get", conversation_id=project_chat["id"])["meta"]["workspace_dir"],
                          str(workspace.resolve()))
 
+    def test_app_chats_scope_and_explicit_move_keep_original_files(self):
+        call = self.client.call
+        a, b = "app.one", "app.two"
+        def create(app):
+            chat = call("conversation.create", workbench_app_id=app)
+            call("draft.save", conversation_id=chat["id"], value={"text": "未发送草稿", "attachments": []})
+            return chat
+        keep, move, other = create(a), create(a), create(b)
+        target = call("project.save", name="测试归属")
+        independent = lambda: {r["id"] for r in call("conversation.scope_list", workbench_app_id=a)}
+        self.assertEqual(independent(), {keep["id"], move["id"]})
+        with self.assertRaisesRegex(RuntimeError, "未移动"):
+            call("conversation.move_to_project", project_path=target["path"], workbench_app_id=a,
+                 conversation_ids=[move["id"], other["id"]])
+        self.assertEqual(independent(), {keep["id"], move["id"]})
+        call("conversation.move_to_project", project_path=target["path"], workbench_app_id=a, conversation_ids=[move["id"]])
+        self.assertEqual(independent(), {keep["id"]})
+        self.assertEqual([row["id"] for row in call("conversation.scope_list", project_path=target["path"])], [move["id"]])
+        location = call("conversation.location", conversation_id=move["id"], project_path=target["path"])
+        self.assertTrue(location["in_project"])
+        self.assertFalse(location["independent"])
+        restored = call("conversation.get", conversation_id=move["id"])
+        self.assertEqual(restored["meta"]["workspace_dir"], move["meta"]["workspace_dir"])
+        self.assertEqual(restored["draft"]["text"], "未发送草稿")
+        self.assertIn(move["id"], {row["id"] for row in call("conversation.search", query=target["name"])})
+        new = call("conversation.create", project_path=target["path"], workbench_app_id=a)
+        self.assertEqual(new["meta"]["workspace_dir"], target["path"])
+        self.assertNotIn(new["id"], independent())
+
     def test_project_save_accepts_a_name_or_an_existing_folder(self):
         root = Path(self.client.call("settings.get")["project_workspace_root"])
         created = self.client.call("project.save", name="运营资料")

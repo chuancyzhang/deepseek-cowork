@@ -22,7 +22,7 @@ export default function HostRecovery(){
   async function closePreview(){if(registry.switching)return;const token=pluginPreview?.token;setPluginPreview(null);setIndex(0);if(token)await call('plugins.discard',{token});}
   return <>
     <CandidateProbes/><CommandServices/><PluginMenu/>
-    {!c.loading && !c.creationOpen && registry.resolve('workbench','main').some(item=>!item.plugin.builtin) && registry.inventory.modes?.some(item=>item.mode==='creation'&&item.enabled) && <button className="host-creation-toggle" onClick={()=>void apps.run(()=>apps.design(apps.active))}>创造模式</button>}
+    {!c.loading && !c.creationOpen && !apps.active && registry.resolve('workbench','main').some(item=>!item.plugin.builtin) && registry.inventory.modes?.some(item=>item.mode==='creation'&&item.enabled) && <button className="host-creation-toggle" onClick={()=>void apps.run(()=>apps.design(apps.active))}>创造模式</button>}
     <button className="host-recovery-toggle" aria-label="界面恢复与诊断" title="界面恢复与诊断" onClick={()=>setOpen(true)}><RefreshCw size={14}/></button>
     {pending&&<div className="query-pending" role="status">正在同步历史记录…</div>}
     {notice&&<div className="notice host-notice" role="status"><span>{typeof notice==='string'?notice:notice.text}</span>

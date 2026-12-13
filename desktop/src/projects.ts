@@ -16,8 +16,16 @@ export function folderLabel(path: string, paths: string[]) {
   return path;
 }
 
-export const chatWorkspace = ({meta}: Conversation) => meta.team_space_required || ['chat', 'team_space'].includes(meta.workspace_source)
-  ? '' : pathKey(meta.workspace_dir || meta.workspace_path || '');
+export const chatWorkspace = ({meta}: Conversation) => meta.team_space_required || meta.workspace_source === 'team_space'
+  ? '' : pathKey(meta.workbench_project_path || (meta.workspace_source === 'chat' ? '' : meta.workspace_dir || meta.workspace_path || ''));
+
+export function appChatMatches(row:Conversation,project?:ProjectRecord,appId?:string,legacyId?:string) {
+  const meta=row.meta;
+  return !!meta&&!meta.creation_session&&!meta.archived&&!meta.team_space_required&&meta.workspace_source!=='team_space'
+    &&!['schedule_only','workspace_only'].includes(meta.sidebar_visibility)
+    &&(project?chatWorkspace(row)===pathKey(project.path):meta.workspace_source==='chat'&&!chatWorkspace(row)
+      &&(meta.workbench_app_id?meta.workbench_app_id===appId:row.id===legacyId));
+}
 
 export const projectPaths = (project: ProjectRecord) => [project.path, ...(project.previous_paths || [])];
 

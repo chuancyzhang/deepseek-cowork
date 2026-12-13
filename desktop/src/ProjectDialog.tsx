@@ -4,8 +4,8 @@ import Dialog from './Dialog';
 import type {ProjectRecord} from './types';
 import {folderLabel, pathKey} from './projects';
 
-export default function ProjectDialog({root, project, onClose, onSave, confirm}: {
-  root?: string; project?: ProjectRecord; onClose: () => void; onSave: (name: string, path: string, roots: string[]) => Promise<void>;
+export default function ProjectDialog({root, project, onClose, onSave, confirm, children, submitLabel}: {
+  children?:React.ReactNode;submitLabel?:string;root?: string; project?: ProjectRecord; onClose: () => void; onSave: (name: string, path: string, roots: string[]) => Promise<void>;
   confirm: (title: string, detail: string, choices: string[]) => Promise<number>;
 }) {
   const original = project?.workspace_roots || (project ? [project.path] : []);
@@ -77,9 +77,10 @@ export default function ProjectDialog({root, project, onClose, onSave, confirm}:
         </div>
         {primary && <small>新聊天和终端从 {folderLabel(primary, folders)} 开始。{project && '修改仅影响新聊天。'}</small>}
       </div>
+      {children}
       {error && !rowError && <p className="error-text" role="alert">{error}</p>}
       <div className="button-row project-dialog-actions"><button className="secondary" type="button" disabled={!!busy} onClick={() => void close()}>取消</button>
-        <button className="primary" type="submit" disabled={!!busy || !name.trim()}>{busy === 'save' ? '正在保存…' : project ? '保存' : '创建项目'}</button></div>
+        <button className="primary" type="submit" disabled={!!busy || !name.trim()}>{busy === 'save' ? '正在保存…' : submitLabel || (project ? '保存' : '创建项目')}</button></div>
     </form>
   </Dialog>;
 }

@@ -41,7 +41,7 @@ for (const method of ['project.list', 'project.save', 'project.edit', 'project.a
   'sidebar.create_group', 'sidebar.rename_group', 'sidebar.delete_group', 'sidebar.reorder_group',
   'sidebar.move', 'sidebar.move_many', 'sidebar.pin_project',
   'conversation.pin', 'conversation.restore', 'conversation.delete', 'conversation.preferences', 'conversation.export',
-  'conversation.reference', 'conversation.branch', 'conversation.side_open', 'conversation.side_list', 'conversation.location', 'history.prepare', 'history.edit', 'history.delete', 'history.undo',
+  'conversation.reference', 'conversation.branch', 'conversation.side_open', 'conversation.side_list', 'conversation.location', 'conversation.scope_list', 'conversation.move_to_project', 'history.prepare', 'history.edit', 'history.delete', 'history.undo',
   'agent.list', 'agent.get', 'agent.send', 'agent.stop', 'agent.resume', 'conversation.receipt', 'conversation.workspace']) allowed.add(method);
 for (const method of require('./management-methods.cjs')) allowed.add(method);
 allowed.add('task.inspect');
@@ -298,7 +298,7 @@ else {
         const html = visualizationPages.get(url.pathname.slice(1));
         return new Response(html || 'Not found', {status:html ? 200:404,headers:{'Content-Type':'text/html; charset=utf-8'}});
       }
-      const asset = plugins?.asset(url.host, decodeURIComponent(url.pathname.slice(1)));
+      const asset = plugins?.asset(url.host, decodeURIComponent(url.pathname.slice(1)), url.searchParams.has('design-pick'));
       return new Response(asset?.body || 'Plugin resource not available', {status:asset ? 200:404,
         headers:{'Content-Type':asset?.type || 'text/plain','Access-Control-Allow-Origin':'*','X-Content-Type-Options':'nosniff'}});
     });

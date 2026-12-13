@@ -10,7 +10,8 @@ import {elapsedTime, formatDuration, isActive, mergeEvents, unwrapEvents} from '
 import {chatWorkspace, pathKey, projectPaths} from './projects';
 import type {Conversation, ProjectRecord, Run, RuntimeEvent} from './types';
 import './navigation.css';
-import {AppSwitcher} from './plugins/AppNavigation';
+import {useApps} from './plugins/useApps';
+import {AppStartup} from './plugins/AppNavigation';
 
 const call = <T = any,>(method: string, params?: unknown) => window.cowork.call<T>(method, params);
 const menuNames = [['file','文件'],['edit','编辑'],['view','视图'],['help','帮助']] as const;
@@ -18,10 +19,10 @@ const shortcuts = [['新建聊天','Ctrl+N'],['新建项目','Ctrl+O'],['搜索�
 
 import {BrandLabel} from './branding';
 export default function AppNavigation() {
-  const c = useWorkbench();
+  const c = useWorkbench(),apps=useApps();
   const [runs] = useHostField<Record<string,Run>>('runs',{});
   const [sidebarTarget] = useHostField<HTMLDivElement | null>('navigation:sidebarTools',null);
-  const [panel,setPanel] = useState<''|'search'|'tasks'|'shortcuts'|'apps'>('');
+  const [panel,setPanel] = useState<''|'search'|'tasks'|'shortcuts'>('');
   const [menu,setMenu] = useState('');
   const searchTrigger = useRef<HTMLButtonElement>(null), tasksTrigger = useRef<HTMLButtonElement>(null);
   const toolsTarget = c.sidebar ? sidebarTarget : null;
@@ -35,14 +36,23 @@ export default function AppNavigation() {
     if (['search','tasks','shortcuts'].includes(action)) {setPanel(previous=>previous===action?'':action as typeof panel);return;}
     close();
     if (action === 'sidebar') c.setSidebar(previous=>!previous);
-    else if (action === 'new-chat') await c.newConversation();
-    else if (action === 'add-project') c.addProject();
+    else if (action === 'new-chat') {
+      if(apps.active)await apps.run(()=>apps.newChat(apps.activeProject,apps.active));
+      else await c.newConversation();
+    }
+    else if (action === 'add-project') {
+      if(apps.active)apps.setDialog({kind:'link',app:apps.active});
+      else c.addProject();
+    }
     else if (action === 'appearance') {
       const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
       await call('settings.theme', {theme});
       c.setSettings(previous => previous ? {...previous, theme} : null);
     }
-    else if (action === 'settings' || action === 'updates') await c.openSettings(action === 'updates' ? 'update' : undefined);
+    else if (action === 'settings' || action === 'updates') {
+      if(apps.active)await apps.back();
+      await c.openSettings(action === 'updates' ? 'update' : undefined);
+    }
     else if (action === 'workspace') {
       await c.goRoute('chat');
       if (c.host.get('navigation:route') !== 'chat') return;
@@ -88,12 +98,12 @@ export default function AppNavigation() {
       <button className="icon-button navigation-sidebar" title="显示 / 隐藏侧边栏 · Ctrl+Shift+S" aria-label={c.sidebar?'收起侧边栏':'展开侧边栏'} aria-expanded={c.sidebar} onClick={()=>c.setSidebar(previous=>!previous)}><PanelLeft size={18}/></button>
       <span className="navigation-divider" aria-hidden="true"/>
       <nav className="application-menus" aria-label="应用菜单">{menuNames.map(([id,label])=><button key={id} aria-haspopup="menu" aria-expanded={menu===id} onMouseDown={event=>event.preventDefault()} onClick={event=>void openMenu(id,event.currentTarget)} onKeyDown={event=>{if(event.key==='ArrowDown'){event.preventDefault();void openMenu(id,event.currentTarget);}}}>{label}</button>)}</nav>
-      <AppSwitcher show={panel==='apps'} toggle={open=>setPanel(open?'apps':'')}/>
+      <AppStartup/>
       <div className="navigation-space"/>
       {!toolsTarget && <><BrandLabel/>{tools}</>}
     </header>
     {toolsTarget && createPortal(tools, toolsTarget)}
-    {panel==='search'&&<GlobalSearch conversations={c.conversations} projects={c.settings?.projects || []} close={close} onChat={async id=>{close();await c.switchConversation(id);}} onProject={async path=>{close();await c.newConversation(path);}} onAction={command} error={c.error}/>}
+    {panel==='search'&&<GlobalSearch conversations={c.conversations} projects={c.settings?.projects || []} close={close} onChat={async id=>{close();await c.switchConversation(id);}} onProject={async path=>{close();const p=c.settings?.projects.find(item=>item.path===path);if(p)await apps.run(()=>apps.enterProject(p));}} onAction={command} error={c.error}/>}
     {panel==='tasks'&&<RunningTasks runs={activeRuns} trigger={tasksTrigger} placement={toolsTarget} close={close} open={openRun} background={async()=>{close();await c.openSettings('jobs');}}/>}
     {panel==='shortcuts'&&<Dialog title="键盘快捷键" onClose={close} className="navigation-shortcuts"><dl>{shortcuts.map(([label,key])=><div key={key}><dt>{label}</dt><dd><kbd>{key}</kbd></dd></div>)}</dl></Dialog>}
   </>;
@@ -144,7 +154,7 @@ export function GlobalSearch({conversations,projects,close,onChat,onProject,onAc
   const rows:SearchResult[]=[];
   if(filter==='all'||filter==='action')for(const [action,title,key] of [['new-chat','新建聊天','Ctrl+N'],['add-project','新建项目…','Ctrl+O']])if(match(title))rows.push({key:action,kind:'操作',title,shortcut:key,run:()=>onAction(action)});
   if(filter==='all'||filter==='chat')for(const item of term?(response?.query===term?response.items:[]):conversations.filter(item=>!archived(item)&&item.has_content!==false).slice(0,5))rows.push({key:item.id,kind:'聊天',title:item.display_title||item.title,detail:[item.meta.project_name|| (item.meta.workspace_source!=='chat'?(item.meta.workspace_dir||'').split(/[\\/]/).pop():''),archived(item)?'已归档':''].filter(Boolean).join(' · '),run:()=>onChat(item.id)});
-  if(filter==='all'||filter==='project')for(const project of projects.filter(p=>!p.archived&&!p.hidden&&match(p.name+' '+p.path)))rows.push({key:project.path,kind:'项目',title:project.name,detail:project.path,shortcut:'新建聊天',run:()=>onProject(project.path)});
+  if(filter==='all'||filter==='project')for(const project of projects.filter(p=>!p.archived&&!p.hidden&&match(p.name+' '+p.path)))rows.push({key:project.path,kind:'项目',title:project.name,detail:project.path,shortcut:'打开项目',run:()=>onProject(project.path)});
   const visible=rows.slice(0,limit),active=Math.min(selected,Math.max(0,visible.length-1));
   useEffect(()=>setSelected(0),[term,filter,response]);
   useEffect(()=>setLimit(40),[term,filter]);

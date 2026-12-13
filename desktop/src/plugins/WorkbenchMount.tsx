@@ -1,4 +1,5 @@
 import BuiltinWorkbench from './BuiltinWorkbench';
+import AppSurface from './AppSurface';
 import PluginSlot from './PluginSlot';
 import CreationWorkbench from './creation/CreationWorkbench';
 import {Component,type ErrorInfo,type ReactNode,useSyncExternalStore} from 'react';
@@ -16,5 +17,6 @@ export default function WorkbenchMount(){
   const [conversation]=useConversation();
   const key=registry.resolve('workbench','main').map(item=>item.plugin.hash).join(':');
   const creation = creationOpen && conversation?.meta.creation_session && registry.inventory.modes?.some(item=>item.mode==='creation'&&item.enabled);
-  return <ViewBoundary conversationId={conversation?.id} runId={conversation?.run?.id} resetKey={key+':'+registry.recoveryEpoch+':'+creation} recover={()=>host.set('host:recoveryOpen',true)}>{creation?loading?<div className="loading" role="status">正在恢复设计工作台…</div>:<CreationWorkbench key={conversation?.id}><BuiltinWorkbench/></CreationWorkbench>:<PluginSlot kind="workbench" target="main"><BuiltinWorkbench/></PluginSlot>}</ViewBoundary>;
+  const content=<PluginSlot kind="workbench" target="main"><BuiltinWorkbench/></PluginSlot>;
+  return <ViewBoundary conversationId={conversation?.id} runId={conversation?.run?.id} resetKey={key+':'+registry.recoveryEpoch+':'+creation} recover={()=>host.set('host:recoveryOpen',true)}>{creation?loading?<div className="loading" role="status">正在恢复设计工作台…</div>:<CreationWorkbench key={conversation?.id}><BuiltinWorkbench/></CreationWorkbench>:registry.activeApp?<AppSurface key={registry.activeApp.id+':'+registry.activeProject?.path}>{content}</AppSurface>:content}</ViewBoundary>;
 }

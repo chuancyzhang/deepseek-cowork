@@ -320,7 +320,7 @@ async function checkProjectActions(original, occupied) {
   assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'保留当前草稿');
 
   const row='.project-group:has([title="客户档案 项目操作"])';
-  const expand=JSON.stringify(row+' .project-heading > button:first-child');
+  const expand=JSON.stringify(row+' .project-heading > button[aria-expanded]:not([data-sidebar-more])');
   const newChat=JSON.stringify(row+' .project-new-chat');
   await read('document.querySelector('+expand+'+"[aria-expanded=false]")?.click()');
   await until('document.querySelector('+JSON.stringify(row)+').textContent.includes("项目历史记录")');
@@ -352,7 +352,7 @@ async function checkHomeLayout() {
   await fill('#home-instruction','改成单列，其他不动');
   await clickText('.home-command button','生成预览');
   await until('!!document.querySelector(".home-proposal .home-list")');
-  assert.equal(await read('document.querySelector(".welcome>.home-board h2").textContent'),'今天，想一起完成什么？');
+  assert.equal(await read('document.querySelector(".welcome .project-page-title h2").textContent'),'客户档案');
   await clickText('.home-reason button','撤销这次生成');
   assert.equal(await read('document.querySelector("#home-instruction").value'),'改成单列，其他不动');
   assert.ok(await read('!!document.querySelector(".home-proposal .home-cards")'));
@@ -361,7 +361,7 @@ async function checkHomeLayout() {
   await until('!!document.querySelector("[aria-label=如何处理首页草稿？]")');
   await clickText('.native-dialog .button-row button','保留草稿并离开');
   await until('!!document.querySelector(".home-resume")');
-  assert.equal(await read('document.querySelector(".welcome h2").textContent'),'今天，想一起完成什么？');
+  assert.equal(await read('document.querySelector(".welcome h2").textContent'),'客户档案');
   await open();
   assert.equal(await read('document.querySelector(".home-controls input").value'),'今天，先看哪项工作？');
   await clickText('.home-preview-head button','对比原版');
@@ -398,7 +398,7 @@ async function checkHomeLayout() {
   await clickText('.home-preview-head button','版本');
   await clickText('.home-versions button','恢复最初的首页');
   await apply();
-  assert.equal(await read('document.querySelector(".welcome h2").textContent'),'今天，想一起完成什么？');
+  assert.equal(await read('document.querySelector(".welcome h2").textContent'),'客户档案');
   assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'首页变化不能清掉我在写的内容');
   await clickText('.home-shortcut-actions button','数据分析');
   assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'首页变化不能清掉我在写的内容\n\n帮我分析这份数据，找出关键趋势。');

@@ -1,9 +1,10 @@
 import type {Attachment,Conversation,FileSession,Plugin,Settings} from '../types';
-import {appScope,chatWorkspace,pathKey} from '../projects.ts';
+import {appScope,appChatMatches} from '../projects.ts';
 import type {HostStore} from './store';
 import type {WorkbenchController} from './workbench';
 import type {PluginRegistry} from '../plugins/registry';
 import {conversationAt} from './conversations.ts';
+const chatSummary=({id,title,updated_at,meta,has_messages}:Conversation)=>({id,title,updated_at,meta,has_messages});
 export type PluginScope={conversationId?:string;filePath?:string;tabId?:string;extensionId:string};
 export type Lease={active:boolean;mode:'active'|'warm'|'preview';plugin:Plugin;scope:PluginScope;bounds?:()=>DOMRect|undefined};
 export const managementReads=['settings.get','settings.page','settings.channels','settings.general','skills.inventory','skills.get','skills.read','mcp.list','variables.list','experts.list','favorites.list','favorites.history','library.status','library.catalog','library.children','library.read','library.search','library.uploads','team.list','team.detail','team.collection','team.conversation','team.object','enterprise.status','enterprise.providers','jobs.list','jobs.get','themes.list','themes.preview','themes.resolve','themes.fonts','skillhub.search','skillhub.detail'] as const;
@@ -51,8 +52,9 @@ export class HostSDK {
     if(lease.mode==='preview'||this.isolatedApp(lease))return previewSnapshot(c.theme);
     // The chat picker should not carry another chat's draft summary or attachments.
     const project=c.registry.activeApp===lease.plugin?c.registry.activeProject:undefined;
+    const legacy=c.registry.inventory?.apps?.find(item=>item.id===lease.plugin.id)?.chatId;
     const conversations=c.registry.activeApp===lease.plugin&&caps.includes('conversations.read')
-      ? c.conversations.filter(row=>!project||!row.meta.creation_session&&chatWorkspace(row)===pathKey(project.path)).map(({id,title,updated_at,meta,has_messages})=>({id,title,updated_at,meta,has_messages}))
+      ? c.conversations.filter(row=>appChatMatches(row,project,lease.plugin.id,legacy)).map(chatSummary)
       : c.conversations;
     return {conversationId:id,route:c.route,theme:c.theme,
       ...(caps.includes('conversations.read')?{conversations,conversation:conversationAt(this.store,id),events:this.store.get(this.store.sessionKey('events',id),[])}:{}),
@@ -98,26 +100,30 @@ export class HostSDK {
     const c=this.controller,id=text(p.conversationId??lease.scope.conversationId??c.selectedId.current,'会话标识',200);
     const params={...p,conversation_id:id};delete params.conversationId;
     const project=c.registry.activeApp===lease.plugin?c.registry.activeProject:undefined;
-    const matches=(row:Conversation)=>!project||!row.meta.creation_session&&chatWorkspace(row)===pathKey(project.path);
-    if(project&&id!==c.selectedId.current){
-      const location=await call<{in_project:boolean}>('conversation.location',{conversation_id:id,project_path:project.path});
+    const app=c.registry.activeApp===lease.plugin?lease.plugin:undefined;
+    const legacy=c.registry.inventory?.apps?.find(item=>item.id===app?.id)?.chatId;
+    const matches=(row:Conversation)=>appChatMatches(row,project,app?.id,legacy);
+    if(app&&id!==c.selectedId.current){
+      const location=await call<{in_project:boolean;independent:boolean;workbench_app_id?:string}>('conversation.location',{conversation_id:id,project_path:project?.path});
       this.assert(lease);
-      if(!location.in_project)throw Error('请在当前项目中选择聊天。');
+      if(project?!location.in_project:!location.independent||(location.workbench_app_id?location.workbench_app_id!==app.id:id!==legacy))
+        throw Error(project?'请在当前项目中选择聊天。':'请选择该应用的独立聊天。');
     }
     switch(method){
       case 'conversations.list':{
-        if(!project)return call('conversation.list',p);
-        const rows=await call<Conversation[]>('conversation.list',{...p,sidebar:false});
-        return rows.filter(matches).map(({id,title,updated_at,meta,has_messages})=>({id,title,updated_at,meta,has_messages}));
+        if(!app)return call('conversation.list',p);
+        const rows=await call<Conversation[]>('conversation.scope_list',{project_path:project?.path,workbench_app_id:app.id,legacy_id:legacy,include_empty:true});
+        const offset=Math.max(0,Number(p.offset)||0);
+        return rows.slice(offset,offset+Math.min(500,Math.max(1,Number(p.limit)||500))).map(chatSummary);
       }
       case 'conversations.get':return call('conversation.get',params);
       case 'conversations.search':{
         const value=await call('conversation.search',p);
-        return project&&Array.isArray(value)?value.filter(matches):value;
+        return app&&Array.isArray(value)?value.filter(matches).map(chatSummary):value;
       }
       case 'conversations.create':{
-        if(!project)return c.newConversation(p.workspace);
-        const chat=await call<Conversation>('conversation.create',{project_path:project.path});
+        if(!app)return c.newConversation(p.workspace);
+        const chat=await call<Conversation>('conversation.create',{project_path:project?.path,workbench_app_id:app.id});
         this.assert(lease,true);
         await c.switchConversation(chat.id);
         await c.refreshList();

@@ -162,7 +162,21 @@ test('project applications keep independent chats and remove only the bindings o
   assert.deepEqual(state.apps[0].projectChats,{[JSON.stringify([a])]:'one',[JSON.stringify([b])]:'two'});
   assert.equal(state.lastProject,b);
   assert.deepEqual((await host.apps.change({action:'project',project:b})).projectApps,{[a]:id});
-  assert.deepEqual((await host.apps.change({action:'delete',id})).projectApps,{});
+  assert.deepEqual((await create().state()).projectLinks,{[a]:[id],[b]:[id]});
+  const copy=await host.apps.save({token:(await host.preview(src)).token});
+  await host.apps.change({action:'link',id:copy.id,project:a});
+  const linked=await create().state();
+  assert.equal(linked.projectApps[a],id);
+  assert.deepEqual(linked.projectLinks[a],[id,copy.id]);
+  await host.apps.change({action:'layout',id,project:a,layout:'float'});
+  await host.apps.change({action:'layout',id,layout:'split'});
+  const unlinked=await host.apps.change({action:'unlink',id,project:a});
+  assert.deepEqual(unlinked.projectApps,{});
+  assert.deepEqual(unlinked.projectLinks[a],[copy.id]);
+  assert.deepEqual(unlinked.workspaceLayouts,{[a]:['float','focus'],[id]:['split','focus']});
+  const removed=await host.apps.change({action:'delete',id});
+  assert.deepEqual(removed.projectLinks,{[a]:[copy.id]});
+  assert.deepEqual(removed.workspaceLayouts,{[a]:['float','focus']});
 });
 
 test('shared snapshots exclude chat and project bindings and only update after a verified preview',async t=>{

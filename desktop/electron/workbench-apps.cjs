@@ -101,6 +101,12 @@ class WorkbenchApps {
   // operation. Never interpret an installed workbench as a startup preference.
   async migrate(state) {
     state.apps ??= [];
+    // A legacy default was also the project's only explicit link.
+    state.projectLinks ??= {};
+    for (const [key,id] of Object.entries(state.projectApps || {})) {
+      const linked = state.projectLinks[key] ??= [];
+      if (!linked.includes(id) && state.apps.some(app=>app.id === id)) linked.push(id);
+    }
     const selected = state.selected['workbench:main'] || [];
     for (const [id, item] of Object.entries(state.versions)) {
       if (item.component || !validSource(id) || !validHash(item.active)) continue;
@@ -211,13 +217,35 @@ class WorkbenchApps {
     });
   }
 
-  change({action,id,name,target,chatId,designId,hash,previous,scope,project}) {
+  change({action,id,name,target,chatId,designId,hash,previous,scope,project,links,layout,makeDefault}) {
     return this.host.mutate(async state=>{
-      if (action === 'project') {
+      if (action === 'layout') {
+        if (project && !path.isAbsolute(project)) throw new Error('请选择有效的项目。');
+        if (!['focus','split','float'].includes(layout)) throw new Error('工作区布局无效。');
+        const key = project || findApp(state,id).id;
+        state.workspaceLayouts ??= {};
+        const old = state.workspaceLayouts[key] || ['focus'];
+        if (old[0] !== layout) state.workspaceLayouts[key] = [layout,...old.slice(0,5)];
+      } else if (['project','link','unlink'].includes(action)) {
         if (typeof project !== 'string' || !path.isAbsolute(project)) throw new Error('请选择有效的项目。');
         state.projectApps ??= {};
-        if (id) state.projectApps[project] = findApp(state,id).id;
-        else delete state.projectApps[project];
+        state.projectLinks ??= {};
+        const before = state.projectLinks[project] || [];
+        const next = new Set(action === 'project' && links !== undefined ? links.map(key=>findApp(state,key).id) : before);
+        if (action === 'unlink') {
+          next.delete(id);
+        } else if (id) next.add(findApp(state,id).id);
+        if (action==='project' || action==='link' && makeDefault) {
+          if (id) state.projectApps[project] = id;
+          else delete state.projectApps[project];
+        }
+        if (!next.has(state.projectApps[project])) delete state.projectApps[project];
+        if (next.size) state.projectLinks[project] = [...next];
+        else delete state.projectLinks[project];
+        if (state.lastProject === project && !next.has(state.lastApp)) {
+          delete state.lastApp;
+          delete state.lastProject;
+        }
       } else if (action === 'startup') {
         if (id !== 'home' && id !== 'last') findApp(state,id);
         state.startup = id;
@@ -263,6 +291,11 @@ class WorkbenchApps {
             for (const [key, value] of Object.entries(state.projectApps || {})) {
               if (value === id) delete state.projectApps[key];
             }
+            for (const [key,ids] of Object.entries(state.projectLinks || {})) {
+              state.projectLinks[key]=ids.filter(value=>value!==id);
+              if (!state.projectLinks[key].length) delete state.projectLinks[key];
+            }
+            if (state.workspaceLayouts) delete state.workspaceLayouts[id];
             break;
           default: throw new Error('未知应用操作。');
         }
@@ -276,7 +309,8 @@ class WorkbenchApps {
   rememberChat(app,chatId,scope) { rememberChat(app,chatId,scope); }
 
   summary(state) {
-    return {apps:state.apps, startup:state.startup || 'home', lastApp:state.lastApp, lastProject:state.lastProject, projectApps:state.projectApps || {}, arranged:state.arranged};
+    return {apps:state.apps, startup:state.startup || 'home', lastApp:state.lastApp, lastProject:state.lastProject,
+      projectApps:state.projectApps || {}, projectLinks:state.projectLinks || {}, workspaceLayouts:state.workspaceLayouts || {}, arranged:state.arranged};
   }
 }
 module.exports = {WorkbenchApps,isApp};

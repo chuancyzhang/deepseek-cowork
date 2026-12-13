@@ -287,7 +287,7 @@ export default function Composer(props: Props) {
         {attachments.filter(file => !isImageAttachment(file)).map(file => <DraftAttachmentChip key={file.path} file={file} cid={conversation?.id || ''} draft={{text, attachments}} input={textarea}
           change={value => props.drafts.change(conversation?.id || '', value)} open={props.openFile} disabled={sending} error={error} remove={() => setAttachments(attachments.filter(item => item.path !== file.path))}/>)}
       </div>}
-      <textarea ref={textarea} aria-label="消息输入" placeholder={active ? '补充要求，或留下下一步想法…' : props.home ? '描述任务…' : '描述任务，输入 @ 引用会话或选择专家'} value={text} onFocus={event => {event.currentTarget.dataset.cursorOwner = conversation?.id || ''; if (menu && menu !== 'mention') close();}} onPointerDown={() => {if (menu && menu !== 'mention') close();}} onChange={event => {
+      <textarea ref={textarea} aria-label="消息输入" placeholder={active ? '补充要求，或留下下一步想法…' : props.creation ? '说说你的想法，或选中预览里的区域…' : props.home ? '描述任务…' : '描述任务，输入 @ 引用会话或选择专家'} value={text} onFocus={event => {event.currentTarget.dataset.cursorOwner = conversation?.id || ''; if (menu && menu !== 'mention') close();}} onPointerDown={() => {if (menu && menu !== 'mention') close();}} onChange={event => {
         if (menu && menu !== 'mention') close();
         setText(event.target.value);
         if (event.target.value[event.target.selectionStart - 1] === '@') { setMentionStart(event.target.selectionStart - 1); setPending({skills: [...skills], expert: prefs.conversation_agent || {}, references: refs.map(ref => ref.session_id)}); open('mention', 'experts'); }

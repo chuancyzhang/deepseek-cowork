@@ -399,7 +399,7 @@ export default function Sidebar(props: Props) {
     return <section className="project-group" key={key}>
       <div className="project-heading" onContextMenu={event => selectMenu(event, item, true)}
         data-drag-source={drag.dragging && entryKey(drag.dragging.entry) === key ? '' : undefined}>
-        <button title={project.name + '\n' + project.path+(workbench?'\n打开 '+workbench.name:'')} aria-expanded={workbench?undefined:open} onClick={() => workbench?workbench.open():setOpen(key,!open)}
+        <button title={project.name + '\n' + project.path+(workbench?.name?'\n打开 '+workbench.name:'')} aria-expanded={workbench?undefined:open} onClick={() => workbench?workbench.open():setOpen(key,!open)}
           onPointerDown={event => {if (groups.length && !archive) drag.press(event, {entry, label: project.name});}}>
           {open ? <FolderOpen size={15}/> : <Folder size={15}/>}<span>{project.name}</span>
           {!open && chats.some(hasCompletion) && <CompletionDot/>}
@@ -459,11 +459,11 @@ export default function Sidebar(props: Props) {
         {model.archiveChats.slice(0, limit).map(chatRow)}
         {!model.archiveProjects.length && !model.archiveChats.length && <p className="sidebar-empty">还没有归档的项目或聊天</p>}
       </> : <>
-        {!!model.pinned.length && <section aria-label="置顶">
+        {(!!model.pinned.length||props.apps) && <section aria-label="置顶">
           <div className="sidebar-section">置顶</div>
           {model.pinned.map(item => item.kind === 'project' ? projectRow(item.project) : chatRow(item.chat))}
+          {props.apps}
         </section>}
-        {props.apps}
         <section className="sidebar-group-section" aria-label="分组">
           <div className={'sidebar-section' + (model.pinned.length || props.apps ? ' spaced' : '')}><span>分组</span>
             <div className="sidebar-section-actions">
@@ -555,7 +555,7 @@ export default function Sidebar(props: Props) {
       onMove={id => closeAction(() => void move(menuEntry, id, true))} onNew={() => beginGroup(menuEntry)} onClose={() => setMenu(null)}
       first={menuProject ? <>
         <button role="menuitem" onClick={() => closeAction(() => props.onProjectAction('open_folder', menuProject))}><FolderOpen size={15}/>在资源管理器中打开</button>
-        {!archive&&props.chooseApp&&<button role="menuitem" onClick={()=>closeAction(()=>props.chooseApp!(menuProject))}><Sparkles size={15}/>项目默认应用</button>}
+        {!archive&&props.chooseApp&&<button role="menuitem" onClick={()=>closeAction(()=>props.chooseApp!(menuProject))}><Sparkles size={15}/>关联应用</button>}
         <button role="menuitem" onClick={() => closeAction(() => props.onProjectAction('edit', menuProject))}><Pencil size={15}/>编辑项目</button>
         {!archive && <>
           <div className="sidebar-menu-separator" role="separator"/>

@@ -10,6 +10,7 @@ import {arrangements, homeChats, homeModules, homeScope, moveModule, original, p
   type HomeLayout, type LayoutHistory, type ModuleId} from './homeLayout';
 import Dialog from './Dialog';
 import {useApps} from './plugins/useApps';
+import {ProjectTitle} from './plugins/ProjectPage';
 import {ProjectBoard} from './ProjectBoard';
 import {exportTask, importTask} from './management/expertMethod';
 import './home.css';
@@ -22,14 +23,14 @@ type Snapshot = Preview & {base: number; beforeSuggestion?: Preview};
 const moduleKeys = Object.keys(homeModules) as ModuleId[];
 const headline = '今天，想一起完成什么？';
 
-function Layout({layout, blocks, name, preview = false}: {
-  layout: HomeLayout; blocks: Blocks; name: string; preview?: boolean;
+function Layout({layout, blocks, name, preview = false, projectHome=false}: {
+  layout: HomeLayout; blocks: Blocks; name: string; preview?: boolean;projectHome?:boolean;
 }) {
   const decorated = layout.modules.length > 0 || layout.tone !== 'neutral';
   return <div className={'home-board tone-' + layout.tone + ' home-' + layout.layout}>
     <div className={decorated ? 'home-banner' : ''}>
       {decorated && <small><Folder size={14}/>{name}</small>}
-      <h2>{layout.title || headline}</h2>
+      <h2>{layout.title || (!decorated&&projectHome?name:headline)}</h2>
     </div>
     {layout.modules.length > 0 && <div className="home-grid">
       {layout.modules.map(id => {
@@ -170,7 +171,7 @@ function HomeEditor({scope, name, history, blocks, finish, close, reload}: {
           {new Date(v.at*1000).toLocaleString()} · {v.layout.title || '默认标题'}{n===0?'（正在使用）':''}</button>)}
           <button disabled={!!status} onClick={()=>{edit(original);setVersions(false);}}><RotateCcw size={14}/>恢复最初的首页</button>
         </div>}
-        <Layout layout={compare?active:layout} blocks={blocks} name={name} preview/>
+        <Layout layout={compare?active:layout} blocks={blocks} name={name} preview projectHome={scope.startsWith('project:')}/>
         <div className="home-preview-composer">描述任务… <ArrowUp size={17}/></div>
       </section>
     </div>
@@ -289,7 +290,8 @@ function ScopedHome({scope,name,project}: ReturnType<typeof homeScope>) {
   const layout=history?.value[0]?.layout || original;
   const apps=useApps(),projectApp=project&&apps.defaultApp(project);
   return <>
-    <Layout layout={layout} name={name} blocks={blocks}/>
+    {project&&!layout.modules.length&&!layout.title&&layout.tone==='neutral'
+      ?<ProjectTitle project={project}/>:<Layout layout={layout} name={name} blocks={blocks}/>}
     {project&&projectApp&&<div className="home-saved"><button disabled={apps.busy} onClick={()=>void apps.run(()=>apps.open(projectApp,project))}>
       <ArrowUpRight size={14}/><span>打开 {projectApp.name}</span></button></div>}
     <ProjectBoard scope={scope}/>

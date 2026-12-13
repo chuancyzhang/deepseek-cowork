@@ -122,10 +122,10 @@ export function WorkbenchPreview({theme, page = '对话', scope, picking = false
   </div>;
 }
 
-export function CandidateView({plugin, extension, theme, mode, page, changePage}: {
-  plugin:Plugin; extension:Extension; theme?:unknown; mode:string; page?:string; changePage?:(page:string)=>void;
+export function CandidateView({plugin, extension, theme, mode, page, changePage,picking,onPick}: {
+  plugin:Plugin; extension:Extension; theme?:unknown; mode:string; picking?:boolean;onPick?:(label:string)=>void;page?:string; changePage?:(page:string)=>void;
 }) {
   if (extension.kind === 'toolbar') return <WorkbenchPreview theme={theme} page={page} changePage={changePage} toolbar={extension}/>;
   return <PluginFrame key={plugin.hash+':'+extension.id+':'+mode} plugin={plugin} extension={extension}
-    mode="preview" previewTheme={mode} scope={{extensionId:extension.id}}/>;
+    mode="preview" previewTheme={mode} picking={picking} onPick={onPick} scope={{extensionId:extension.id}}/>;
 }

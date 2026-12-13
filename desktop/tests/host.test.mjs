@@ -163,6 +163,41 @@ test('SDK enforces capability and instance boundaries before effects, and fences
   await assert.rejects(opened,/已失效/);assert.equal(store.get(store.sessionKey('editors','a')),undefined);
 });
 
+test('the app SDK keeps independent, moved and project chats in their current location',async()=>{
+  const store=new HostStore(),sdk=new HostSDK(store),registry=new PluginRegistry(),requests=[];
+  const app={...plugin,id:'app.first',capabilities:['conversations.read','conversations.write','drafts.read']};
+  registry.activeApp=app;
+  registry.inventory.apps=[{id:app.id,chatId:'legacy'}];
+  const lease={active:true,mode:'active',plugin:app,scope:{extensionId:'main'}};
+  const local={workspace_source:'chat',workbench_app_id:app.id};
+  const rows=[
+    ['first',local],['legacy',{workspace_source:'chat'}],['other',{...local,workbench_app_id:'app.second'}],
+    ['moved',{...local,workbench_project_path:'/demo'}],['project',{workspace_source:'project',workspace_dir:'/demo'}],
+    ['design',{...local,creation_session:true}],['archived',{...local,archived:true}],
+  ].map(([id,meta])=>({id,title:id,meta,display_title:'草稿 · private'}));
+  globalThis.window={cowork:{call:async(method,p)=>{
+    requests.push([method,p]);
+    if(method==='conversation.search')return rows;
+    if(method==='conversation.location')return {in_project:false,independent:true,workbench_app_id:'app.second'};
+    if(method==='conversation.create')return {id:'new'};
+    throw Error(method);
+  }}};
+  sdk.controller={registry,selectedId:{current:'first'},drafts:{get:()=>({value:{text:'private'}})},
+    conversations:rows,switchConversation:async()=>{},refreshList:async()=>{}};
+  assert.deepEqual(sdk.snapshot(lease).conversations.map(row=>row.id),['first','legacy']);
+  await assert.rejects(sdk.invoke(lease,'drafts.get',{conversationId:'other'}),/独立聊天/);
+  await sdk.invoke(lease,'conversations.create',{workspace:'/unrelated'});
+  assert.deepEqual(requests.at(-1),['conversation.create',{project_path:undefined,workbench_app_id:app.id}]);
+  registry.activeProject={path:'/demo'};
+  sdk.controller.selectedId.current='moved';
+  assert.deepEqual(sdk.snapshot(lease).conversations.map(row=>row.id),['moved','project']);
+  const result=await sdk.invoke(lease,'conversations.search',{query:'demo'});
+  assert.deepEqual(result.map(row=>row.id),['moved','project']);
+  assert.ok(!JSON.stringify(result).includes('private'));
+  await sdk.invoke(lease,'conversations.create');
+  assert.deepEqual(requests.at(-1),['conversation.create',{project_path:'/demo',workbench_app_id:app.id}]);
+});
+
 test('app probes see examples only, and a replaced app cannot read the next chat or write to it',async()=>{
   const store=new HostStore(),sdk=new HostSDK(store),registry=new PluginRegistry();
   const app={...plugin,id:'app.first',capabilities:['conversations.read','drafts.read','drafts.write']};

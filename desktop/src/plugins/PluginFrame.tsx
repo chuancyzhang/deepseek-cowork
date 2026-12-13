@@ -9,8 +9,8 @@ import type {Extension,Plugin} from '../types';
 import {previewInvoke,previewSnapshot,type Lease,type PluginScope} from '../host/sdk';
 import {useOptionalWorkbench} from '../host/Host';
 
-export default function PluginFrame({plugin,extension,scope,mode='active',readyKey,hidden=false,previewTheme}:{
-  plugin:Plugin;extension:Extension;scope:PluginScope;mode?:Lease['mode'];readyKey?:string;hidden?:boolean;previewTheme?:string;
+export default function PluginFrame({plugin,extension,scope,mode='active',readyKey,hidden=false,previewTheme,picking,onPick}:{
+  plugin:Plugin;extension:Extension;scope:PluginScope;mode?:Lease['mode'];readyKey?:string;hidden?:boolean;previewTheme?:string;picking?:boolean;onPick?:(label:string)=>void;
 }) {
   const context=useOptionalWorkbench(),frame=useRef<HTMLIFrameElement>(null);
   const {sdk,registry,error,host}=context||{};
@@ -26,7 +26,20 @@ export default function PluginFrame({plugin,extension,scope,mode='active',readyK
     const menu:MenuAction[]=writingPreview?[]:[['标题',Heading2,async()=>command('heading')],['加粗',Bold,async()=>command('bold')],['列表',List,async()=>command('list')]];
     return {controls:<button className="secondary" aria-label={writingPreview?'编辑文档':'预览文档'} onClick={()=>command('mode')}>{writingPreview?'编辑':'预览'}</button>,menu};
   },[writing,mode,hidden,writingPreview]));
-  const url=`cowork-plugin://${plugin.hash}/${extension.entry||plugin.entry}`;
+  const url=`cowork-plugin://${plugin.hash}/${extension.entry||plugin.entry}`+(standalone&&onPick?'?design-pick':'');
+  useEffect(()=>{
+    if(!standalone||!onPick||!ready)return;
+    const target=frame.current?.contentWindow;
+    target?.postMessage({channel:'cowork-design-picker',active:!!picking},'*');
+    if(!picking)return;
+    const picked=(event:MessageEvent)=>{
+      if(event.source!==target||event.data?.channel!=='cowork-design-picked'||typeof event.data.label!=='string')return;
+      const label=event.data.label.replace(/\s+/g,' ').trim().slice(0,48);
+      if(label)onPick(label);
+    };
+    window.addEventListener('message',picked);
+    return ()=>window.removeEventListener('message',picked);
+  },[standalone,ready,picking,onPick]);
   const identity=JSON.stringify([plugin.hash,extension.id,scope.conversationId,scope.filePath,scope.tabId]);
   useEffect(()=>{if(ready&&writing)frame.current?.contentWindow?.postMessage({channel:'cowork-host-v1',event:'document-toolbar',data:{integrated:integrated&&mode==='active'&&!hidden}},'*');},[ready,writing,integrated,mode,hidden]);
   if(readyKey)registry?.expect(readyKey,plugin.hash);

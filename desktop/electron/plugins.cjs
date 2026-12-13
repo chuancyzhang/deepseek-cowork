@@ -269,12 +269,43 @@ class PluginHost {
     for (const [name,bytes] of plugin.files) { const file=path.join(target,name); await fs.mkdir(path.dirname(file),{recursive:true}); await fs.writeFile(file,bytes); }
     return {path:target};
   }
-  asset(hash,name) {
+  asset(hash,name,designPick=false) {
     const plugin=this.packages.get(hash) || this.previewPackages.get(hash)?.snapshot;
     const bytes=plugin?.files.get(name); if (!bytes) return null;
-    return {body:name.endsWith('.html') ? this.document(bytes.toString('utf8')) : bytes,type:mime[path.extname(name).toLowerCase()]};
+    return {body:name.endsWith('.html') ? this.document((designPick ? '<script>('+previewPicker.toString()+')()</script>' : '')+bytes.toString('utf8')) : bytes,type:mime[path.extname(name).toLowerCase()]};
   }
   document(html) { return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">`+html; }
+}
+// Only the design canvas requests this helper. The iframe remains sandboxed.
+function previewPicker() {
+  let picking=false, outline;
+  const targetOf=el=>el.closest('button,a,input,select,textarea,[role=button],h1,h2,h3')||el;
+  function clear(){outline?.remove();outline=null;}
+  window.addEventListener('message',event=>{
+    if(event.source===parent&&event.data?.channel==='cowork-design-picker'){
+      picking=event.data.active===true;
+      if(!picking)clear();
+    }
+  });
+  window.addEventListener('pointermove',event=>{
+    if(!picking)return;
+    const box=targetOf(event.target).getBoundingClientRect();
+    if(!outline){
+      outline=document.createElement('div');
+      outline.style.cssText='position:fixed;pointer-events:none;z-index:2147483647;outline:2px solid Highlight;outline-offset:-2px;border-radius:5px';
+      document.body.append(outline);
+    }
+    for(const k of ['left','top','width','height'])outline.style[k]=box[k]+'px';
+  },true);
+  for(const type of ['pointerdown','mousedown','pointerup','mouseup','click'])window.addEventListener(type,event=>{
+    if(!picking)return;
+    event.stopImmediatePropagation();event.preventDefault();
+    if(type!=='click')return;
+    const el=targetOf(event.target);
+    const label=el.getAttribute('aria-label')||el.getAttribute('title')||el.placeholder||el.innerText||el.tagName;
+    parent.postMessage({channel:'cowork-design-picked',label:String(label).slice(0,48)},'*');
+    clear();picking=false;
+  },true);
 }
 const PLUGIN_SCHEME={scheme:'cowork-plugin',privileges:{standard:true,secure:true,supportFetchAPI:true,corsEnabled:true}};
 module.exports={PluginHost,PLUGIN_SCHEME};

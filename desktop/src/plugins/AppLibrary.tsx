@@ -1,6 +1,7 @@
 import {useEffect,useState} from 'react';
 import {ArchiveRestore,Code2,Copy,History,PanelsTopLeft,Pencil,Pin,PinOff,Sparkles,Trash2} from 'lucide-react';
 import Dialog from '../Dialog';
+import LinkProject from './LinkProject';
 import PluginFrame from './PluginFrame';
 import type {Plugin,ProjectRecord} from '../types';
 import {useApps,type AppPreview} from './useApps';
@@ -65,18 +66,32 @@ function AppRevisionPreview({entry,onClose,onSaved}:{entry:AppPreview;onClose:()
 
 function ProjectAppDialog({project,onClose}:{project:ProjectRecord;onClose:()=>void}){
   const apps=useApps(),[id,setId]=useState(apps.defaultApp(project)?.id||'');
+  const [links,setLinks]=useState(()=>apps.linked(project).map(app=>app.id));
   const [error,setError]=useState(''),[saving,setSaving]=useState(false);
   async function save(){
     setSaving(true);setError('');
-    try{await apps.change('project',id,{project:apps.projectKey(project)});onClose();}
+    try{
+      const key=apps.projectKey(project);
+      if(apps.activeProject&&apps.projectKey(apps.activeProject)===key&&apps.active&&!links.includes(apps.active.id))await apps.back();
+      await apps.change('project',id,{project:key,links});
+      onClose();
+    }
     catch(reason){setError((reason as Error).message);setSaving(false);}
   }
-  return <Dialog title={project.name+' · 项目默认应用'} onClose={()=>{if(!saving)onClose();}}>
-    <label>点击项目名时<select disabled={saving} aria-label="项目默认应用" value={id} onChange={e=>setId(e.target.value)}>
-      <option value="">展开聊天列表</option>
+  return <Dialog title={project.name+' · 关联应用'} onClose={()=>{if(!saving)onClose();}}>
+    <div className="project-links">
+      {apps.list.map(item=><label key={item.id}><input type="checkbox" checked={links.includes(item.id)} disabled={saving}
+        onChange={e=>{
+          setLinks(e.target.checked?[...links,item.id]:links.filter(x=>x!==item.id));
+          if(id===item.id&&!e.target.checked)setId('');
+        }}/>{item.name}</label>)}
+      {!apps.list.length&&<button className="secondary" onClick={()=>{onClose();void apps.run(apps.manage);}}>前往应用库</button>}
+    </div>
+    <label>点击项目名时<select disabled={saving} aria-label="项目默认应用" value={id} onChange={e=>{const value=e.target.value;setId(value);if(value&&!links.includes(value))setLinks([...links,value]);}}>
+      <option value="">进入项目</option>
       {apps.list.map(app=><option key={app.id} value={app.id}>打开 {app.name}</option>)}
     </select></label>
-    <p>应用会使用这个项目的文件夹，单独保存聊天和界面状态。点击项目旁的箭头仍可展开聊天。</p>
+    <p>取消关联会保留应用、项目对话和文件。</p>
     {error&&<p role="alert">{error}</p>}
     <div className="button-row"><button className="secondary" disabled={saving} onClick={onClose}>取消</button>
       <button className="primary" disabled={saving} onClick={()=>void save()}>保存</button></div>
@@ -88,6 +103,7 @@ export function AppDialogs(){
   const [entry,setEntry]=useState<AppPreview>();
   const close=()=>{setEntry(undefined);setDialog(null);};
   if(!dialog)return null;
+  if(dialog.kind==='link')return <LinkProject app={dialog.app} project={dialog.project} onClose={close}/>;
   if(dialog.kind==='project')return <ProjectAppDialog project={dialog.project} onClose={close}/>;
   const {app,kind}=dialog;
   if(kind!=='versions')return <AppNameDialog title={kind==='copy'?'另存为新应用':'重命名应用'}
@@ -141,7 +157,7 @@ export function AppLibrary({query}:{query:string}){
         <option value="home">聊天首页</option><option value="last">上次使用的应用</option>
         {apps.list.map(app=><option key={app.id} value={app.id}>{app.name}</option>)}
       </select></label>}
-    {!apps.list.length&&!query&&<p className="muted">在创造模式中设计一个工作台，保存后就能从左侧栏打开。</p>}
+    {!apps.list.length&&!query&&<p className="muted">在创造模式里设计应用，保存后可以独立使用，也可以关联到项目。</p>}
     {results.map(app=><section key={app.id} className="plugin-card saved-app-card">
       <div className="plugin-icon"><PanelsTopLeft size={21}/></div><div>
         <h3>{app.name}<small>{app.pinned?'已置顶 · ':''}{app.versions.length} 个版本</small></h3>

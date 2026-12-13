@@ -45,7 +45,8 @@ type Ask = { title: string; detail: string; choices: string[]; resolve: (index: 
 import {useWorkbench} from '../host/Host';
 import {resolveTaskNotice} from '../host/taskNotices';
 import {useHostField, useSessionField} from '../host/context';
-export default function BuiltinWorkbench() {
+import {ProjectPage} from './ProjectPage';
+export default function BuiltinWorkbench({embedded=false}:{embedded?:boolean}) {
   const account=useEnterpriseAccount();
   const apps=useApps();
   const {
@@ -130,7 +131,7 @@ export default function BuiltinWorkbench() {
   const historyPanel = useRef<HTMLDivElement>(null);
   const hasMessages = messages.length > 0 || Boolean(current?.has_more || current?.has_newer);
   const home = !hasMessages && !creationOpen;
-  const personalHome = home && !current?.meta.team_space_required && current?.meta.workspace_source !== 'team_space';
+  const personalHome = !embedded&&home && !current?.meta.team_space_required && current?.meta.workspace_source !== 'team_space';
   useEffect(() => {
     if (!personalHome || route !== 'chat') host.set('home:open', false);
   }, [personalHome, route, host]);
@@ -304,15 +305,22 @@ const fileTools = editor && current && <>{editor.file.payload.untitled?<input cl
     ...(showingDiff ? [['刷新变更', RefreshCw, () => refreshChanges()]] : [['重新载入文件', RefreshCw, reloadFile]]) as MenuAction[],
   ]} error={error}/></>;
 
-return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
-    {sidebar && <Sidebar
-      chooseApp={creationOpen||!apps.list.length?undefined:project=>apps.setDialog({kind:'project',project})}
+return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`}>
+    {sidebar&&!embedded&&!creationOpen && <Sidebar
+      chooseApp={project=>apps.setDialog({kind:'project',project})}
       projectApp={creationOpen?undefined:project=>{
         const app=apps.defaultApp(project);
-        return app&&{name:app.name,open:()=>void apps.run(()=>apps.open(app,project))};
+        return {name:app?.name||'',open:()=>void apps.run(()=>apps.enterProject(project))};
       }}
-      apps={!creationOpen && registry.inventory.apps?.length ? <SidebarApps/> : undefined} confirm={confirm} account={account} conversations={conversations} supplemental={sidebarConversations} layout={sidebarLayout} toolsRef={sidebarTools} onLayoutAction={changeSidebar} onError={error} projects={settings?.projects || []} selected={current?.id || ''} route={route} running={runningConversations}
-      onSelect={id => void switchConversation(id)} onNew={async (workspace, groupId) => {await newConversation(workspace, undefined, groupId).catch(failure => error(failure.message));}}
+      apps={apps.list.some(app=>app.pinned) ? <SidebarApps/> : undefined} confirm={confirm} account={account} conversations={conversations} supplemental={sidebarConversations} layout={sidebarLayout} toolsRef={sidebarTools} onLayoutAction={changeSidebar} onError={error} projects={settings?.projects || []} selected={current?.id || ''} route={route} running={runningConversations}
+      onSelect={id => {
+        const row=conversations.find(chat=>chat.id===id)||sidebarConversations.find(chat=>chat.id===id);
+        if(row?.meta.workbench_app_id)void apps.run(()=>apps.selectChat(row));else void switchConversation(id);
+      }} onNew={async (workspace, groupId) => {
+        const project=workspace&&settings?.projects.find(p=>pathKey(p.path)===pathKey(workspace));
+        if(project&&!groupId)await apps.newChat(project);
+        else await newConversation(workspace, undefined, groupId).catch(failure => error(failure.message));
+      }}
       onUpdateDetails={() => void openSettings('update')} onRoute={next => void goRoute(next)} onProject={() => void addProject()}
       onProjectAction={(action, project) => void projectAction(action, project)} onAction={(action, item) => void conversationAction(action, item)} onMore={moreConversations} hasMore={hasMoreConversations}/>}
     <main style={{'--workspace-width': (workspaceView.width || 46) + '%'} as React.CSSProperties} className={`main-shell ${route === 'chat' && workspaceOpen ? 'chat-workspace' : ''} ${workspaceExpanded && route === 'chat' ? 'workspace-expanded' : ''}`}><header className="app-header"><div className="header-title">{route !== 'chat' && <button className="back-link" onClick={() => void goRoute('chat')}><ArrowLeft size={16}/>返回聊天</button>}
@@ -379,9 +387,8 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
             else if(remaining<el.clientHeight*.6 && current?.has_newer)void pageHistory('newer');
           }
         }}>
-          {!hasMessages ? <div className="welcome">{personalHome ? <HomeWorkspace/> : home ? <h2>今天，想一起完成什么？</h2> : <>
-            <div className="welcome-eyebrow">先试一版，满意再用</div><h2>哪件事想做得更顺手？</h2>
-            <p>说说遇到的麻烦，或在「探索方案」里用一张表试试。</p>
+          {!hasMessages ? <div className="welcome">{embedded?<h2>{apps.activeProject?.name||apps.active?.name}</h2>:personalHome ? <HomeWorkspace/> : home ? <h2>今天，想一起完成什么？</h2> : <>
+            <h2>想做个什么？</h2>
           </>}</div> : <div className="messages">
 {current?.has_more && <button className="load-history" disabled={olderLoading} onClick={() => void loadOlder()}>{olderLoading ? <LoaderCircle size={14} className="spin"/> : <ChevronDown size={14}/>}更早的消息</button>}
 {groups.map((group,index) => { const message = group.messages[0]; return <WindowRow key={cid+':'+group.id} id={message.id}
@@ -431,7 +438,7 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
             home={home}
             selectModel={async id => {await preferences({selected_model_id: id}); setSettings(await call('settings.select_model', {model_id: id}));}}
             permission={async enabled => {setSettings(await call('settings.permission', {enabled}));}}/>
-          {home && <HomeComposerFooter key={current?.id} conversation={current} projects={settings?.projects || []}
+          {home && !embedded && <HomeComposerFooter key={current?.id} conversation={current} projects={settings?.projects || []}
             disabled={!settings || active || sending || drafts.needsRecovery(selectedId.current)}
             selectProject={async project => {await newConversation(project?.path, selectedId.current);}}
             onOpenChange={setProjectMenuOpen} createProject={() => addProject()}
@@ -467,7 +474,7 @@ return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
           </div>
         </FileToolbarProvider>}/></PluginSlot>}
 
-      </div> : <Suspense fallback={<div className="loading"><LoaderCircle className="spin"/>正在载入…</div>}><Management returnToChat={()=>void goRoute('chat')} key={route} route={route} settings={settings} updateSettings={setSettings} openConversation={(id,fromHistory) => void switchConversation(id,undefined,fromHistory)} onError={error} confirm={confirm} registerLeave={registerLeave}
+      </div> : route==='project'&&apps.pageProject?<ProjectPage key={apps.pageProject.path} project={apps.pageProject}/> : <Suspense fallback={<div className="loading"><LoaderCircle className="spin"/>正在载入…</div>}><Management returnToChat={()=>void goRoute('chat')} key={route} route={route} settings={settings} updateSettings={setSettings} openConversation={(id,fromHistory) => void switchConversation(id,undefined,fromHistory)} onError={error} confirm={confirm} registerLeave={registerLeave}
         onReference={addLibraryReference} useEnterpriseCapability={useEnterpriseCapability} openEnterpriseAccount={() => goRoute('enterprise')}/></Suspense>}
       </PluginSlot>
     </main>

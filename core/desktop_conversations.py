@@ -11,6 +11,7 @@ from datetime import datetime
 from math import ceil
 import logging
 import os
+import re
 from pathlib import Path
 import threading
 import time
@@ -26,10 +27,37 @@ PREFERENCE_KEYS = frozenset({"selected_model_id", "selected_skill_names", "conve
     "workflow_mode", "office_output_profile", "office_conversion_target", "office_source_files", "office_template_file"})
 
 
+def _project_path(meta):
+    if meta.get("team_space_required") or meta.get("workspace_source") == "team_space":
+        return None
+    return meta.get("workbench_project_path") or (None if meta.get("workspace_source") == "chat"
+        else meta.get("workspace_dir") or meta.get("workspace_path"))
+
+
+def _workbench_chat(meta):
+    return not (meta.get("archived") or meta.get("creation_session") or meta.get("team_space_required")
+                or meta.get("workspace_source") == "team_space"
+                or meta.get("sidebar_visibility") in ("schedule_only", "workspace_only"))
+
+
+def _app_id(params):
+    value = params.get("workbench_app_id")
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", value):
+        raise ValueError("请选择有效的应用。")
+    return value
+
+
+def _independent_chat(meta, cid, app_id, legacy_id):
+    # Older app versions only recorded the last independent chat in the library.
+    owner = meta.get("workbench_app_id")
+    return (_workbench_chat(meta) and meta.get("workspace_source") == "chat" and not _project_path(meta)
+            and (owner == app_id if owner else cid == legacy_id))
+
+
 class ConversationActions:
     methods = frozenset({"project.list", "project.save", "project.edit", "project.folder", "project.archive", "project.restore", "conversation.search",
         "conversation.pin", "conversation.restore", "conversation.delete", "conversation.preferences", "conversation.export",
-        "conversation.reference", "conversation.branch", "conversation.side_open", "conversation.side_list", "conversation.location", "history.prepare", "history.edit", "history.delete", "history.undo",
+        "conversation.reference", "conversation.branch", "conversation.side_open", "conversation.side_list", "conversation.location", "conversation.scope_list", "conversation.move_to_project", "history.prepare", "history.edit", "history.delete", "history.undo",
         "agent.list", "agent.get", "agent.send", "agent.stop", "agent.resume", "conversation.workspace", "task.inspect", "task.output", "task.context", "visualization.get", "visualization.state"})
 
     def __init__(self, service):
@@ -379,17 +407,74 @@ class ConversationActions:
             log.warning("project_folder_failed error_type=%s", type(failure).__name__)
             raise
 
+    def scope_list(self, p):
+        project = self.service.sidebar.find_project(p["project_path"]) if p.get("project_path") else None
+        if p.get("project_path") and (not project or project.get("archived") or project.get("hidden")):
+            raise ValueError("请先恢复或重新选择项目。")
+        key = self.config._project_key
+        if project:
+            paths = {key(path) for path in (project_paths(project) if p.get("include_previous") else [project["path"]])}
+        else:
+            app_id = _app_id(p)
+        rows = []
+        for row in self.storage.list_conversation_summaries(sidebar_only=True):
+            meta = row["meta"]
+            if project:
+                path = _project_path(meta)
+                if not path or key(path) not in paths or not _workbench_chat(meta):
+                    continue
+            elif not _independent_chat(meta, row["id"], app_id, p.get("legacy_id")):
+                continue
+            rows.append(row)
+        return [row for row in self.store.summarize_conversations(rows)
+                if row["has_content"] or p.get("include_empty")]
+
+    def move_to_project(self, p):
+        ids = p.get("conversation_ids")
+        if not isinstance(ids, list) or not ids or not all(isinstance(cid, str) and cid for cid in ids):
+            raise ValueError("请选择要移入的对话。")
+        ids = list(dict.fromkeys(ids))
+        app_id = _app_id(p)
+        log.info("app_chat_move_start app=%s count=%d", app_id, len(ids))
+        with self.service.lock:
+            project = self.service.sidebar.find_project(p.get("project_path")) if p.get("project_path") else None
+            if not project or project.get("archived") or project.get("hidden"):
+                raise ValueError("请选择可用的项目。")
+            for cid in ids:
+                self.idle(cid)
+            with self.storage._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                for cid in ids:
+                    row = db.execute("SELECT meta FROM conversations WHERE id=?", (cid,)).fetchone()
+                    if not row or not _independent_chat(json.loads(row["meta"]), cid, app_id, p.get("legacy_id")):
+                        raise ValueError("对话归属已变化，本次未移动任何对话。请重新选择。")
+                    # Change membership only. Paths, drafts and historical file references stay valid.
+                    db.execute("""UPDATE conversations SET meta=json_set(meta,'$.workbench_project_path',?,
+                                  '$.workbench_app_id',?) WHERE id=?""", (project["path"], app_id, cid))
+        log.info("app_chat_move_complete app=%s count=%d", app_id, len(ids))
+        self.service.publish({"event": "conversation_list_changed"})
+        return {"moved": len(ids)}
+
     def dispatch(self, method, p):
+        if method == "conversation.scope_list":
+            return self.scope_list(p)
+        if method == "conversation.move_to_project":
+            try:
+                return self.move_to_project(p)
+            except Exception as exc:
+                log.warning("app_chat_move_failed error=%s", type(exc).__name__)
+                raise
         cid = str(p.get("conversation_id") or "")
         if method == "conversation.side_list":
             return self.side_list(cid)
         if method == "conversation.location":
             meta = self.record(cid)["meta"]
             result = {"owner_conversation_id":meta.get("owner_conversation_id"), "archived":bool(meta.get("archived"))}
+            path = _project_path(meta)
+            result.update(independent=bool(_workbench_chat(meta) and not path and meta.get("workspace_source") == "chat"),
+                          workbench_app_id=meta.get("workbench_app_id"))
             if p.get("project_path"):
-                path = meta.get("workspace_dir") or meta.get("workspace_path")
-                result["in_project"] = bool(path and not meta.get("team_space_required") and not meta.get("creation_session")
-                    and meta.get("workspace_source") not in ("chat", "team_space")
+                result["in_project"] = bool(path and _workbench_chat(meta)
                     and self.config._project_key(path) == self.config._project_key(p["project_path"]))
             return result
         if method == "conversation.side_open":
@@ -462,9 +547,8 @@ class ConversationActions:
             if matched_paths:
                 for record in self.storage.list_conversation_summaries():
                     meta = record["meta"]
-                    path = meta.get("workspace_dir") or meta.get("workspace_path")
-                    if (path and not meta.get("team_space_required") and meta.get("workspace_source") not in {"chat", "team_space"}
-                            and self.config._project_key(path) in matched_paths):
+                    path = _project_path(meta)
+                    if path and self.config._project_key(path) in matched_paths:
                         identities.append(record["id"])
             records = self.storage.list_conversation_summaries(conversation_ids=identities)
             order = {cid: idx for idx, cid in enumerate(dict.fromkeys(identities))}
@@ -799,6 +883,8 @@ class ConversationRuntime:
                     root.mkdir(parents=True, exist_ok=True)
                 meta = {"workspace_dir": str(root), "workspace_path": str(root),
                         "workspace_source": "project" if selected else "chat", "desktop": True}
+                if "workbench_app_id" in p:
+                    meta["workbench_app_id"] = _app_id(p)
                 scheduled = p.get("scheduled_run")
                 if scheduled:
                     meta.update(sidebar_visibility="schedule_only", automation_initial_run_id=scheduled["run_id"],

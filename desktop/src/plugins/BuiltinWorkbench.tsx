@@ -308,10 +308,10 @@ const fileTools = editor && current && <>{editor.file.payload.untitled?<input cl
 return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`}>
     {sidebar&&!embedded&&!creationOpen && <Sidebar
       chooseApp={project=>apps.setDialog({kind:'project',project})}
-      projectApp={creationOpen?undefined:project=>{
-        const app=apps.defaultApp(project);
-        return {name:app?.name||'',open:()=>void apps.run(()=>apps.enterProject(project))};
-      }}
+      projectApp={project=>({
+        defaultName:apps.defaultApp(project)?.name, linked:apps.linked(project).length>0,
+        open:()=>void apps.run(()=>apps.enterProject(project)),
+      })}
       apps={apps.list.some(app=>app.pinned) ? <SidebarApps/> : undefined} confirm={confirm} account={account} conversations={conversations} supplemental={sidebarConversations} layout={sidebarLayout} toolsRef={sidebarTools} onLayoutAction={changeSidebar} onError={error} projects={settings?.projects || []} selected={current?.id || ''} route={route} running={runningConversations}
       onSelect={id => {
         const row=conversations.find(chat=>chat.id===id)||sidebarConversations.find(chat=>chat.id===id);

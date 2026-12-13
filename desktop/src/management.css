@@ -31,7 +31,7 @@
 body{font-family:var(--font-family);font-size:calc(14px * var(--font-scale))}
 .sidebar-destinations{display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:10px 0;border-top:1px solid var(--line)}
 .sidebar-destinations button{padding:9px 10px;border-radius:7px;justify-content:flex-start;font-size:13px;min-width:0}
-.history-select,.project-heading>button:first-child{font-size:13px}.history-select{min-height:38px}
+.history-select,.project-heading>button.project-enter{font-size:13px}.history-select{min-height:38px}
 .management-layout{display:flex;flex:1;min-height:0;min-width:0;overflow:hidden}
 .management-nav{width:185px;min-width:160px;padding:24px 13px;overflow:auto;border-right:1px solid var(--line)}
 .management-nav button{width:100%;padding:11px 13px;margin:2px 0;border-radius:7px;justify-content:flex-start;font-size:13px}

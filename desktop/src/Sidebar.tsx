@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type Ref} from 'react';
-import {Archive, BookOpen, Check, ChevronDown, ChevronUp, ChevronRight, Folder, FolderOpen, LoaderCircle, MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, Plus, Sparkles, SquarePen, Star, Trash2, Undo2, Users, X} from 'lucide-react';
+import {Archive, BookOpen, Check, ChevronDown, ChevronUp, ChevronRight, Folder, FolderKanban, FolderOpen, LoaderCircle, MessageSquare, MoreHorizontal, PanelsTopLeft, Pencil, Pin, PinOff, Plus, Sparkles, SquarePen, Star, Trash2, Undo2, Users, X} from 'lucide-react';
 import type {Conversation, ProjectAction, ProjectRecord, SidebarGroup, SidebarEntry, SidebarLayout, SidebarMethod} from './types';
 import {useHost, useHostField} from './host/context';
 import type {UpdateState} from './host/updates';
@@ -14,7 +14,7 @@ type Project = ProjectRecord & {sessions: Conversation[]; groupId?: string; pinn
 type Item = {kind: 'chat'; chat: Conversation} | {kind: 'project'; project: Project};
 type Props = {
   apps?: React.ReactNode;
-  projectApp?:(project:ProjectRecord)=>{name:string;open:()=>void}|undefined;
+  projectApp?:(project:ProjectRecord)=>{defaultName?:string;linked:boolean;open:()=>void};
   chooseApp?:(project:ProjectRecord)=>void;
   account:SidebarIdentity;
   conversations: Conversation[];
@@ -395,30 +395,37 @@ export default function Sidebar(props: Props) {
   function projectRow(project: Project) {
     const item = {kind: 'project', project} as const, entry = entryOf(item), key = entryKey(entry);
     const chats = archive ? project.sessions : project.sessions.filter(inProject);
-    const open = expanded[key] ?? chats.some(chat => chat.id === props.selected);
-    const workbench=archive?undefined:props.projectApp?.(project);
+    const open = chats.length > 0 && (expanded[key] ?? chats.some(chat => chat.id === props.selected));
+    const workbench = archive ? undefined : props.projectApp?.(project);
+    const canToggle = workbench && chats.length > 0;
+    const Icon = workbench?.defaultName ? PanelsTopLeft : workbench?.linked ? FolderKanban : open ? FolderOpen : Folder;
+    const icon = <Icon size={16} className={workbench?.linked ? 'project-linked' : undefined} aria-hidden="true"/>;
+    const destination = workbench?.defaultName ? '打开默认应用「' + workbench.defaultName + '」' : workbench?.linked ? '进入项目查看关联应用' : '';
+    const dragProject = (event: React.PointerEvent<HTMLButtonElement>) => {
+      if (groups.length && !archive) drag.press(event, {entry, label: project.name});
+    };
     const newChatLabel = '在「' + project.name + '」中新建聊天';
     return <section className="project-group" key={key}>
       <div className="project-heading" onContextMenu={event => selectMenu(event, item, true)}
         data-drag-source={drag.dragging && entryKey(drag.dragging.entry) === key ? '' : undefined}>
-        <button title={project.name + '\n' + project.path+(workbench?.name?'\n打开 '+workbench.name:'')} aria-expanded={workbench?undefined:open} onClick={() => workbench?workbench.open():setOpen(key,!open)}
-          onPointerDown={event => {if (groups.length && !archive) drag.press(event, {entry, label: project.name});}}>
-          {open ? <FolderOpen size={15}/> : <Folder size={15}/>}<span>{project.name}</span>
+        {canToggle && <button className="project-toggle" title={open?'收起项目聊天':'展开项目聊天'}
+          aria-label={(open?'收起':'展开')+'「'+project.name+'」的聊天'} aria-expanded={open}
+          onPointerDown={dragProject} onClick={()=>setOpen(key,!open)}>
+          {icon}{open ? <ChevronUp size={15}/> : <ChevronDown size={15}/>}
+        </button>}
+        <button className="project-enter" title={[project.name,project.path,destination].filter(Boolean).join('\n')}
+          aria-description={destination || undefined} aria-expanded={workbench?undefined:open} onClick={() => workbench?workbench.open():setOpen(key,!open)}
+          onPointerDown={dragProject}>
+          {!canToggle && icon}<span>{project.name}</span>
           {!open && chats.some(hasCompletion) && <CompletionDot/>}
         </button>
-        {workbench&&<button className="icon-button" title={open?'收起项目聊天':'展开项目聊天'} aria-expanded={open}
-          onClick={()=>setOpen(key,!open)}>{open?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>}
         {more(item, project.name + ' 项目操作')}
         {!archive && <button className="project-new-chat icon-button" title={newChatLabel} aria-label={newChatLabel}
           disabled={Boolean(startingProject)} aria-busy={startingProject === key || undefined} onClick={() => void startProjectChat(project, key)}>
           {startingProject === key ? <LoaderCircle size={15} className="spin"/> : <SquarePen size={15}/>}
         </button>}
       </div>
-      {open && <div className="project-conversations">
-        {chats.slice(0, limit).map(chatRow)}
-        {!archive && !project.sessions.length && <button className="sidebar-empty" disabled={Boolean(startingProject)}
-          onClick={() => void startProjectChat(project, key)}>在项目中新建聊天</button>}
-      </div>}
+      {open && <div className="project-conversations">{chats.slice(0, limit).map(chatRow)}</div>}
     </section>;
   }
   function toggleArchive() {
@@ -557,7 +564,7 @@ export default function Sidebar(props: Props) {
       onMove={id => closeAction(() => void move(menuEntry, id, true))} onNew={() => beginGroup(menuEntry)} onClose={() => setMenu(null)}
       first={menuProject ? <>
         <button role="menuitem" onClick={() => closeAction(() => props.onProjectAction('open_folder', menuProject))}><FolderOpen size={15}/>在资源管理器中打开</button>
-        {!archive&&props.chooseApp&&<button role="menuitem" onClick={()=>closeAction(()=>props.chooseApp!(menuProject))}><Sparkles size={15}/>关联应用</button>}
+        {!archive&&props.chooseApp&&<button role="menuitem" onClick={()=>closeAction(()=>props.chooseApp!(menuProject))}><PanelsTopLeft size={15}/>关联应用</button>}
         <button role="menuitem" onClick={() => closeAction(() => props.onProjectAction('edit', menuProject))}><Pencil size={15}/>编辑项目</button>
         {!archive && <>
           <div className="sidebar-menu-separator" role="separator"/>

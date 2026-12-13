@@ -72,6 +72,17 @@
 .sidebar-group-form .icon-button {width: 26px; height: 29px; flex-shrink: 0}
 .sidebar-group-form p {margin: 5px 3px; overflow-wrap: anywhere}
 .sidebar .project-heading {border-radius: 7px}
+.sidebar .project-heading svg {flex: none}
+.sidebar .project-linked {color: var(--link)}
+.sidebar .project-toggle {flex: none; width: 26px; height: 30px; padding: 0; border-radius: 6px}
+.sidebar .project-toggle + .project-enter {padding-inline-start: 0}
+@media not (pointer: coarse) {
+  .sidebar .project-toggle > svg:last-child {display: none}
+  .sidebar .project-heading:is(:hover, :has(:focus-visible)) .project-toggle > svg:first-child {display: none}
+  .sidebar .project-heading:is(:hover, :has(:focus-visible)) .project-toggle > svg:last-child {display: block}
+}
+.sidebar .project-toggle:hover {background: var(--bg)}
+.sidebar .project-heading > button:focus-visible {outline-offset: -2px}
 .sidebar .project-heading:hover,
 .sidebar :is(.project-heading, .history-row, .sidebar-group-heading):has([data-sidebar-more][aria-expanded="true"]) {background: var(--hover)}
 .sidebar .project-new-chat {opacity: 0; flex-shrink: 0}
@@ -79,7 +90,7 @@
 .sidebar .project-heading:has([data-sidebar-more][aria-expanded="true"]) > .project-new-chat,
 .sidebar .project-new-chat[aria-busy="true"],
 .sidebar .row-more[aria-expanded="true"] {opacity: 1}
-.sidebar :is(.history-select, .project-heading > button:first-child) {user-select: none}
+.sidebar :is(.history-select, .project-enter) {user-select: none}
 .sidebar-context-menu {width: 184px; max-width: calc(100vw - 12px); max-height: calc(100vh - 14px); overflow: auto}
 .sidebar-context-menu:has(.sidebar-menu-separator) {width: 208px}
 .sidebar-menu-separator {height: 1px; margin: 4px 6px; background: var(--line)}
@@ -134,6 +145,8 @@
 .project-dialog-actions {justify-content: flex-end; margin-top: 20px}
 @media (pointer: coarse) {
   .sidebar :is(.row-more, .project-new-chat) {opacity: 1}
+  .sidebar .project-toggle {width: 34px; gap: 1px}
+  .sidebar .project-heading > .project-enter:first-child {padding-inline-start: 13px}
 }
 
 .sidebar-utilities {border-top:1px solid var(--line);padding-top:8px;display:flex;align-items:center;flex:none}

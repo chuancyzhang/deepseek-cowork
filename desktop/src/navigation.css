@@ -24,7 +24,7 @@ html[data-theme="dark"] .brand-label .brand-dark{display:block}
 .app-shell .sidebar .new-chat{border:0;box-shadow:none;background:transparent;min-height:36px;padding:8px 5px;margin-bottom:12px;flex-shrink:0;font-size:calc(14px * var(--font-scale,1))}
 .app-shell .sidebar .new-chat:hover{background:var(--hover)}
 .app-shell .sidebar .sidebar-section{letter-spacing:0;margin-bottom:6px;font-size:12px}
-.app-shell .sidebar .project-heading>button:first-child{padding-block:8px}
+.app-shell .sidebar .project-heading>button.project-enter{padding-block:8px}
 .app-shell .sidebar .history-select{padding-block:9px}
 
 .native-dialog.global-search{width:680px;max-width:calc(100vw - 40px);max-height:calc(100vh - 96px);padding:0;overflow:hidden;display:flex;flex-direction:column;border-radius:calc(12px * var(--radius-scale,1));font-family:var(--font-family);color:var(--text);background:var(--bg)}

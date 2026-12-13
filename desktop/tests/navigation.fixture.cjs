@@ -1011,7 +1011,7 @@ async function checkSidebar() {
   await fill('.sidebar-group-form input','产品研发');
   await read('document.querySelector(".sidebar-group-form").requestSubmit()');
   await until('document.querySelector(".sidebar-user-group")?.textContent.includes("cross-platform-cowork")');
-  await dragSidebar('.project-heading > button:first-child','客户资料');
+  await dragSidebar('.project-heading > .project-enter','客户资料');
   await until('document.querySelector(".sidebar-user-group")?.textContent.includes("客户资料")');
   await dragSidebar('.history-select > span','检查文件预览问题');
   await until('document.querySelector(".sidebar-user-group")?.textContent.includes("检查文件预览问题")');

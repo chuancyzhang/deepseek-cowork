@@ -401,6 +401,7 @@ async function checkApplications(original){
   await snapshot('project-app-default');
   await read('document.querySelector("dialog[open] button.primary").click()');
   await until('!document.querySelector("dialog[open]")&&!!document.querySelector(".project-heading [title*=专注工作台]")');
+  assert.equal(await read('!!document.querySelector(".project-heading .project-toggle")'),false,'an empty project has no chats to expand');
   await click('市场研究');
   await until('document.querySelector(".active-workbench")?.textContent==="专注工作台"&&document.querySelector(".app-location")?.textContent==="市场研究"');
   const bound=(await library()).apps.find(a=>a.id===original.id);
@@ -448,8 +449,9 @@ async function checkApplications(original){
   await rpc('plugins.apps_change',{action:'unlink',id:original.id,project:otherProject});
   await click('退出创造');
   await until('document.querySelector("[aria-label=消息输入]")?.value==="未发送的首页草稿"');
-  await read('document.querySelector(".project-heading [title=展开项目聊天]")?.click()');
+  await click('展开项目聊天');
   await until('!!document.querySelector(".project-conversations .history-select [aria-label=设计对话]")');
+  assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'未发送的首页草稿','expanding chats must not open the default app');
   assert.equal(await read('document.querySelector("[aria-label=最近]").textContent.includes("修改 · 专注工作台")'),false);
   await snapshot('project-design');
   await read('document.querySelector(".project-conversations .history-select [aria-label=设计对话]").closest("button").click()');
@@ -518,6 +520,12 @@ async function checkApplications(original){
   await read(openInterview);
   await until('document.querySelector(".app-chat-panel [aria-label=消息输入]")?.value==="本周客户访谈"');
   await click('项目');await until('!!document.querySelector(".project-app")');
+  await read('document.querySelector(".project-app:has([aria-label=默认应用]) [title$=操作]").click()');
+  await click('取消默认');
+  await until('!document.querySelector(".project-app [aria-label=默认应用]")');
+  await click('返回聊天');await until('!document.querySelector(".project-page")');
+  await click('市场研究');
+  await until('document.querySelectorAll(".project-app").length===2');
   await read('document.querySelector(".project-page-title [title=项目选项]").click()');
   await click('管理关联应用');
   await until('document.querySelectorAll(".project-links input:checked").length===2');

@@ -2,9 +2,9 @@ import {useSyncExternalStore} from 'react';
 import {useWorkbench} from '../host/Host';
 import {useHostField} from '../host/context';
 import {conversationAt} from '../host/conversations';
-import {appScope,pathKey,projectLayoutPath,chatWorkspace,appChatMatches} from '../projects';
+import {appScope,pathKey,projectLayoutPath,chatWorkspace,appChatMatches,projectPaths} from '../projects';
 import type {Conversation,Plugin,ProjectRecord} from '../types';
-import type {AppVersion,SavedApp} from './registry';
+import {appDesign,type AppVersion,type SavedApp} from './registry';
 
 const call=<T,>(method:string,params?:unknown)=>window.cowork.call<T>(method,params);
 export type SaveApp={target?:SavedApp;teamSource?:string;name?:string;designId?:string;open?:boolean};
@@ -21,6 +21,11 @@ export function useApps(){
   const active=apps.find(a=>a.id===registry.activeApp?.id);
   const activeProject=registry.activeProject;
   const projectKey=(project:ProjectRecord)=>pathKey(projectLayoutPath(project));
+  const designKey=(path?:string)=>{
+    if(!path)return undefined;
+    const project=c.settings?.projects.find(p=>projectPaths(p).some(folder=>pathKey(folder)===pathKey(path)));
+    return project?projectKey(project):pathKey(path);
+  };
   const defaultApp=(project:ProjectRecord)=>list.find(app=>app.id===registry.inventory.projectApps?.[projectKey(project)]);
   const linked=(project:ProjectRecord)=>{
     const key=projectKey(project),ids=registry.inventory.projectLinks?.[key]||[];
@@ -130,7 +135,7 @@ export function useApps(){
     requestAnimationFrame(()=>c.composer.current?.focus());
   }
   async function scopedChats(project?:ProjectRecord,app?:SavedApp){
-    const rows=await call<Conversation[]>('conversation.scope_list',{project_path:project?.path,include_previous:true,
+    const rows=await call<Conversation[]>('conversation.scope_list',{project_path:project?.path,include_previous:true,include_designs:!!project,
       workbench_app_id:app?.id,legacy_id:app?.chatId,include_empty:true});
     // Like the sidebar, count unsent drafts in the local journal without exporting them to plugins.
     return c.draftSummaries(rows);
@@ -144,7 +149,7 @@ export function useApps(){
       const rows=await scopedChats(project);
       if(from!==selectedId.current)return;
       if(!rows.some(row=>row.has_content!==false)){
-        const blank=rows.find(row=>!row.meta.workbench_app_id&&chatWorkspace(row)===pathKey(project.path)
+        const blank=rows.find(row=>!row.meta.creation_session&&!row.meta.workbench_app_id&&chatWorkspace(row)===pathKey(project.path)
           &&(row.meta.workspace_roots||[chatWorkspace(row)]).map(pathKey).join('\n')===(project.workspace_roots||[project.path]).map(pathKey).join('\n')
           &&!c.runningConversations.has(row.id)&&!c.drafts.recovery(row.id)?.pending);
         return newChat(project,undefined,blank?.id);
@@ -159,6 +164,15 @@ export function useApps(){
     return showProject(project);
   }
   async function selectChat(row:Conversation,project?:ProjectRecord){
+    if(row.meta.creation_session){
+      const from=selectedId.current;
+      await c.switchConversation(row.id);
+      if(selectedId.current!==row.id||!conversationAt(host,row.id)?.meta.creation_session)return;
+      if(row.meta.creation_app_id&&from&&from!==row.id)host.set(host.sessionKey('designReturn',row.id),from);
+      c.setCreationOpen(true);c.setCreationTab('design');
+      host.set(host.sessionKey('creationLayout',row.id),'split');
+      return;
+    }
     const path=chatWorkspace(row);
     const owner=project||c.settings?.projects.find(p=>pathKey(p.path)===path);
     const app=(owner?linked(owner):list).find(a=>a.id===row.meta.workbench_app_id);
@@ -172,37 +186,42 @@ export function useApps(){
     await back();
     if(await c.goRoute('capabilities'))host.set('management:tab:capabilities','apps');
   }
-  async function design(app?:SavedApp){
+  async function design(app?:SavedApp,project=activeProject){
+    const key=project&&projectKey(project);
+    const editingFrom=active&&active.id===app?.id?selectedId.current:undefined;
     await back();
     if(!await c.leaveManagement.current())return;
     const source=await c.ensureConversation();
     await c.saveDraft(source);await c.saveView(source);
-    let id=app?.designId;
+    let id=app&&appDesign(app,key)?.id;
     if(id){
-      const location=await call<{archived:boolean}>('conversation.location',{conversation_id:id});
-      if(location.archived)id=undefined;
+      const location=await call<{archived:boolean;creation_session?:boolean;design_project?:string}>('conversation.location',{conversation_id:id});
+      if(location.archived||!location.creation_session||designKey(location.design_project)!==key)id=undefined;
     }
     if(!id){
       const session=await call<{conversation_id:string}>('creation.prepare',{
-        conversation_id:source,new_design:true,app_id:app?.id,app_hash:app?.versions[0].hash,
+        conversation_id:editingFrom||source,new_design:true,app_id:app?.id,app_hash:app?.versions[0].hash,
+        project_path:project?.path,design_project:key,
       });
       id=session.conversation_id;
       if(app)await registry.refresh();
     }
     if(selectedId.current!==source)return;
     host.set(host.sessionKey('designReturn',id),source);
+    host.set(host.sessionKey('creationLayout',id),null);
     await switchTo(id);
     c.setCreationOpen(true);c.setCreationTab('design');c.setCreationScope('整个界面');
     await c.saveView(id);await c.refreshList();
   }
   async function save(plugin:Plugin,options:SaveApp){
     const {target,name,designId}=options;
+    const designProject=designId?designKey(conversationAt(host,designId)?.meta.workbench_project_path):undefined;
     const from=selectedId.current;
     let saved:SavedApp|undefined;
     try{
       await registry.apply(plugin,saves,async()=>{
         if(from!==selectedId.current)throw new Error('聊天已切换，请返回原设计重试。');
-        saved=await call<SavedApp>('plugins.apps_save',{token:plugin.token,id:target?.id,baseHash:target?.versions[0].hash,name,designId,teamSource:options.teamSource});
+        saved=await call<SavedApp>('plugins.apps_save',{token:plugin.token,id:target?.id,baseHash:target?.versions[0].hash,name,designId,designProject,teamSource:options.teamSource});
         const items=registry.inventory.apps||[];
         registry.updateLibrary({apps:target?items.map(app=>app.id===target.id?saved!:app):
           [saved,...items.map(a=>designId&&a.designId===designId?{...a,designId:undefined}:a)]});
@@ -223,5 +242,5 @@ export function useApps(){
       (startup===app.id?'启动时将回到聊天首页。':''),['取消','删除'])!==1)return;
     await change('delete',app.id);
   }
-  return {active,activeProject,projectKey,defaultApp,linked,newChat,scopedChats,showProject,enterProject,pageProject,selectChat,list,busy,startup,lastApp,run,change,open,back,recover,manage,design,save,preview,discard,copy,remove,dialog,setDialog};
+  return {active,activeProject,projectKey,designKey,defaultApp,linked,newChat,scopedChats,showProject,enterProject,pageProject,selectChat,list,busy,startup,lastApp,run,change,open,back,recover,manage,design,save,preview,discard,copy,remove,dialog,setDialog};
 }

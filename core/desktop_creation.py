@@ -6,7 +6,9 @@ import threading
 import time
 import uuid
 
+from core.desktop_conversations import _project_path
 from core.mode_plugins import CREATION, MODE_PLUGINS, mode_inventory, require_mode
+from core.sidebar_projects import project_layout_path
 
 log = logging.getLogger("desktop.creation")
 
@@ -101,14 +103,28 @@ class DesktopCreation:
         with s.lock:
             source = s.conversations.record(cid)
             restart = p.get("restart") is True
-            independent = p.get("new_design") is True
+            new_design = p.get("new_design") is True
+            if new_design and restart:
+                raise ValueError("请选择新建设计或重新开始。")
+            # A design owns its own workspace. Only the navigation entry belongs to the project.
+            project_path = None if new_design else _project_path(source["meta"])
+            if new_design and p.get("project_path"):
+                project = s.sidebar.find_project(p["project_path"])
+                if not project or project.get("archived") or project.get("hidden"):
+                    raise ValueError("项目不可用，请重新选择项目。")
+                key = s.config._project_key
+                if p.get("design_project") and key(p["design_project"]) != key(project_layout_path(project)):
+                    raise ValueError("设计所属项目已变化，请从项目重新打开应用。")
+                project_path = project["path"]
+            app_id = source["meta"].get("creation_app_id") if restart else p.get("app_id") if new_design else None
+            app_name = str(p.get("app_name") or "").strip()[:80] if app_id and not restart else ""
             if restart and not source["meta"].get("creation_session"):
                 raise ValueError("请打开要重新设计的创造会话。")
-            if source["meta"].get("creation_session") and not restart and not independent:
+            if source["meta"].get("creation_session") and not restart and not new_design:
                 design_id = cid
             else:
                 origin = source["meta"].get("creation_source_id") if restart else cid
-                design_id = None if restart or independent else source["meta"].get("creation_session_id")
+                design_id = None if restart or new_design else source["meta"].get("creation_session_id")
                 existing = s.storage.get_conversation_record(design_id) if design_id else None
                 if (not existing or existing["meta"].get("archived")
                         or not existing["meta"].get("creation_session")
@@ -116,9 +132,12 @@ class DesktopCreation:
                     design_id = uuid.uuid4().hex
                     root = (Path(s.config.get_chat_workspace_root()) / design_id).resolve()
                     root.mkdir(parents=True, exist_ok=True)
-                    s.storage.upsert_conversation(design_id, title="重新设计工作台" if restart else "设计我的工作台", meta={
+                    title = "重新设计工作台" if restart else "修改 · " + app_name if app_name else "设计我的工作台"
+                    s.storage.upsert_conversation(design_id, title=title, meta={
                         "workspace_dir": str(root), "workspace_path": str(root), "workspace_source": "chat",
                         "desktop": True, "creation_session": True, "creation_source_id": origin,
+                        **({"workbench_project_path": project_path} if project_path else {}),
+                        **({"creation_app_id": app_id} if app_id else {}),
                         **({"creation_previous_id": cid} if restart else {}),
                         "mode": "execution", "manual_title": True,
                         **{key: source["meta"][key] for key in ("selected_model_id", "reasoning_effort") if key in source["meta"]}})
@@ -139,9 +158,11 @@ class DesktopCreation:
                         s.store.put_state("view:" + design_id, {
                             "creationOpen": True, "creationTab": "idea", "workspace": {"creationPlan": initial},
                         })
-                    if not independent and (not restart or (origin and s.storage.get_conversation_record(origin))):
+                    # Restarting an app design must not replace the home chat's ordinary design pointer.
+                    if not new_design and not app_id and (not restart or (origin and s.storage.get_conversation_record(origin))):
                         s.storage.update_conversation_meta(origin, {"creation_session_id": design_id})
-                    log.info("creation_session_created source=%s session=%s restart=%s", cid, design_id, restart)
+                    log.info("creation_session_created source=%s session=%s restart=%s app=%s project=%s",
+                             cid, design_id, restart, bool(app_id), bool(project_path))
             return {"conversation_id": design_id, "workspace": str(s.workspace(design_id)),
                     "plugin": CREATION.id}
 

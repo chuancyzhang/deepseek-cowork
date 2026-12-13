@@ -111,11 +111,11 @@ class RuntimeLedger:
                     self.storage._invalidate_context_for_rewrite(db, cid, op["messages"])
                     db.execute("DELETE FROM messages WHERE conversation_id=?", (cid,))
                 else:
-                    # A task chat already has a name, possibly renamed by the
-                    # user. The worker's suggested title can be an attachment
-                    # preamble. Resolve it at commit time, including on replay.
+                    # Tasks and app edits already have names. Preserve those names
+                    # and user renames when committing a worker's suggested title.
                     named = db.execute("""SELECT title FROM conversations WHERE id=?
-                        AND json_extract(meta, '$.automation_task_id') IS NOT NULL""", (cid,)).fetchone()
+                        AND (json_extract(meta, '$.automation_task_id') IS NOT NULL
+                             OR json_extract(meta, '$.creation_app_id') IS NOT NULL)""", (cid,)).fetchone()
                     if named and named[0]:
                         title = named[0]
                     for identity in op.get("removed", []):

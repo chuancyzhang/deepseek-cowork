@@ -173,6 +173,7 @@ test('the app SDK keeps independent, moved and project chats in their current lo
   const rows=[
     ['first',local],['legacy',{workspace_source:'chat'}],['other',{...local,workbench_app_id:'app.second'}],
     ['moved',{...local,workbench_project_path:'/demo'}],['project',{workspace_source:'project',workspace_dir:'/demo'}],
+    ['project-design',{workspace_source:'chat',creation_session:true,creation_app_id:app.id,workbench_project_path:'/demo'}],
     ['design',{...local,creation_session:true}],['archived',{...local,archived:true}],
   ].map(([id,meta])=>({id,title:id,meta,display_title:'草稿 · private'}));
   globalThis.window={cowork:{call:async(method,p)=>{

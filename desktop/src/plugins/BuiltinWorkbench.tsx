@@ -315,7 +315,7 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
       apps={apps.list.some(app=>app.pinned) ? <SidebarApps/> : undefined} confirm={confirm} account={account} conversations={conversations} supplemental={sidebarConversations} layout={sidebarLayout} toolsRef={sidebarTools} onLayoutAction={changeSidebar} onError={error} projects={settings?.projects || []} selected={current?.id || ''} route={route} running={runningConversations}
       onSelect={id => {
         const row=conversations.find(chat=>chat.id===id)||sidebarConversations.find(chat=>chat.id===id);
-        if(row?.meta.workbench_app_id)void apps.run(()=>apps.selectChat(row));else void switchConversation(id);
+        if(row?.meta.workbench_app_id||row?.meta.creation_session)void apps.run(()=>apps.selectChat(row));else void switchConversation(id);
       }} onNew={async (workspace, groupId) => {
         const project=workspace&&settings?.projects.find(p=>pathKey(p.path)===pathKey(workspace));
         if(project&&!groupId)await apps.newChat(project);
@@ -434,7 +434,7 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
         <div className="composer-container">
 <DraftRecovery pending={drafts.needsRecovery(selectedId.current)} busy={sending} recover={retry => void recoverSend(retry)}/>
           {current?.meta.ppt_agent_mode && <p className="muted" role="status">PPT 助手已下线，历史与文件保留。后续消息将通过普通对话处理。</p>}
-          <Composer drafts={drafts} useAction={usePluginAction} modes={registry.inventory.modes} creation={creationOpen && Boolean(current?.meta.creation_session)} enterCreation={enterCreation} exitCreation={exitCreation} conversation={current} conversations={conversations} settings={settings} text={draft} setText={setDraft} attachments={attachments} setAttachments={setAttachments} skills={selectedSkills} active={active} sending={sending} textarea={composer} ensureConversation={ensureConversation} preferences={preferences} send={send} stop={stop} attach={attach} browseLibrary={browseLibrary} openFile={path => void openFile(path).catch(error)} route={async next => {if (next === 'settings') setSettingsTab('models'); await goRoute(next);}} error={error}
+          <Composer drafts={drafts} useAction={usePluginAction} modes={registry.inventory.modes} creation={creationOpen && Boolean(current?.meta.creation_session)} enterCreation={embedded&&apps.active?()=>apps.run(()=>apps.design(apps.active)):enterCreation} exitCreation={exitCreation} conversation={current} conversations={conversations} settings={settings} text={draft} setText={setDraft} attachments={attachments} setAttachments={setAttachments} skills={selectedSkills} active={active} sending={sending} textarea={composer} ensureConversation={ensureConversation} preferences={preferences} send={send} stop={stop} attach={attach} browseLibrary={browseLibrary} openFile={path => void openFile(path).catch(error)} route={async next => {if (next === 'settings') setSettingsTab('models'); await goRoute(next);}} error={error}
             home={home}
             selectModel={async id => {await preferences({selected_model_id: id}); setSettings(await call('settings.select_model', {model_id: id}));}}
             permission={async enabled => {setSettings(await call('settings.permission', {enabled}));}}/>

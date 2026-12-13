@@ -82,7 +82,7 @@ function organize(conversations: Conversation[], supplemental: Conversation[], c
     if (!key || chat.has_content === false) continue;
     let project = byWorkspace.get(key);
     if (!project && !chat.meta.archived) {
-      const path = chat.meta.workspace_dir || chat.meta.workspace_path;
+      const path = chat.meta.workbench_project_path || chat.meta.workspace_dir || chat.meta.workspace_path;
       project = add({path, name: projectLabel(path)});
     }
     project?.sessions.push(chat);
@@ -382,9 +382,11 @@ export default function Sidebar(props: Props) {
       <button className="history-select" title={group ? label + '\n' + group.name : label} aria-current={selected || undefined}
         onPointerDown={event => {if (groups.length && !archive) drag.press(event, {entry, label});}}
         onClick={() => props.onSelect(chat.id)}>
-        {props.running.has(chat.id) ? <LoaderCircle size={14} className="spin" aria-label="正在运行"/> : chat.meta.pinned && !archive ? <Pin size={14}/> : <MessageSquare size={14}/>}
+        {chat.meta.creation_session ? <Pencil size={14} aria-label="设计对话"/> :
+          props.running.has(chat.id) ? <LoaderCircle size={14} className="spin" aria-label="正在运行"/> : chat.meta.pinned && !archive ? <Pin size={14}/> : <MessageSquare size={14}/>}
         <span>{label}</span>
-        {hasCompletion(chat) ? <CompletionDot updated={time?.full}/> :
+        {chat.meta.creation_session&&props.running.has(chat.id)?<LoaderCircle size={14} className="spin" aria-label="正在运行"/>:
+          hasCompletion(chat) ? <CompletionDot updated={time?.full}/> :
           time && <time className="history-time" dateTime={time.iso} title={time.full} aria-label={'最近更新 ' + time.full}>{time.label}</time>}
       </button>
       {more(item, label + ' 聊天操作')}

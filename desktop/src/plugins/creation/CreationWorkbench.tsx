@@ -5,7 +5,7 @@ import {useHostField} from '../../host/context';
 import type {Plugin} from '../../types';
 import PluginManager from '../PluginManager';
 import {AppNameDialog} from '../AppLibrary';
-import {isWorkbenchApp} from '../registry';
+import {appDesign,isWorkbenchApp} from '../registry';
 import {useApps} from '../useApps';
 import {Appearance} from '../../management/Preferences';
 import {CandidateView, previewPages, WorkbenchPreview} from './WorkbenchPreview';
@@ -26,7 +26,10 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
   const cid = current!.id;
   const apps=useApps();
   const [copying,setCopying]=useState(false);
-  const editing=apps.list.find(a=>a.designId===cid);
+  const designKey=apps.designKey(current?.meta.workbench_project_path);
+  const editing=apps.list.find(a=>appDesign(a,designKey)?.id===cid);
+  const project=designKey?c.settings?.projects.find(p=>apps.projectKey(p)===designKey):undefined;
+  const title=[project?.name,editing?.name||'创造模式'].filter(Boolean).join(' / ');
   const [picking,setPicking] = useState(false);
   const [comparing,setComparing] = useState(false);
   const [busy,setBusy] = useState(false);
@@ -42,7 +45,7 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
   const [status,setStatus] = useState(defaultStatus);
   const [lastTheme,setLastTheme] = useHostField<string>('plugin-state:cowork.creation:previous-theme','');
   const [activeTheme,setActiveTheme] = useState('');
-  const [view,setView]=useState<'canvas'|'split'|'chat'|null>(null);
+  const [view,setView]=useHostField<'canvas'|'split'|'chat'|null>(c.host.sessionKey('creationLayout',cid),null);
   const [readFailure,setReadFailure]=useState('');
   const pending=useRef<Promise<void>|null>(null),again=useRef(false);
   const menu=useRef<HTMLDivElement>(null);
@@ -219,6 +222,10 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
   async function saveApp(open:boolean,copyName?:string){
     if(!plugin||!designingApp||!enabled())return;
     if(!copyName&&mismatch&&(await c.confirm('还有未通过的例子',mismatch+' 项检查不符合预期，仍要保存吗？',['返回','仍然保存'])!==1||!enabled()))return;
+    if(!copyName&&updateApp&&appDesign(updateApp,designKey)?.hash!==updateApp.versions[0].hash){
+      const choice=await c.confirm('这款应用已有其他更新','这份设计基于旧版。保存会更新所有使用此应用的项目。你也可以返回，选择「另存为新应用」。',['返回','仍然保存']);
+      if(choice!==1||!enabled())return;
+    }
     const exact=localPlugin||await call<Plugin>('creation.preview_use',{...session,hash:plugin.hash});
     try {
       await apps.save(exact,{open,name:copyName,target:copyName?undefined:updateApp,designId:copyName||localPlugin?undefined:cid});
@@ -345,7 +352,7 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
     <header className="creation-header">
       <div className="creation-identity">
         <button className="icon-button" aria-label="退出创造" title="退出创造" disabled={locked} onClick={()=>void perform(c.exitCreation)}><ArrowLeft size={17}/><span className="sr-only">退出创造</span></button>
-        <strong className={editing?'editing-app-name':undefined} title={editing?.name}>{editing?.name||'创造模式'}</strong>
+        <strong className={editing?'editing-app-name':undefined} title={title}>{title}</strong>
       </div>
       <nav className="creation-tabs" aria-label="创造工具类型">
         <button className="creation-panel-toggle" aria-pressed={layout!=='canvas'} aria-label="设计对话" title="设计对话" onClick={toggleChat}>

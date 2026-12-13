@@ -470,10 +470,21 @@ else {
       if (method === 'plugins.apps_save') return plugins.apps.save(params);
       if (method === 'plugins.apps_change') return plugins.apps.change(params);
       if (method === 'creation.prepare') {
-        const session = await backend.call('creation.open', params);
-        if (params.app_id && params.new_design === true) {
+        const editing=params.app_id && params.new_design===true;
+        let appName;
+        if(editing){
+          const state=await plugins.state(),app=state.apps.find(item=>item.id===params.app_id);
+          if(!app||app.versions[0].hash!==params.app_hash)throw Error('应用已变更，请重新打开设计。');
+          if(params.project_path||params.design_project){
+            if(!params.project_path||!state.projectLinks?.[params.design_project]?.includes(app.id))
+              throw Error('应用已不在这个项目中，请重新关联。');
+          }
+          appName=app.name;
+        }
+        const session = await backend.call('creation.open', {...params,app_name:appName});
+        if (editing) {
           await plugins.apps.seed(params.app_id,params.app_hash,session.workspace);
-          await plugins.apps.change({action:'design',id:params.app_id,hash:params.app_hash,designId:session.conversation_id});
+          await plugins.apps.change({action:'design',id:params.app_id,hash:params.app_hash,designId:session.conversation_id,project:params.design_project});
         }
         const reference = path.join(session.workspace, 'reference');
         await fs.mkdir(reference, {recursive:true});

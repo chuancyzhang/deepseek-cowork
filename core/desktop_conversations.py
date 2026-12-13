@@ -34,8 +34,8 @@ def _project_path(meta):
         else meta.get("workspace_dir") or meta.get("workspace_path"))
 
 
-def _workbench_chat(meta):
-    return not (meta.get("archived") or meta.get("creation_session") or meta.get("team_space_required")
+def _workbench_chat(meta, *, include_designs=False):
+    return not (meta.get("archived") or (meta.get("creation_session") and not include_designs) or meta.get("team_space_required")
                 or meta.get("workspace_source") == "team_space"
                 or meta.get("sidebar_visibility") in ("schedule_only", "workspace_only"))
 
@@ -421,7 +421,7 @@ class ConversationActions:
             meta = row["meta"]
             if project:
                 path = _project_path(meta)
-                if not path or key(path) not in paths or not _workbench_chat(meta):
+                if not path or key(path) not in paths or not _workbench_chat(meta, include_designs=p.get("include_designs") is True):
                     continue
             elif not _independent_chat(meta, row["id"], app_id, p.get("legacy_id")):
                 continue
@@ -473,6 +473,10 @@ class ConversationActions:
             path = _project_path(meta)
             result.update(independent=bool(_workbench_chat(meta) and not path and meta.get("workspace_source") == "chat"),
                           workbench_app_id=meta.get("workbench_app_id"))
+            if meta.get("creation_session"):
+                # Only host navigation uses these fields. Never treat design workspaces as app chats.
+                result["creation_session"] = True
+                result["design_project"] = path
             if p.get("project_path"):
                 result["in_project"] = bool(path and _workbench_chat(meta)
                     and self.config._project_key(path) == self.config._project_key(p["project_path"]))

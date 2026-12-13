@@ -3,7 +3,11 @@ import type {Extension,Plugin,ModePlugin,ProjectRecord} from '../types';
 import type {SaveCoordinator} from '../host/saveCoordinator';
 export type Contribution={plugin:Plugin;extension:Extension};
 export type AppVersion={hash:string;source:string;version:string;savedAt:number};
-export type SavedApp={id:string;name:string;versions:AppVersion[];pinned?:boolean;failure?:string;openedAt?:number;chatId?:string;projectChats?:Record<string,string>;teamSource?:string;designId?:string};
+export type SavedApp={id:string;name:string;versions:AppVersion[];pinned?:boolean;failure?:string;openedAt?:number;chatId?:string;projectChats?:Record<string,string>;teamSource?:string;designId?:string;designHash?:string;
+  projectDesigns?:Record<string,{id:string;hash:string}>};
+export function appDesign(app:SavedApp,projectKey?:string){
+  return projectKey?app.projectDesigns?.[projectKey]:app.designId?{id:app.designId,hash:app.designHash||app.versions[0].hash}:undefined;
+}
 export type AppLayout='focus'|'split'|'float';
 export type AppLibrary={apps:SavedApp[];startup:string;lastApp?:string;lastProject?:string;projectApps?:Record<string,string>;
   projectLinks?:Record<string,string[]>;workspaceLayouts?:Record<string,AppLayout[]>;arranged?:boolean};

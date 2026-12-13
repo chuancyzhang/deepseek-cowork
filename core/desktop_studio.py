@@ -231,6 +231,10 @@ class DesktopStudio:
             design = service.conversations.record(_required(p, "conversation_id", "来源对话"))["meta"]
             if not design.get("creation_session") or not design.get("creation_source_id"):
                 raise ValueError("请重新从来源项目进入创造模式。")
+            if design.get("workbench_project_path") or design.get("creation_app_id"):
+                # The return chat may belong to a different project, or to no project at all.
+                return {"id": p["conversation_id"], "meta": {k: design[k] for k in (
+                    "workspace_source", "workbench_project_path") if k in design}}
             meta = service.conversations.record(design["creation_source_id"])["meta"]
             return {"id": design["creation_source_id"], "meta": {k: meta[k] for k in (
                 "workspace_source", "workspace_dir", "workspace_path", "team_space_required") if k in meta}}

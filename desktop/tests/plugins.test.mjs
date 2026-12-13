@@ -146,6 +146,25 @@ test('apps with identical source have independent versions, designs, order and s
   assert.equal((await host.apps.preview({id:copy.id,hash:copy.versions[0].hash})).hash,copy.versions[0].hash);
 });
 
+test('design sessions are distinct per app location and survive edits from other projects',async t=>{
+  const {host,src,dir,create}=await appFixture(t);
+  const {id,versions}=await host.apps.save({token:(await host.preview(src)).token,designId:'solo'});
+  const hash=versions[0].hash,a=path.join(dir,'research'),b=path.join(dir,'content');
+  await assert.rejects(host.apps.change({action:'design',id,hash,designId:'bad',project:a}),/关联/);
+  for (const [project,designId] of [[a,'first'],[b,'second']]){
+    await host.apps.change({action:'link',id,project});
+    await host.apps.change({action:'design',id,hash,designId,project});
+  }
+  await fs.appendFile(path.join(src,'style.css'),'\\nbutton{padding:8px}');
+  const updated=await host.apps.save({id,token:(await host.preview(src)).token,baseHash:hash,designId:'first',designProject:a});
+  const app=(await create().state()).apps[0];
+  assert.equal(app.designId,'solo');
+  assert.equal(app.designHash,hash);
+  assert.deepEqual(app.projectDesigns,{[a]:{id:'first',hash:updated.versions[0].hash},[b]:{id:'second',hash}});
+  await host.apps.change({action:'unlink',project:a,id});
+  assert.equal((await create().state()).apps[0].projectDesigns[a].id,'first');
+});
+
 test('project applications keep independent chats and remove only the bindings on deletion',async t=>{
   const {host,src,dir,create}=await appFixture(t);
   const {id,versions}=await host.apps.save({token:(await host.preview(src)).token});

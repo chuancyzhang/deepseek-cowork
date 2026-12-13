@@ -20,6 +20,25 @@ function nameOf(value) {
   return value.trim();
 }
 
+// Project keys use the original project folder, which survives renames and directory changes.
+function rememberDesign(state,app,designId,project) {
+  if(project && (typeof project!=='string'||!path.isAbsolute(project)))throw Error('设计所属项目无效。');
+  for(const other of state.apps){
+    if(other.designId===designId){delete other.designId;delete other.designHash;}
+    for(const [key,entry] of Object.entries(other.projectDesigns||{})){
+      if(entry.id===designId)delete other.projectDesigns[key];
+    }
+  }
+  const hash=app.versions[0].hash;
+  if(project){
+    app.projectDesigns??={};
+    app.projectDesigns[project]={id:designId,hash};
+  }else{
+    app.designId=designId;
+    app.designHash=hash;
+  }
+}
+
 function rememberChat(app, chatId, scope) {
   if (!chatId) return;
   if (scope) {
@@ -182,7 +201,7 @@ class WorkbenchApps {
     }
   }
 
-  save({token,id,name,baseHash,designId,teamSource}) {
+  save({token,id,name,baseHash,designId,designProject,teamSource}) {
     return this.host.mutate(async state=>{
       const pkg = this.host.previews.get(token);
       if (!pkg || !isApp(pkg.manifest)) throw new Error('应用预览已过期，请重新预览。');
@@ -201,13 +220,13 @@ class WorkbenchApps {
       }
       if (!item) state.apps.unshift(app);
       if (app.versions[0]?.hash !== pkg.hash) {
+        if(!designId){
+          // Restoring an older release or installing an update starts from its files.
+          delete app.designId;delete app.designHash;delete app.projectDesigns;
+        }else if(app.designId)app.designHash??=app.versions[0].hash;
         app.versions = [stored,...app.versions.filter(v=>v.hash!==pkg.hash)];
-        delete app.designId;
       }
-      if (designId) {
-        for (const other of state.apps) if (other.designId === designId) delete other.designId;
-        app.designId = designId;
-      }
+      if (designId) rememberDesign(state,app,designId,designProject);
       if(teamSource)app.teamSource=teamSource;
       delete app.failure;
       await this.host.writeState(state);
@@ -266,7 +285,8 @@ class WorkbenchApps {
           }
           case 'design':
             if (app.versions[0].hash !== hash) throw new Error('应用已更新，请重新打开设计。');
-            app.designId = designId;
+            if(project&&!state.projectLinks?.[project]?.includes(id))throw Error('应用已不在这个项目中，请重新关联。');
+            rememberDesign(state,app,designId,project);
             break;
           case 'open':
             if (app.versions[0].hash !== hash) throw new Error('应用版本已改变，请重新打开。');

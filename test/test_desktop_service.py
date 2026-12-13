@@ -824,6 +824,47 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertIn(trial["conversation_id"], [c["id"] for c in self.client.call("conversation.list")])
         self.assertFalse(self.client.call("favorites.list")[0]["schedule"]["enabled"])
 
+    def test_project_design_threads_are_visible_only_in_host_history(self):
+        call = self.client.call
+        project = call("project.save", name="访谈项目")
+        other = call("project.save", name="调研")
+        start = call("conversation.create", project_path=other["path"])
+        with self.assertRaisesRegex(RuntimeError, "设计所属项目"):
+            call("creation.open", conversation_id=start["id"], new_design=True, app_id="app.study",
+                 project_path=project["path"], design_project=other["path"])
+        design = call("creation.open", conversation_id=start["id"], new_design=True, app_id="app.study",
+                      app_name="访谈排期", project_path=project["path"], design_project=project["path"])
+        cid = design["conversation_id"]
+        row = call("conversation.get", conversation_id=cid)
+        self.assertEqual(row["meta"]["workbench_project_path"], project["path"])
+        self.assertEqual(row["meta"]["workspace_source"], "chat")
+        self.assertNotEqual(row["meta"]["workspace_dir"], project["path"])
+        self.assertTrue(row["meta"]["creation_session"])
+        self.assertEqual(row["title"], "修改 · 访谈排期")
+        self.assertEqual(call("studio.origin", conversation_id=cid)["meta"]["workbench_project_path"], project["path"])
+        call("conversation.send", conversation_id=cid, request_id=uuid.uuid4().hex, message_id=uuid.uuid4().hex,
+             text="把标题改短", model_id=self.model_id, creation_scope="整个界面")
+        finished = self.client.wait_run(cid)
+        self.assertEqual(finished["run"]["status"], "completed")
+        self.assertEqual(finished["title"], row["title"])
+        self.assertFalse(call("conversation.location", conversation_id=cid, project_path=project["path"])["in_project"])
+        self.assertFalse(call("conversation.scope_list", project_path=project["path"], include_empty=True))
+        self.assertFalse(call("conversation.scope_list", workbench_app_id="app.study", include_empty=True))
+        self.assertFalse(call("conversation.scope_list", project_path=other["path"], include_designs=True))
+        self.assertEqual([r["id"] for r in call("conversation.scope_list", project_path=project["path"], include_designs=True)], [cid])
+        self.assertIn(cid, [r["id"] for r in call("conversation.search", query=project["name"])])
+        fresh = call("creation.open", conversation_id=cid, restart=True)["conversation_id"]
+        self.assertEqual(call("conversation.location", conversation_id=fresh)["design_project"], project["path"])
+        self.assertNotIn("creation_session_id", call("conversation.get", conversation_id=start["id"])["meta"])
+        solo = call("creation.open", conversation_id=start["id"], new_design=True, app_id="app.study")
+        self.assertIsNone(call("conversation.location", conversation_id=solo["conversation_id"])["design_project"])
+        self.assertEqual(call("studio.origin", conversation_id=solo["conversation_id"])["meta"], {"workspace_source": "chat"})
+        regular = call("creation.open", conversation_id=start["id"])
+        self.assertEqual(call("conversation.location", conversation_id=regular["conversation_id"])["design_project"], other["path"])
+        call("project.archive", path=project["path"])
+        with self.assertRaisesRegex(RuntimeError, "项目不可用"):
+            call("creation.open", conversation_id=start["id"], new_design=True, app_id="app.study", project_path=project["path"])
+
     def test_creation_sessions_preserve_source_and_enforce_mode_lifecycle(self):
         from core.chat_storage import ChatStorage
         from core.desktop_store import DesktopStore

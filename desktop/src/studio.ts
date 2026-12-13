@@ -19,7 +19,9 @@ export function useStudioModel(source?:string){
 
 export function useStudioScope(){
   const c=useWorkbench();
-  const origin=c.current?.meta.creation_source_id;
+  // Editing an app can start from its project page while the return chat belongs elsewhere.
+  const meta=c.current?.meta;
+  const origin=meta?.workbench_project_path||meta?.creation_app_id?undefined:meta?.creation_source_id;
   const [restored,setRestored]=useState<Conversation>();
   const cid=c.current?.id;
   const cached=origin ? conversationAt(c.host,origin)||c.sidebarConversations.find(v=>v.id===origin)||

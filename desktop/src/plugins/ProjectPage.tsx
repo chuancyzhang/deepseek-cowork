@@ -47,7 +47,7 @@ export function ProjectPage({project}:{project:ProjectRecord}){
           </button>
           <MoreActions label={app.name+' 操作'} error={c.error} actions={[
             [primary?'取消默认':'设为默认',House,()=>apps.change('project',primary?'':app.id,{project:key})],
-            ['继续设计',Pencil,()=>apps.design(app)],
+            ['继续设计',Pencil,()=>apps.run(()=>apps.design(app,project))],
             ['解除关联',Link2Off,async()=>{
               if(await c.confirm('解除与「'+app.name+'」的关联？','应用、对话和文件都会保留。',['取消','解除关联'])!==1)return;
               await apps.change('unlink',app.id,{project:key});
@@ -65,7 +65,7 @@ export function ProjectPage({project}:{project:ProjectRecord}){
       {results?.map(chat=>{
         const app=linked.find(item=>item.id===chat.meta.workbench_app_id);
         return <button className="project-thread" key={chat.id} disabled={apps.busy} onClick={()=>void apps.run(()=>apps.selectChat(chat,project))}>
-          {app?<PanelsTopLeft size={15}/>:<MessageSquare size={15}/>}
+          {chat.meta.creation_session?<Pencil size={15} aria-label="设计对话"/>:app?<PanelsTopLeft size={15}/>:<MessageSquare size={15}/>}
           <span>{chat.display_title||chat.title}</span>{app&&<small>{app.name}</small>}
           <time>{conversationTime(chat.updated_at)?.label}</time>
         </button>;

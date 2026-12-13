@@ -204,6 +204,7 @@ app.once('browser-window-created',(_event,win)=>{
 });
 async function checkModelRouting(cid){
   const received=[[],[]],servers=[];
+  let finishReview;
   try{
     const ids=[];
     for(const [i,provider] of ['A','B'].entries()){
@@ -217,6 +218,12 @@ async function checkModelRouting(cid){
         const chunk=(delta,finish_reason=null)=>'data: '+JSON.stringify({id:'routing',model:provider,
           choices:[{index:0,delta,finish_reason}]})+'\n\n';
         res.writeHead(200,{'Content-Type':'text/event-stream','Connection':'close'});
+        const latest=JSON.stringify(payload.messages.findLast(m=>m.role==='user')?.content || '');
+        if (latest.includes('review_draft')) {
+          res.write(chunk({content:latest.includes("kind='office'")?'正在核对文档材料':'正在核对技能步骤'}));
+          finishReview=()=>res.end(chunk({},'stop')+'data: [DONE]\n\n');
+          return;
+        }
         res.end(chunk({content})+chunk({},'stop')+'data: [DONE]\n\n');
       });
       await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -266,8 +273,51 @@ async function checkModelRouting(cid){
     const fromAnswer=(await rpc('favorites.list')).find(item=>item.name==='区域汇总');
     assert.equal(fromAnswer.model_id,ids[0]);
     assert.equal(fromAnswer.prompt,'按地区汇总，再检查是否有缺失地区。');
-    await rpc('conversation.preferences',{conversation_id:cid,value:{selected_model_id:ids[1]}});
     await click('关闭 区域汇总');
+    // Hold the provider open. A reload at the end of the turn would mask a missing request.
+    const aligned='Math.abs(document.querySelector(".workspace-bar").getBoundingClientRect().top-document.querySelector(".app-header").getBoundingClientRect().top)<1';
+    async function checkLocalWarning(){
+      // While the real run is open, an unrelated unplaceable event must still offer recovery.
+      window.setSize(960,760);window.webContents.setZoomFactor(1.25);
+      window.webContents.send('cowork:events',[{event:'runtime',conversation_id:cid,
+        data:{type:'content',source_message_id:'orphan',run_id:'absent-turn',delta:'不可拼入当前轮'}}]);
+      await until('!!document.querySelector(".conversation [role=alert]")');
+      assert.equal(await read(aligned),true);
+      assert.equal(await read('document.querySelector(".conversation [role=alert]").getBoundingClientRect().top>=document.querySelector(".app-header").getBoundingClientRect().bottom'),true);
+      assert.equal(await read('document.querySelector(".messages").innerText.includes("不可拼入当前轮")'),false);
+      await snapshot('review-warning');
+      const count=received[0].length;
+      await read('document.querySelector(".conversation [role=alert] button").click()');
+      await until('!document.querySelector(".conversation [role=alert]") && !!document.querySelector(".generation-task")');
+      assert.equal(received[0].length,count,'retry must reread the conversation without resubmitting');
+      window.setSize(1400,930);window.webContents.setZoomFactor(1);
+    }
+    for(const [action,request,progress] of [['生成文件','把本轮回答整理成Word 文档。','正在核对文档材料'],['做成技能','把本轮任务的做法整理成技能草稿。','正在核对技能步骤']]){
+      slowDesign=cid; // Let the first delta arrive before the history read returns.
+      await read('document.querySelector(".message-more>button").click()');
+      await click(action);
+      if(action==='生成文件')await click('Word 文档');
+      try {
+        await until('!!document.querySelector(".generation-task") && (document.querySelector(".messages").innerText.includes('+JSON.stringify(progress)+') || !!document.querySelector(".service-error"))');
+        assert.equal(await read(aligned),true,'workspace tabs must stay aligned while a review streams');
+        assert.equal(await read('!!document.querySelector(".service-error")'),false);
+        assert.equal(await read('document.querySelector(".messages").innerText.split('+JSON.stringify(request)+').length-1'),1);
+        assert.equal(await read('document.querySelectorAll(".generation-task").length'),1);
+        assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'保留原对话输入');
+        await snapshot(action==='生成文件'?'review-stream':'review-skill-stream');
+        if(action==='生成文件'){
+          await click('从此轮开侧边聊天');
+          await until('!!document.querySelector(".workspace .side-chat")');
+          assert.equal(await read(aligned),true);
+          assert.equal(await read('document.querySelectorAll(".generation-task").length'),1);
+          await snapshot('review-side-chat');
+          await click('关闭 新侧边聊天');await click('办公稿.docx');
+          await until('!!document.querySelector(".review-generating")');
+        }else await checkLocalWarning();
+      }finally{slowDesign='';finishReview?.();finishReview=undefined;}
+      await until('!document.querySelector(".generation-task") && !!document.querySelector(".review-workspace .inline-error")');
+    }
+    await rpc('conversation.preferences',{conversation_id:cid,value:{selected_model_id:ids[1]}});
     const task=await rpc('favorites.save',{value:{name:'试用路由',prompt:'仅汇总地区',model_id:ids[0],reusable:true,requires_files:true,
       schedule:{schedule_type:'daily',time_of_day:'09:00',enabled:false,prompt_mode:'custom',custom_prompt:'SCHEDULE-ONLY-B',model_id:ids[1]}}});
     const file=path.join(process.env.COWORK_APP_DATA_DIR,'routing.txt');

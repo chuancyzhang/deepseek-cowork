@@ -136,6 +136,12 @@ export default function BuiltinWorkbench({embedded=false}:{embedded?:boolean}) {
     if (!personalHome || route !== 'chat') host.set('home:open', false);
   }, [personalHome, route, host]);
   const chatVisible = !workspaceExpanded || workspaceView.selected === 'conversation';
+  const inChat = route === 'chat' && !loading && chatVisible;
+  const serviceAlert = serviceError && <div className="service-error" role="alert">
+    <strong>本地服务异常</strong><span>{serviceError}</span>
+    <button onClick={() => void call('app.reconnect').catch(failure => setServiceError(failure.message))}>重新连接</button>
+    <button onClick={() => void call('app.logs')}>查看诊断日志</button>
+  </div>;
   const usageAvailable = usageOpen && route === 'chat' && !loading && hasMessages;
   const showUsage = usageAvailable && chatVisible && !workspaceOpen;
   const closeHistory = useCallback((restoreFocus = false) => {
@@ -357,11 +363,16 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
         }}>{item.text || '查看提问'}</button>)}</div>
         {directory.before!=null && <button className="secondary" onClick={()=>void readDirectory(current!.id,directory.before!)}>更早的提问</button>}
       </section></div>}
-      {serviceError && <div className="service-error"><strong>本地服务异常</strong><span>{serviceError}</span><button onClick={() => void call('app.reconnect').catch(failure => setServiceError(failure.message))}>重新连接</button><button onClick={() => void call('app.logs')}>查看诊断日志</button></div>}
-      {!serviceError && route==='chat' && !loading && projectionError && <div className="service-error" role="alert"><span>{projectionError}</span><button onClick={() => {if(current)void loadConversation(current.id,true).catch(failure=>error(failure.message));}}>重试</button><button onClick={() => void call('app.logs')}>查看诊断日志</button></div>}
+      {!inChat && serviceAlert}
       <PluginSlot kind="page" target={route}>
       {loading ? <div className="loading"><LoaderCircle size={23} className="spin"/><p>正在打开你的工作台…</p></div> : route === 'chat' ? <div ref={layout} className={`work-layout ${workspaceOpen ? 'with-workspace' : ''} ${workspaceExpanded ? 'expanded' : ''}`}>
         <section className={`conversation ${hasMessages ? '' : 'home-conversation'} ${home ? 'workbench-home' : ''}`} style={chatVisible ? undefined : {display:'none'}}>
+        {inChat && serviceAlert}
+        {!serviceError && projectionError && <div className="service-error" role="alert">
+          <span>{projectionError}</span>
+          <button onClick={rowHandlers.retry}>重试</button>
+          <button onClick={() => void call('app.logs')}>查看诊断日志</button>
+        </div>}
         <div className={hasMessages ? 'chat-layout' : 'chat-empty-layout'}>
         {usageAvailable && settings && <div className="usage-dock" hidden={!showUsage}><Usage
           key={current?.id}

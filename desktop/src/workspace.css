@@ -115,6 +115,8 @@
 
 .code-editor{--code-keyword:#7046a2;--code-string:#356c35;--code-number:#92502c;--code-type:#086a7a}[data-theme=dark] .code-editor{--code-keyword:#c9a5ef;--code-string:#a9c98b;--code-number:#e2b080;--code-type:#82c6cf}
 
+.conversation > .service-error { flex:none; align-items:center; gap:4px 12px; padding:8px 16px; max-height:30%; overflow:auto; overflow-wrap:anywhere; }
+.conversation > .service-error button { color:var(--link); min-height:26px; }
 .chat-header-tools { display:flex; align-items:center; gap:3px; flex-shrink:0; }
 .chat-header-tools > button[aria-expanded=true] { color:var(--text); background:var(--soft); }
 .chat-header-tools > .usage-toolbar-button:has(.usage-toolbar-rate) { width:auto; padding-inline:7px; }

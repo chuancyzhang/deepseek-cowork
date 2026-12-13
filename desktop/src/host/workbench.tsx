@@ -5,7 +5,7 @@ import type {LibrarySelection} from '../management/libraryCatalog';
 import type {UsageView} from '../Usage';
 import {EventSelection,MessageProjection,mergeWindowEvents,isActive,mergeEvents,unwrapEvents,messageText,interactionRecords,type ProjectionIssue} from '../runtime';
 import {Drafts,type Draft} from '../drafts';
-import {reviewId, mergeReviews, type ReviewSummary} from '../reviews';
+import {activeReview, reviewId, mergeReviews, type ReviewSummary} from '../reviews';
 import {emptyPlan,noteVersion} from '../plugins/creation/designPlan';
 import {emptyWorkspace,type WorkspaceView} from '../Workspace';
 import {newSideTab,showSideTab} from '../sideChats';
@@ -50,6 +50,7 @@ export function useWorkbenchController() {
   const [creationScope, setCreationScope] = useSessionField('creationScope', '整个界面');
   const [loading, setLoading] = useHostField('loading', true);
   const [serviceError, setServiceError] = useHostField('serviceError', '');
+  const [syncingReview, setSyncingReview] = useState('');
   const [notice, setNotice] = useState<string | {text:string; conversationId:string}>('');
   useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(''), 6000); return () => clearTimeout(timer); }, [notice]);
   useEffect(() => { setNotice(''); }, [current?.id, route]);
@@ -761,6 +762,20 @@ export function useWorkbenchController() {
   useEffect(() => window.cowork.onEvents((batch: HostEvent[]) => {
     receiveEvents(host,batch);
     for (const event of batch) {
+      // Review generation submits through the service, bypassing send()'s history refresh.
+      // Read the accepted turn once, even if its workspace tab has already been closed.
+      if (event.event === 'runtime' && event.data?.type === 'turn_started' && event.run &&
+          event.conversation_id === selectedId.current && event.run_id === event.run.id) {
+        const chat = stateRef.current.current, run = event.run;
+        if (chat && !chat.has_newer && chat.run?.id === run.id && activeReview(chat.reviews || [],run,chat.id) &&
+            !chat.messages?.some(message=>message.id===run.message_id)) {
+          setSyncingReview(run.id);
+          void loadConversation(chat.id,true).catch(failure=>{
+            console.warn('review_turn_refresh_failed',chat.id,run.id,failure.name);
+            if (selectedId.current === chat.id) error(failure.message);
+          }).finally(()=>setSyncingReview(previous=>previous===run.id?'':previous));
+        }
+      }
       if (event.event === 'task_unread') host.set('task:unread', event.data);
       if (event.event === 'task_notification_open') void switchConversation(event.data.conversationId, event.data);
       if (event.event === 'runtime' && event.data?.type === 'interaction_finished' &&
@@ -1181,11 +1196,14 @@ export function useWorkbenchController() {
     const messages=projection.project(current?.render_messages || current?.messages || [], events, active ? current?.run?.id : undefined, issue=>projectionIssues.push(issue));
     return {messages,projectionIssues};
   }, [projection,current?.render_messages, current?.messages, events, active, current?.run?.id]);
-  const projectionDiagnostic=JSON.stringify(projectionIssues);
+  // Keep collecting live deltas while the snapshot is in flight. Report any
+  // remaining gap after it settles, and never defer an unrelated turn's error.
+  const projectionDiagnostic=JSON.stringify(projectionIssues.filter(issue=>
+    !syncingReview || issue.reason!=='missing_turn' || issue.runId!==syncingReview));
   useEffect(() => {
     if(projectionDiagnostic!=='[]')console.warn('message_projection_unplaced',JSON.stringify({conversation_id:current?.id,issues:JSON.parse(projectionDiagnostic)}));
   }, [current?.id,projectionDiagnostic]);
-  const projectionError=projectionIssues.length ? '部分执行过程暂时无法恢复到原位置，原始记录仍保留。请重试加载。' : '';
+  const projectionError=projectionDiagnostic!=='[]' ? '部分执行记录暂时无法显示，原始记录已保留。' : '';
   const questionSelection=useMemo(()=>new EventSelection(e=>e.type==='interaction_request' || e.type==='interaction_finished'
     || e.type==='tool_result' && e.data?.result_obj?.interaction_response),[current?.id]);
   const questionEvents=questionSelection.read(events);

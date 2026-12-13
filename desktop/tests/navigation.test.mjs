@@ -17,7 +17,13 @@ async function runFixture({longHistory=false,sidebarRunsOnly=false,enterpriseLog
     if(settingsOnly) env.COWORK_TEST_SETTINGS='1';
     if(projectFoldersOnly) env.COWORK_NAVIGATION_PROJECT_FOLDERS_ONLY='1';
     if(taskNoticesOnly) env.COWORK_TEST_TASK_NOTICES='1';
-    if(enterpriseLoginOnly) env.COWORK_NAVIGATION_ENTERPRISE_LOGIN_ONLY='1';
+    if(enterpriseLoginOnly){
+      env.COWORK_NAVIGATION_ENTERPRISE_LOGIN_ONLY='1';
+      const {PluginHost}=require('../electron/plugins.cjs');
+      const host=new PluginHost(data,path.resolve(directory,'../plugins/writing'));
+      const preview=await host.preview(path.resolve(directory,'../examples/workbench'));
+      await host.apps.save({token:preview.token});
+    }
     const child=spawn(require('electron'),[path.join(directory,'navigation.fixture.cjs')],{env,windowsHide:true,stdio:['ignore','pipe','pipe']});
     let output='';child.stdout.on('data',chunk=>output+=chunk);child.stderr.on('data',chunk=>output+=chunk);
     const code=await new Promise((resolve,reject)=>{child.on('exit',resolve);child.on('error',reject);});

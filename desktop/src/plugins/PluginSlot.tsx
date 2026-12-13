@@ -1,4 +1,5 @@
 import {useSyncExternalStore,type ReactNode} from 'react';
+import {appScope} from '../projects';
 import type {Extension} from '../types';
 import type {PluginScope} from '../host/sdk';
 import {useWorkbench} from '../host/Host';
@@ -15,7 +16,7 @@ export default function PluginSlot({kind,target,scope,children}:{kind:Extension[
   for(const item of proposed)if(!entries.has(`${item.plugin.id}/${item.plugin.hash}/${item.extension.id}`))entries.set(`${item.plugin.id}/${item.plugin.hash}/${item.extension.id}`,{item,active:false});
   return <div className="plugin-slot">
     {native&&<div className="plugin-native">{children}</div>}
-    {[...entries].map(([key,{item,active}])=><PluginFrame key={`${key}:${context.conversationId||''}:${context.filePath||''}:${context.tabId||''}`} plugin={item.plugin} extension={item.extension}
+    {[...entries].map(([key,{item,active}])=><PluginFrame key={`${key}:${kind==='workbench'?appScope(registry.activeProject):''}:${context.conversationId||''}:${context.filePath||''}:${context.tabId||''}`} plugin={item.plugin} extension={item.extension}
       scope={{...context,extensionId:item.extension.id}} mode={active?'active':'warm'} hidden={!active}
       readyKey={`${kind}:${target}:${context.conversationId||''}:${context.filePath||''}:${context.tabId||''}:${item.extension.id}`}/>)}
   </div>;

@@ -18,6 +18,7 @@
 .reusable-task .reusable-files>div:first-child {flex-wrap:wrap;justify-content:space-between}
 .reusable-task .reusable-files span {flex:1;min-width:0}
 .reusable-task .button-row {justify-content:flex-end;padding-top:4px;flex-wrap:wrap}
+.reusable-task .task-recipient {flex:1 1 132px;overflow-wrap:anywhere;text-align:left}
 .reusable-task .error-text {margin:0 0 4px;line-height:1.6}
 .reusable-task.trial-open {width:min(840px,calc(100% - 24px))}
 .reusable-task .trial-toolbar {display:flex;align-items:center;flex-wrap:wrap;gap:8px}

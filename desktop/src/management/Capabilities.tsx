@@ -188,6 +188,15 @@ function EnterpriseMcpCredential({item, saved}: {item: EnterpriseCapability; sav
   </div>;
 }
 
+function TaskModelOptions({models,id,inherit}:{models:Settings['models'];id?:string;inherit?:boolean}){
+  const choices=models.filter(model=>model.chat_supported!==false);
+  return <>
+    {inherit?<option value="">沿用任务模型</option>:!id&&<option value="">选择任务模型</option>}
+    {id&&!choices.some(m=>m.id===id)&&<option value={id} disabled>已不可用 · {id}</option>}
+    {choices.map(m=><option value={m.id} key={m.id}>{m.label}{m.configured===false?'（待配置）':''}</option>)}
+  </>;
+}
+
 function AutomationRow({item, busy, edit, act, onError, openConversation, confirm}: Props & {item: any; busy: boolean; edit: () => void; act: (method: string, params: any) => Promise<any>}) {
   const menu = useRef<HTMLDetailsElement>(null), schedule = item.schedule;
   const host = useHost();
@@ -210,6 +219,8 @@ function AutomationRow({item, busy, edit, act, onError, openConversation, confir
   return <article className="automation-row">
     <div className="automation-task"><button className="resource-title" onClick={edit}>{item.name}</button><p>{item.description || item.prompt || '打开后输入任务'}</p>
       {item.reusable && <small className="muted" title={item.workspace_dir}>{scope} · {item.requires_files ? '每次选择新文件' : '运行前确认做法'}</small>}
+      {item.model_id&&<small className="muted">任务模型 · {settings?.models.find(m=>m.id===item.model_id)?.label||'已不可用，请重新选择'}</small>}
+      {schedule?.model_id&&<small className="muted">计划模型 · {settings?.models.find(m=>m.id===schedule.model_id)?.label||'已不可用，请重新选择'}</small>}
       {item.configuration_issues?.map((issue: any, index: number) => <p className="error-text" key={index}>{issue.skill_name ? issue.skill_name + '：' : ''}{issue.reason}</p>)}
     </div>
     <div className="automation-time">{schedule ? <><span>{schedule.schedule_summary}</span><small>{schedule.enabled ? (schedule.next_run_at ? '下次 ' + new Date(schedule.next_run_at * 1000).toLocaleString('zh-CN', {timeZone: schedule.timezone === 'local' ? undefined : schedule.timezone}) : '已启用') : '计划已暂停'}</small><small>{schedule.timezone_label || schedule.timezone || '本机时区'}</small></> : <span className="muted">手动运行</span>}</div>
@@ -228,12 +239,12 @@ function AutomationRow({item, busy, edit, act, onError, openConversation, confir
 }
 
 function ItemEditor({ item, kind, onDirty, onError, confirm, back, refresh }: Props & { item: any; back: () => void; refresh: (item: any) => void }) {
+  const [settings] = useHostField<Settings | null>('settings', null);
   const initial = kind === 'mcp' ? { name: '', transport: 'stdio', command: '', args: [], url: '', enabled: true, ...item,
     _importJson: '', _connectionJson: JSON.stringify({ env: item.env || {}, headers: item.headers || {}, auth: item.auth || {} }, null, 2) }
-    : { name: '', description: '', prompt: '', skill_names: [], execution_mode: 'chat', workspace_dir: '', schedule: null, ...item };
+    : { name: '', description: '', prompt: '', skill_names: [], execution_mode: 'chat', workspace_dir: '', schedule: null, model_id:settings?.selected_model_id, ...item };
   const form = useFormDraft(kind + ':' + (item.id || 'new'), initial, onDirty, ['api_key', 'headers', 'env', 'auth', '_importJson', '_connectionJson']);
   const v = form.value, set = (key: string, value: any) => form.change({ ...v, [key]: value });
-  const [settings] = useHostField<Settings | null>('settings', null);
   const projects = settings?.projects.filter(project => !project.archived && !project.hidden) || [];
   const project = v.workspace_dir && projects.find(item => taskInProject(v,item));
   const [busy, setBusy] = useState(false), [failure, setFailure] = useState(''), [skills, setSkills] = useState<any[]>([]);
@@ -246,7 +257,7 @@ function ItemEditor({ item, kind, onDirty, onError, confirm, back, refresh }: Pr
     try {
       const latest = (await rpc<any[]>('favorites.list')).find(value => value.id === item.id);
       if (!latest) throw Error('任务已被删除，当前编辑仍保留；可复制内容后新建任务。');
-      const names: Record<string,string> = {name:'名称',description:'用途',prompt:'任务内容',skill_names:'技能',execution_mode:'执行位置',workspace_dir:'工作目录',schedule:'定时计划',requires_files:'新文件'};
+      const names: Record<string,string> = {name:'名称',description:'用途',prompt:'任务内容',skill_names:'技能',execution_mode:'执行位置',workspace_dir:'工作目录',schedule:'定时计划',model_id:'任务模型',requires_files:'新文件'};
       const conflicts = Object.keys(names).filter(key => !sameFormValue(v[key],form.saved[key]) && !sameFormValue(latest[key],form.saved[key]) && !sameFormValue(v[key],latest[key]));
       if (conflicts.length && await confirm('合并最新版本？', conflicts.map(key => names[key]).join('、') + '同时有其他修改。保留当前编辑会在这些部分使用你的内容，其余部分读取最新版本；核对后再保存。', ['继续编辑', '保留当前编辑并合并']) !== 1) return;
       refresh(latest); setFailure('');
@@ -271,6 +282,9 @@ function ItemEditor({ item, kind, onDirty, onError, confirm, back, refresh }: Pr
         {v.transport === 'stdio' ? <><Field label="程序"><input required value={v.command} onChange={e => set('command', e.target.value)}/></Field><Field label="启动参数" wide><textarea rows={3} placeholder="每行一个参数" value={v.args.join('\n')} onChange={e => set('args', e.target.value.split('\n'))}/></Field></> : <Field label="服务地址"><input type="url" required value={v.url} onChange={e => set('url', e.target.value)}/></Field>}
         <details className="wide"><summary>环境变量、请求头与认证</summary><textarea aria-label="连接配置 JSON" className="code-input" rows={10} value={v._connectionJson} onChange={e => set('_connectionJson', e.target.value)}/><small>敏感凭据只在当前应用内保留，未保存时退出应用需重新填写。</small></details>
       </> : <>
+        <Field label="任务模型" wide><select aria-label="任务模型" value={v.model_id||''} onChange={e=>set('model_id',e.target.value)}>
+          <TaskModelOptions models={settings?.models||[]} id={v.model_id}/>
+        </select></Field>
         <Field label={v.reusable ? '下次保留的做法' : '任务内容'} wide help={v.reusable ? '点任务行的「⋯ → 调整做法与版本」试用后再改。' : '只保存技能组合时可留空，打开后再输入任务。'}><textarea readOnly={!!v.reusable} rows={9} required={v.reusable || !v.skill_names.length} value={v.prompt} onChange={e => set('prompt', e.target.value)}/></Field>
         <details className="wide"><summary>指定可用技能 · {v.skill_names.length} 项</summary><div className="skill-picker">{skills.map(skill => <label key={skill.name} className={v.skill_names.includes(skill.name) ? 'selected' : ''}><input type="checkbox" checked={v.skill_names.includes(skill.name)} onChange={e => set('skill_names', e.target.checked ? [...v.skill_names, skill.name] : v.skill_names.filter((name: string) => name !== skill.name))}/><span>{skill.display_name || skill.name}</span></label>)}</div></details>
         {kind === 'favorites' && <>
@@ -296,6 +310,9 @@ function ItemEditor({ item, kind, onDirty, onError, confirm, back, refresh }: Pr
               </div>
               {schedule.schedule_type === 'weekly' && <div className="weekday-picker" role="group" aria-label="每周执行日期">{['一','二','三','四','五','六','日'].map((day, i) => <label key={day}><input type="checkbox" checked={(schedule.weekdays || [0]).includes(i)} onChange={e => setSchedule({ weekdays: e.target.checked ? [...(schedule.weekdays || [0]), i] : (schedule.weekdays || [0]).filter((n: number) => n !== i) })}/>周{day}</label>)}</div>}
               <details className="automation-timezone"><summary>{schedule.timezone === 'local' ? '本机时区' : schedule.timezone || '本机时区'}</summary><Field label="时区" help="填写 Asia/Shanghai 等时区名称；local 跟随本机。"><input required value={schedule.timezone || 'local'} onChange={e => setSchedule({timezone: e.target.value})}/></Field></details>
+              <Field label="计划模型"><select aria-label="计划模型" value={schedule.model_id||''} onChange={e=>setSchedule({model_id:e.target.value})}>
+                <TaskModelOptions models={settings?.models||[]} id={schedule.model_id} inherit/>
+              </select></Field>
               <div className="automation-prompt"><Field label="执行内容" help={v.requires_files ? '定时执行不能临时选文件，请单独填写计划内容和资料来源。' : undefined}><select value={schedule.prompt_mode || 'inherit'} onChange={e => setSchedule({prompt_mode: e.target.value})}><option value="inherit">使用上面的任务内容</option><option value="custom">单独填写计划内容</option></select></Field>
                 {schedule.prompt_mode === 'custom' && <textarea aria-label="计划专用内容" required rows={4} value={schedule.custom_prompt || ''} onChange={e => setSchedule({custom_prompt: e.target.value})}/>}
               </div>

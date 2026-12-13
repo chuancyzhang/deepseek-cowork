@@ -34,6 +34,9 @@ class PluginHost {
       }
     };
     await walk('');
+    return this.inspectFiles(files,real,cache);
+  }
+  inspectFiles(files,real,cache=false) {
     const manifest = JSON.parse(files.get('manifest.json')?.toString('utf8') || '{}');
     if (!validId.test(manifest.id) || ![1,2].includes(manifest.hostApi) || !/^\d+\.\d+\.\d+$/.test(manifest.version)) throw new Error('插件标识、版本或宿主接口版本无效。');
     const toolbarOnly = manifest.hostApi === 2 && Array.isArray(manifest.contributes) &&
@@ -72,6 +75,27 @@ class PluginHost {
     const plugin = {manifest,files,hash:digest.digest('hex'),source:real};
     if (cache) this.packages.set(plugin.hash,plugin);
     return plugin;
+  }
+  receivedPackage(entries) {
+    if(!Array.isArray(entries)||!entries.length||entries.length>512)throw Error('应用文件数量无效。');
+    const files=new Map(),names=new Set();
+    let total=0;
+    for(const entry of entries){
+      if(!Array.isArray(entry)||entry.length!==2)throw Error('应用文件格式无效。');
+      const [name,content]=entry;
+      if(typeof name!=='string'||name.length>1024||!mime[path.extname(name).toLowerCase()]||
+        name.split('/').some(part=>!part||part==='.'||part==='..'||/[\\:*?"<>|\x00-\x1F]|[. ]$/.test(part)||
+          /^(?:con|aux|nul|prn|com\d|lpt\d)(?:\.|$)/i.test(part))||names.has(name.toLowerCase())){
+        throw Error('应用包含无效或重复的文件名。');
+      }
+      names.add(name.toLowerCase());
+      if(typeof content!=='string')throw Error('应用文件内容无效。');
+      const bytes=Buffer.from(content,'base64');
+      total+=bytes.length;
+      if(bytes.length>4*1024*1024||total>16*1024*1024||bytes.toString('base64')!==content)throw Error('应用文件损坏或超过大小限制。');
+      files.set(name,bytes);
+    }
+    return this.inspectFiles(files,'',false);
   }
   retainPreview(snapshot) {
     const entry = this.previewPackages.get(snapshot.hash) || {snapshot, references:0};
@@ -204,7 +228,7 @@ class PluginHost {
     delete state.versions[id]; for (const [slot,refs] of Object.entries(state.selected)) state.selected[slot]=refs.filter(ref=>!ref.startsWith(id+'/'));
     await this.writeState(state); return this.list();
   }
-  async recover({appId,chatId}={}) {
+  async recover({appId,chatId,scope}={}) {
     const operation=this.serial.catch(()=>undefined).then(async()=>{
       let state;
       try {
@@ -220,7 +244,7 @@ class PluginHost {
         state={schemaVersion:2,versions:{},apps:Array.isArray(state?.apps)?state.apps:[]};
       }
       const active=state.apps.find(app=>app.id===appId);
-      if(active&&chatId)active.chatId=chatId;
+      if(active)this.apps.rememberChat(active,chatId,scope);
       state.selected={};state.startup='home';
       await this.writeState(state);
       console.info('plugins_recovered',state.apps.length);

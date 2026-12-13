@@ -385,7 +385,13 @@ class ConversationActions:
             return self.side_list(cid)
         if method == "conversation.location":
             meta = self.record(cid)["meta"]
-            return {"owner_conversation_id":meta.get("owner_conversation_id"), "archived":bool(meta.get("archived"))}
+            result = {"owner_conversation_id":meta.get("owner_conversation_id"), "archived":bool(meta.get("archived"))}
+            if p.get("project_path"):
+                path = meta.get("workspace_dir") or meta.get("workspace_path")
+                result["in_project"] = bool(path and not meta.get("team_space_required") and not meta.get("creation_session")
+                    and meta.get("workspace_source") not in ("chat", "team_space")
+                    and self.config._project_key(path) == self.config._project_key(p["project_path"]))
+            return result
         if method == "conversation.side_open":
             with self.service.lock:
                 return self.open_side(cid,p)

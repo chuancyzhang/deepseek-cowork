@@ -90,9 +90,13 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
 }) {
   const c = useOptionalWorkbench();
   const selected=useStudioModel(request.kind==='answer'?request.conversation_id:undefined);
-  const [{route,label}]=useState(selected);
+  const [source]=useState(selected);
   const [settings] = useHostField<Settings | null>('settings', null);
   const [current, setCurrent] = useState(task);
+  // An existing task owns its model, even when opened from a different chat.
+  const route=current?.model_id ? {model_id:current.model_id} : source.route;
+  const label=settings?.models.find(m=>m.id===route.model_id)?.label||
+    (current?.model_id&&settings?'模型不可用，请在「编辑任务」中重新选择':source.label);
   const [choices, setChoices] = useState(tasks);
   const [paths, setPaths] = useState<string[]>([]);
   const [future, setFuture] = useState(false);
@@ -143,7 +147,8 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
   const trialKey=JSON.stringify(inputs);
   const reviewed=trial?.key===trialKey ? trial : null;
   const saveCopy=fork||!current;
-  const ready = !busy && !!prompt && (saveCopy ? !!name && (!matches.length || !!duplicate) && (!local||!!targetProject)
+  const differentModel=duplicate?.model_id&&duplicate.model_id!==route.model_id;
+  const ready = !busy && !differentModel && !!prompt && (saveCopy ? !!name && (!matches.length || !!duplicate) && (!local||!!targetProject)
     : updating || !current?.requires_files || paths.length>0);
   const [projectOnly,setProjectOnly]=useState(false);
   const exampleScope=current?JSON.stringify(['run',(current.workspace_dir||projectOnly)?scopeKey:'',current.id]):'';
@@ -221,7 +226,7 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
       if(saveCopy || updating){
         const fields=updating?{id:previous!.id,revision:previous!.revision,prompt,
           ...(needsFiles!==!!previous!.requires_files?{requires_files:needsFiles}:{})}:{
-          name,prompt,reusable:true,requires_files:needsFiles,
+          name,prompt,reusable:true,requires_files:needsFiles,model_id:route.model_id,
           execution_mode:local?'workspace':'chat',workspace_dir:local?targetProject!.path:'',
           ...(fork && current?.skill_names?{skill_names:current.skill_names}:{}),
         };
@@ -231,7 +236,7 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
         return;
       }
       if(!target)return;
-      const input = {id:target.id, revision:target.revision, prompt, paths,
+      const input = {id:target.id, revision:target.revision, prompt, paths, model_id:route.model_id,
         project_path:!target.workspace_dir && project ? project.path : ''};
       const receipt = await rpc<{conversation_id:string; error?:string; status:string}>('favorites.reuse',
         {...input, request_id:requestId('run',input)});
@@ -316,6 +321,7 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
           {!!matches.length&&<div className="reusable-duplicate" role="status">
             <strong>{duplicate?'已有同名做法':'已有同名任务，请换个名称'}</strong>
             {duplicate&&<p>{duplicate.prompt}</p>}
+            {differentModel&&<p role="alert">已有做法使用另一模型。请另存一份，或先在「编辑任务」中更换模型。</p>}
             <button type="button" className="text-link" onClick={rename}>另存一份</button>
           </div>}
         </>}
@@ -353,7 +359,7 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
             {batchError&&<small role="status">{batchError}</small>}
           </>}</>}
         </details>
-        <small>试用只把做法、样例和所选文件的文字交给「{label}」。表格读取第一张表。不会调用工具、发消息或启动计划。</small>
+        <small>试用只读取做法、样例和所选文件的文字。表格读取第一张表。不会调用工具、发消息或启动计划。</small>
         {reviewed&&<section ref={resultRef} className="trial-result" aria-label="试用结果">
           <strong>只读试用 · {reviewed.source}</strong>
           <div>{reviewed.before&&<article><strong>原版</strong><p>{reviewed.before}</p></article>}
@@ -366,6 +372,7 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
         <button type="button" className="text-link" disabled={busy} onClick={()=>void refresh()}>读取最新版本并保留输入</button></div>}
       <div className="button-row">
         <button type="button" className="secondary" disabled={busy} onClick={()=>void cancel()}>取消</button>
+        <small title={label} className="task-recipient">试用和运行 · {label}</small>
         {(!updating||reviewed)&&<button type="button" className="secondary" disabled={busy||!prompt} onClick={()=>void inspect('trial')}>{reviewed?'重新试用':'只读试用'}</button>}
         <button type="submit" className="primary" disabled={!ready}>{busy&&<LoaderCircle className="spin" size={16}/>}
           {updating ? reviewed?'确认采用新版':'对比试用' : saveCopy?'保存做法':'开始运行'}</button>

@@ -188,7 +188,9 @@ async function checkModelRouting(cid){
         const parts=[];for await(const chunk of req)parts.push(chunk);
         const payload=JSON.parse(Buffer.concat(parts).toString());
         received[i].push(payload);
-        const content='按地区汇总';
+        const compare=JSON.stringify(payload.messages).includes('只读判断一条例子');
+        const content=compare?JSON.stringify({decision:JSON.stringify(payload.messages).includes('仅提醒华东')?'排除':'选入',
+          reason:JSON.stringify(payload.messages).includes('仅提醒华东')?'客户属于华南，不在华东范围内。':'新版覆盖华南客户。'}):'按地区汇总';
         const chunk=(delta,finish_reason=null)=>'data: '+JSON.stringify({id:'routing',model:provider,
           choices:[{index:0,delta,finish_reason}]})+'\n\n';
         res.writeHead(200,{'Content-Type':'text/event-stream','Connection':'close'});
@@ -225,7 +227,48 @@ async function checkModelRouting(cid){
     assert.equal(received[1].length,0);
     assert.equal(await read('document.querySelector("[aria-label=试用样例]").value'),'ROUTE-ONLY-A 虚构数据北区 42');
     await click('取消');await click('放弃编辑');
+    const task=await rpc('favorites.save',{value:{name:'试用路由',prompt:'仅汇总地区',model_id:ids[0],reusable:true,requires_files:true,
+      schedule:{schedule_type:'daily',time_of_day:'09:00',enabled:false,prompt_mode:'custom',custom_prompt:'SCHEDULE-ONLY-B',model_id:ids[1]}}});
+    const file=path.join(process.env.COWORK_APP_DATA_DIR,'routing.txt');
+    await fs.writeFile(file,'REPORT-ONLY-A');
+    const receipt=await rpc('favorites.reuse',{id:task.id,request_id:randomUUID(),revision:task.revision,model_id:ids[0],paths:[file],prompt:'OFFICIAL-ONLY-A'});
+    const completed=async receipt=>{
+      const conversation_id=receipt.conversation_id;
+      await until('window.cowork.call("conversation.get",{conversation_id:'+JSON.stringify(conversation_id)+'}).then(c=>c.run?.status==="completed")');
+      return (await rpc('conversation.get',{conversation_id})).meta.selected_model_id;
+    };
+    assert.equal(await completed(receipt),ids[0]);
+    assert.ok(received[0].some(r=>JSON.stringify(r.messages).includes('OFFICIAL-ONLY-A')));
+    assert.equal(received[1].length,0);
+    await until('window.cowork.call("favorites.history",{task_id:'+JSON.stringify(task.id)+'}).then(rows=>rows[0]?.status==="completed")');
+    const scheduled=await rpc('favorites.run',{id:task.id,request_id:randomUUID(),source:'schedule'});
+    assert.equal(await completed(scheduled),ids[1]);
+    assert.ok(received[1].some(r=>JSON.stringify(r.messages).includes('SCHEDULE-ONLY-B')));
+    assert.ok(received[1].every(r=>!JSON.stringify(r.messages).includes('ONLY-A')));
     console.log('MODEL_ROUTING_OK',received.map(rows=>rows.length));
+    await read('document.querySelector(".sidebar-apps [title=创建应用]").click()');
+    await until('!!document.querySelector(".creation-workbench")');
+    await tab('想法');await until('!!document.querySelector(".creation-notebook textarea")');
+    await field('.creation-notebook textarea','仅提醒华东客户');
+    await click('保存笔记版本');
+    await until('document.querySelector(".creation-notebook")?.textContent.includes("已保存")');
+    await field('.creation-notebook textarea','仅提醒华南客户');
+    await tab('验证');await click('添加例子');
+    await field('.creation-case textarea','客户甲属于华南');
+    await field('.creation-case input','华南客户应进入提醒名单');
+    await read('document.querySelector(".creation-notebook .studio-tip summary").click()');
+    await click('对照全部例子');
+    await until('document.querySelector(".creation-case")?.textContent.includes("规则对比 · 新增")');
+    await field('.creation-case select','例外');
+    await field('[aria-label=例外说明]','已经单独回访');
+    assert.equal(received[1].filter(r=>JSON.stringify(r.messages).includes('只读判断一条例子')).length,2);
+    assert.ok(received.flat().every(r=>!JSON.stringify(r.messages).includes('华南客户应进入提醒名单')));
+    await read('document.querySelector("[aria-label=例外说明]").scrollIntoView({block:"center"})');
+    await snapshot('rule-comparison');
+    await tab('想法');await tab('验证');
+    await until('document.querySelector("[aria-label=例外说明]")?.value==="已经单独回访"');
+    await click('退出创造');await until('!document.querySelector(".creation-workbench")');
+    await until('document.querySelector("[aria-label=消息输入]")?.value==="保留原对话输入"');
   }finally{servers.forEach(server=>server.close());}
 }
 async function checkApplications(original){
@@ -320,6 +363,35 @@ async function checkApplications(original){
   await rpc('themes.appearance',{value:{mode:'light',reading:{}}});
   await click('试跑已有候选');await click('保存并打开');
   await until('document.querySelector(".active-workbench")?.textContent==="周报助手"');
+  await click('Cowork');
+  await until('document.querySelector("[aria-label=消息输入]")?.value==="未发送的首页草稿"');
+
+  const project=await rpc('project.save',{name:'市场研究'});
+  window.webContents.send('cowork:events',[{event:'settings_changed'}]);
+  await until('!!document.querySelector(".project-heading [data-sidebar-more]")');
+  await read('document.querySelector(".project-heading [data-sidebar-more]").click()');
+  await click('项目默认应用');
+  await until('!!document.querySelector("select[aria-label=项目默认应用]")');
+  await field('select[aria-label=项目默认应用]',original.id);
+  await snapshot('project-app-default');
+  await read('document.querySelector("dialog[open] button.primary").click()');
+  await until('!!document.querySelector(".project-heading [title=展开项目聊天]")');
+  await click('市场研究');
+  await until('document.querySelector(".active-workbench")?.textContent==="市场研究 · 专注工作台"');
+  const bound=(await library()).apps.find(a=>a.id===original.id);
+  const scoped=Object.values(bound.projectChats)[0];
+  assert.notEqual(scoped,bound.chatId);
+  const inside=await rpc('conversation.location',{conversation_id:scoped,project_path:project.path});
+  assert.equal(inside.in_project,true);
+  await menu();await snapshot('project-app-menu');
+  await click('独立打开此应用');
+  await until('document.querySelector(".active-workbench")?.textContent==="专注工作台"');
+  assert.equal((await library()).apps.find(a=>a.id===original.id).chatId,bound.chatId);
+  await click('Cowork');
+  await until('document.querySelector("[aria-label=消息输入]")?.value==="未发送的首页草稿"');
+  await click('市场研究');
+  await until('document.querySelector(".active-workbench")?.textContent==="市场研究 · 专注工作台"');
+  assert.equal(await read('history.state.conversationId'),scoped);
   await click('Cowork');
   await until('document.querySelector("[aria-label=消息输入]")?.value==="未发送的首页草稿"');
 

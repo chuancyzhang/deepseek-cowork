@@ -146,6 +146,65 @@ test('apps with identical source have independent versions, designs, order and s
   assert.equal((await host.apps.preview({id:copy.id,hash:copy.versions[0].hash})).hash,copy.versions[0].hash);
 });
 
+test('project applications keep independent chats and remove only the bindings on deletion',async t=>{
+  const {host,src,dir,create}=await appFixture(t);
+  const {id,versions}=await host.apps.save({token:(await host.preview(src)).token});
+  const open={id,action:'open',hash:versions[0].hash};
+  await host.apps.change({...open,chatId:'independent'});
+  const a=path.join(dir,'sales'),b=path.join(dir,'engineering');
+  for(const [project,chatId] of [[a,'one'],[b,'two']]){
+    await host.apps.change({action:'project',project,id});
+    await host.apps.change({...open,project,chatId,scope:JSON.stringify([project])});
+  }
+  const state=await create().state();
+  assert.deepEqual(state.projectApps,{[a]:id,[b]:id});
+  assert.equal(state.apps[0].chatId,'independent');
+  assert.deepEqual(state.apps[0].projectChats,{[JSON.stringify([a])]:'one',[JSON.stringify([b])]:'two'});
+  assert.equal(state.lastProject,b);
+  assert.deepEqual((await host.apps.change({action:'project',project:b})).projectApps,{[a]:id});
+  assert.deepEqual((await host.apps.change({action:'delete',id})).projectApps,{});
+});
+
+test('shared snapshots exclude chat and project bindings and only update after a verified preview',async t=>{
+  const {host,src}=await appFixture(t),recipient=(await appFixture(t)).host;
+  const saved=await host.apps.save({token:(await host.preview(src)).token,designId:'SECRET-DESIGN'});
+  const id=saved.id,hash=saved.versions[0].hash;
+  await host.apps.change({id,hash,action:'open',chatId:'SECRET-CHAT',scope:'["SECRET-PROJECT"]'});
+  const link='team-item';
+  async function receive(hash){
+    const pack=await host.apps.transfer({id,hash}),temp=await recipient.apps.transfer();
+    try{
+      const data=await fs.readFile(pack.path);
+      assert.doesNotMatch(data.toString(),/SECRET-/);
+      await fs.writeFile(temp.path,data);
+      const info=pack.info,token=temp.token;
+      await assert.rejects(recipient.apps.receive({token,info:{...info,permissions:[]}}),/不一致/);
+      const plugin=await recipient.apps.receive({token,info});
+      assert.equal(plugin.hash,hash);
+      await fs.appendFile(temp.path,' ');
+      await assert.rejects(recipient.apps.receive({token,info}),/不一致/);
+      return plugin.token;
+    }finally{
+      await host.apps.release(pack.token);await recipient.apps.release(temp.token);
+      await assert.rejects(fs.stat(temp.path),{code:'ENOENT'});
+    }
+  }
+  const token=await receive(hash);
+  assert.equal((await recipient.inventory()).apps.length,0);
+  const copy=await recipient.apps.save({token,teamSource:link});
+  assert.equal(copy.teamSource,link);
+  assert.ok(!copy.chatId&&!copy.projectChats&&!copy.designId);
+  await fs.appendFile(path.join(src,'index.html'),'<!-- revised -->');
+  const next=await host.preview(src);
+  await host.apps.save({token:next.token,id,baseHash:hash});
+  const second=await receive(next.hash);
+  assert.equal((await recipient.inventory()).apps[0].versions[0].hash,hash);
+  const updated=await recipient.apps.save({id:copy.id,baseHash:hash,token:second,teamSource:link});
+  assert.deepEqual(updated.versions.map(v=>v.hash),[next.hash,hash]);
+  assert.throws(()=>recipient.receivedPackage([['../index.html','']]),/无效/);
+  assert.throws(()=>recipient.receivedPackage([['a.html',''],['A.html','']]),/重复/);
+});
+
 test('broken workbench does not prevent startup, home recovery or selecting a known-good version',async t=>{
   const {host,create,src}=await appFixture(t);
   const first=await host.apps.save({token:(await host.preview(src)).token});

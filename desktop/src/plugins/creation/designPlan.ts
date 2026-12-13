@@ -4,7 +4,10 @@ export type Decision = 'confirmed' | 'pending' | 'dropped';
 export type Requirement = {id:string; text:string; state:Decision};
 export type CheckResult = {target:string; method:'manual'|'click'; ok:boolean; detail:string};
 export type Practice = {instructions:string;output:string};
+type Verdict={decision:'选入'|'排除'|'待确认';reason:string};
+export type Comparison={original:string;updated:string;sample:string;before:Verdict;after:Verdict;choice?:'原版'|'新版'|'例外';note?:string};
 export type Example = {
+  comparison?:Comparison;
   practice?:Practice; oldPractice?:Practice;
   id:string; condition:string; expected:string; button?:string;
   result?:CheckResult; previous?:CheckResult;
@@ -46,6 +49,8 @@ export function designRequest(plan:DesignPlan, action:'outline'|'explore'|'combi
     for(const [i,view] of plan.study?.options.entries()||[]){
       if(selected.includes(i))lines.push('当前视图：'+view.title+'，用处：'+view.why+'，代价：'+view.cost);
     }
+    for(const example of plan.cases)if(example.condition.trim())lines.push('需要保留的检查：'+example.condition+'，期望：'+example.expected);
+    lines.push('每个建议说明会影响哪一步、如何用例子验证、出错时怎样恢复。先给建议，不直接改文件。');
     for(const tip of plan.outline?.advice||[])if(!plan.ignored?.includes(tip))lines.push('请核对这条建议：'+tip);
   }
   if (action==='combine') {
@@ -76,6 +81,29 @@ export function noteVersion({goal,rules,cases,directions,study,studyFile,studyCh
 export function practiceInstructions({goal,rules,directions}:DesignPlan) {
   return [goal,...rules.filter(r=>r.state==='confirmed').map(r=>r.text),
     ...directions?.filter(d=>d.selected).map(d=>d.text)||[]].map(t=>t.trim()).filter(Boolean).join('\n');
+}
+
+export function ruleImpact(change:Comparison) {
+  const a=change.before.decision,b=change.after.decision;
+  if(a==='待确认'||b==='待确认')return '待确认';
+  return a===b?'未变化':b==='选入'?'新增':'移除';
+}
+
+// Review the design only, leaving ordinary conversations untouched.
+export function reviewDesign(plan:DesignPlan) {
+  const tips:string[]=[];
+  const previous=plan.versions?.[0];
+  const selected=new Set(plan.directions?.filter(d=>d.selected).map(d=>d.text.trim()));
+  const lost=previous?.directions?.find(d=>d.selected&&d.text.trim()&&!selected.has(d.text.trim()));
+  if(lost&&plan.cases.some(e=>e.button?.trim())){
+    tips.push('已取消「'+lost.text.slice(0,36)+'」。检查原有操作是否还有入口，必要时可在「版本」找回笔记。');
+  }
+  if(previous&&plan.cases.length&&practiceInstructions(previous)!==practiceInstructions(plan)){
+    const affected=plan.cases.filter(e=>e.condition.trim()&&e.practice?.instructions!==practiceInstructions(plan)
+      &&e.comparison?.updated!==practiceInstructions(plan));
+    if(affected.length)tips.push('规则已调整，还有 '+affected.length+' 个例子待复查。先检查「'+affected[0].condition.slice(0,36)+'」。');
+  }
+  return tips;
 }
 
 // Workspace synchronization may rebuild every row while a check is running.

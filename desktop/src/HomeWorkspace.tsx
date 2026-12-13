@@ -9,6 +9,7 @@ import {openReusableTask, taskInProject, type ReusableTask, type TaskTemplate} f
 import {arrangements, homeChats, homeModules, homeScope, moveModule, original, presets, tones,
   type HomeLayout, type LayoutHistory, type ModuleId} from './homeLayout';
 import Dialog from './Dialog';
+import {useApps} from './plugins/useApps';
 import {ProjectBoard} from './ProjectBoard';
 import {exportTask, importTask} from './management/expertMethod';
 import './home.css';
@@ -286,8 +287,11 @@ function ScopedHome({scope,name,project}: ReturnType<typeof homeScope>) {
       rows:projects.filter(p=>!p.hidden&&!p.archived).map(p=>({title:p.name,run:()=>void c.newConversation(p.path,c.selectedId.current).catch(e=>c.error(e.message))}))},
   };
   const layout=history?.value[0]?.layout || original;
+  const apps=useApps(),projectApp=project&&apps.defaultApp(project);
   return <>
     <Layout layout={layout} name={name} blocks={blocks}/>
+    {project&&projectApp&&<div className="home-saved"><button disabled={apps.busy} onClick={()=>void apps.run(()=>apps.open(projectApp,project))}>
+      <ArrowUpRight size={14}/><span>打开 {projectApp.name}</span></button></div>}
     <ProjectBoard scope={scope}/>
     {history&&!layout.modules.length&&!layout.title&&layout.tone==='neutral'&&savedTasks.length>0&&<div className="home-saved">
       {savedTasks.slice(0,3).map(task=><button key={task.id} title={task.name} onClick={()=>openReusableTask(c.host,task,project)}>

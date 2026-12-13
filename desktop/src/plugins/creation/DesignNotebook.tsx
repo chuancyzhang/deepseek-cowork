@@ -5,7 +5,7 @@ import {Check, ChevronRight, LoaderCircle, Plus, RotateCcw, X} from 'lucide-reac
 import {useWorkbench} from '../../host/Host';
 import {messageText} from '../../runtime';
 import {practiceInstructions,designRequest, emptyPlan, noteVersion, sameExample, rememberResult, suggestions,
-  type CheckResult, type Decision, type DesignPlan, type Example} from './designPlan';
+  ruleImpact, type Comparison, type CheckResult, type Decision, type DesignPlan, type Example} from './designPlan';
 
 type Props = {
   extra:ReactNode; tab:string; target:string; previewHash?:string; busy:boolean; previousTheme:string;
@@ -27,18 +27,34 @@ export function DesignNotebook({extra,tab,target,previewHash,busy,previousTheme,
   const running=useRef<AbortController|null>(null);
   useEffect(()=>()=>running.current?.abort(),[]);
   const instructions=practiceInstructions(plan);
-  async function practice(items:Example[]){
+  const [baseline,setBaseline]=useState(()=>cases.find(row=>row.comparison?.updated===instructions)?.comparison?.original||'');
+  const choices=versions.map((v,i)=>({text:practiceInstructions(v),name:'笔记第 '+(versions.length-i)+' 版'}))
+    .filter((v,i,rows)=>v.text&&v.text!==instructions&&rows.findIndex(other=>other.text===v.text)===i);
+  const original=choices.find(v=>v.text===baseline)?.text||choices[0]?.text;
+  const modelId=c.current?.meta.selected_model_id||c.settings?.selected_model_id;
+  const applicable=(row:Example)=>row.comparison?.original===original&&row.comparison?.updated===instructions&&
+    row.comparison?.sample===row.condition?row.comparison:undefined;
+  const comparisons=cases.map(applicable).filter((x):x is Comparison=>!!x);
+  async function practice(items:Example[],compare=false){
     if(running.current||!instructions)return;
     const ctrl=running.current=new AbortController();
     setIssue('');
     try{
       for(const [i,item] of items.entries()){
-        setStep('正在试算例子 '+(i+1)+' / '+items.length+'…');
-        const result=await operation('studio.trial',{prompt:instructions,sample:item.condition,conversation_id:cid,model_id:c.current?.meta.selected_model_id||c.settings?.selected_model_id},undefined,ctrl.signal);
+        setStep((compare?'正在对照例子 ':'正在试算例子 ')+(i+1)+' / '+items.length+'…');
+        const result=await operation(compare?'studio.compare':'studio.trial',{prompt:instructions,sample:item.condition,
+          ...(compare?{original}:{}),conversation_id:cid,model_id:modelId},undefined,ctrl.signal);
         if(ctrl.signal.aborted||c.selectedId.current!==cid)return;
         const latest=c.host.get<WorkspaceView>(c.host.sessionKey('workspaceView',cid)).creationPlan;
         if(!latest||practiceInstructions(latest)!==instructions||!latest.cases.some(row=>sameExample(row,item)))
           throw Error('要求或例子已经修改，请按最新内容重新试算。');
+        if(compare){
+          if(!original||!latest.versions?.some(v=>practiceInstructions(v)===original))throw Error('原版已变化，请重新选择。');
+          const comparison:Comparison={...result,original,updated:instructions,sample:item.condition,
+            choice:applicable(item)?.choice,note:applicable(item)?.note};
+          c.changeWorkspace({creationPlan:{...latest,cases:latest.cases.map(row=>row.id===item.id?{...row,comparison}:row)}});
+          continue;
+        }
         c.changeWorkspace({creationPlan:{...latest,cases:latest.cases.map(row=>row.id===item.id?
           {...row,oldPractice:row.practice||row.oldPractice,practice:{instructions,output:result.after},
             previous:row.result||row.previous,result:undefined}:row)}});
@@ -77,7 +93,7 @@ export function DesignNotebook({extra,tab,target,previewHash,busy,previousTheme,
     </div>)}
   </div>;
   function changeCase(item:Example, fields:Partial<Example>) {
-    change({cases:cases.map(entry=>entry.id===item.id?{...entry,...fields,result:undefined,previous:undefined,practice:undefined,oldPractice:undefined}:entry)});
+    change({cases:cases.map(entry=>entry.id===item.id?{...entry,...fields,comparison:undefined,result:undefined,previous:undefined,practice:undefined,oldPractice:undefined}:entry)});
   }
   function mark(item:Example, ok:boolean) {
     const result:CheckResult={target,ok,method:'manual',detail:ok?'手动核对符合预期':'手动核对不符合预期'};
@@ -200,8 +216,22 @@ export function DesignNotebook({extra,tab,target,previewHash,busy,previousTheme,
           onClick={()=>void practice(cases)}>用当前做法试算全部例子</button>}
     </div>
     <small>只把目标、已确定的要求、选中的做法和例子条件交给模型。预期留给你核对。试算不会运行实际工具。</small>
+    <details className="studio-tip">
+      <summary>对比两版业务规则{comparisons.length?' · 已对照 '+comparisons.length+' / '+cases.length:''}</summary>
+      {original?<><p>适合判断哪些人入选或需要提醒。两版各试算一次，AI 给出理由，由你核对。使用「{c.settings?.models.find(m=>m.id===modelId)?.label||modelId}」。</p>
+        <div className="studio-row"><select disabled={!!step} aria-label="对比原版" value={original} onChange={e=>setBaseline(e.target.value)}>
+          {choices.map(v=><option key={v.name} value={v.text}>{v.name}</option>)}</select>
+          <button className="secondary" disabled={!!step||!instructions||busy||cases.some(x=>!x.condition.trim())} onClick={()=>void practice(cases,true)}>对照全部例子</button>
+        </div>
+        <details><summary>查看两版规则</summary><p className="preserve-lines">原版 · {original}</p><p className="preserve-lines">新版 · {instructions}</p></details>
+        {!!comparisons.length&&<p role="status">{['新增','移除','未变化','待确认'].map(k=>k+' '+comparisons.filter(v=>ruleImpact(v)===k).length).join(' · ')}</p>}
+      </>:<p>先在「想法」保存笔记版本，再调整规则，就可以用同一批例子看新增和移除的结果。</p>}
+    </details>
     {issue&&<p role="alert">{issue}</p>}</>}
     {cases.map((item,index)=>{
+      const comparison=applicable(item);
+      const decide=(fields:Partial<Comparison>)=>change({cases:cases.map(row=>row.id===item.id&&comparison?
+        {...row,comparison:{...comparison,...fields}}:row)});
       const complete=Boolean(item.expected.trim()&&item.condition.trim());
       const currentResult=item.result?.target===target?item.result:undefined;
       const previous=currentResult?item.previous:item.result;
@@ -212,6 +242,17 @@ export function DesignNotebook({extra,tab,target,previewHash,busy,previousTheme,
         <label>遇到什么情况<textarea rows={2} value={item.condition} placeholder="例如，客户每季度订货，上个月刚买过"
           onChange={e=>changeCase(item,{condition:e.target.value})}/></label>
         <label>希望看到什么<input value={item.expected} placeholder="例如，不提醒跟进" onChange={e=>changeCase(item,{expected:e.target.value})}/></label>
+        {comparison?<div className="studio-tip">
+          <strong>规则对比 · {ruleImpact(comparison)}</strong>
+          <p>原版 · {comparison.before.decision} · {comparison.before.reason}</p>
+          <p>新版 · {comparison.after.decision} · {comparison.after.reason}</p>
+          <label>我的判断（仅记录在例子里）<select disabled={!!step} value={comparison.choice||''}
+            onChange={e=>decide({choice:e.target.value as Comparison['choice'],note:e.target.value==='例外'?comparison.note:undefined})}>
+            <option value="">待核对</option><option>原版</option><option>新版</option><option>例外</option>
+          </select></label>
+          {comparison.choice==='例外'&&<input aria-label="例外说明" placeholder="为什么这次要单独处理" disabled={!!step} value={comparison.note||''} onChange={e=>decide({note:e.target.value})}/>}
+        </div>:item.comparison&&<details><summary>上次对照 · 规则已变化</summary>
+          <p>{item.comparison.before.reason} → {item.comparison.after.reason}</p><p>{item.comparison.choice} {item.comparison.note}</p></details>}
         {item.oldPractice&&<details><summary>上次试算</summary><p className="preserve-lines">{item.oldPractice.output}</p></details>}
         {item.practice&&<div className="studio-tip"><strong>{item.practice.instructions===instructions?'本次试算 · 请核对':'做法已变 · 需要重试'}</strong>
           <p className="preserve-lines">{item.practice.output}</p></div>}

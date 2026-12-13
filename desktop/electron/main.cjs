@@ -51,7 +51,7 @@ allowed.add('task.context');
 for (const method of ['file.render', 'file.render_result', 'file.renderers', 'file.review_records', 'file.review_batch', 'file.review_image', 'file.install_renderer']) allowed.add(method);
 for (const method of ['reviews.create', 'reviews.list', 'reviews.get', 'reviews.update', 'reviews.generate', 'reviews.open', 'reviews.save', 'reviews.rebase']) allowed.add(method);
 allowed.add('host.recovery.get'); allowed.add('host.recovery.save');
-for (const method of ['home.get', 'home.propose', 'home.apply', 'studio.versions', 'studio.trial', 'studio.extract', 'studio.plan', 'studio.table', 'studio.get', 'studio.set', 'studio.origin', 'studio.simplify']) allowed.add(method);
+for (const method of ['home.get', 'home.propose', 'home.apply', 'studio.versions', 'studio.trial', 'studio.extract', 'studio.plan', 'studio.table', 'studio.get', 'studio.set', 'studio.origin', 'studio.simplify', 'studio.compare']) allowed.add(method);
 for (const method of ['modes.list', 'modes.enable', 'creation.candidate']) allowed.add(method);
 allowed.add('visualization.get'); allowed.add('visualization.state');
 for (const method of ['workbench.list', 'workbench.profiles', 'workbench.open', 'workbench.close', 'workbench.control', 'workbench.read', 'workbench.input', 'workbench.reply', 'workbench.resize', 'workbench.activate', 'file.save_copy']) allowed.add(method);
@@ -140,6 +140,7 @@ async function quit({serviceStopped=false}={}) {
   try {
     if (serviceStopped) await backend.waitStopped();
     else await backend.stop();
+    await plugins?.apps.closeTransfers();
     backend.detach(); quitting = true; tray?.destroy(); app.quit();
   } finally { quitPending = false; }
 }
@@ -461,6 +462,9 @@ else {
       if (method.startsWith('plugins.')) await backend.ready;
       if (method === 'plugins.list') return plugins.list();
       if (method === 'plugins.inventory') return {...await plugins.inventory(), modes:await backend.call('modes.list',{})};
+      if (method === 'plugins.apps_transfer') return plugins.apps.transfer(params);
+      if (method === 'plugins.apps_receive') return servePlugin(await plugins.apps.receive(params));
+      if (method === 'plugins.apps_release') return plugins.apps.release(params.token);
       if (method === 'plugins.apps_discover') return plugins.apps.discover();
       if (method === 'plugins.apps_preview') return servePlugin(await plugins.apps.preview(params));
       if (method === 'plugins.apps_save') return plugins.apps.save(params);

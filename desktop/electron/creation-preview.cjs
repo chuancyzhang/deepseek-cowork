@@ -16,7 +16,10 @@ function clickButton(name) {
 }
 
 function readSurface() {
-  return {text:document.body.innerText.trim().slice(0, 3000),
+  const buttons = [...document.querySelectorAll('button,[role="button"]')].slice(0,200)
+    .filter(el => el.getClientRects().length && el.checkVisibility())
+    .map(el => (el.getAttribute('aria-label') || el.innerText || el.title || '').trim()).filter(v=>v && v.length<=64);
+  return {buttons,text:document.body.innerText.trim().slice(0, 3000),
     overflow:document.documentElement.scrollWidth > innerWidth + 1};
 }
 
@@ -103,7 +106,7 @@ async function trial(entry, plugin, theme, mode, signal, userCheck) {
     phase = 'image';
     const screenshot = await wc.capturePage(undefined,{stayHidden:true});
     if (screenshot.isEmpty()) throw new Error('候选画面截图为空，请重新试跑。');
-    return {ok:true,hash,checks,text:surface.text.slice(0,800),screenshot:screenshot.toPNG().toString('base64')};
+    return {ok:true,hash,checks,buttons:initial.buttons,text:surface.text.slice(0,800),screenshot:screenshot.toPNG().toString('base64')};
   } catch (error) {
     signal.throwIfAborted();
     const result = {ok:false,hash,checks,phase,error:error.message};
@@ -190,7 +193,9 @@ class CreationPreview {
     if (result.ok) {
       const releasePrevious = this.retained.get(cid);
       this.retained.set(cid,release);
-      this.set(cid,{plugin,checking:false,error:''});
+      const {buttons} = result;
+      delete result.buttons; // Local design review only. Keep the model receipt unchanged.
+      this.set(cid,{plugin,buttons,checking:false,error:''});
       releasePrevious?.();
     } else {
       release?.();

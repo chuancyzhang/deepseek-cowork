@@ -31,6 +31,9 @@ class Host:
     def __init__(self, root):
         with patch("core.config_manager.get_app_data_dir", return_value=str(root)), patch("core.config_manager.get_base_dir", return_value=str(root)):
             self.config = DesktopConfigManager(migrate_legacy=False)
+        channels = self.config.get_model_channels()
+        channels[0]["api_key"] = "unit-test-only"
+        self.config.set_model_channels(channels)
         self.storage = ChatStorage(str(root / "history.sqlite"))
         self.store = DesktopStore(self.storage)
         self.sidebar = DesktopSidebar(self)
@@ -84,6 +87,34 @@ class TestTaskAutomation(unittest.TestCase):
         raw = self.host.config.get_favorite(task["id"])
         raw["schedule"]["next_run_at"] = 1000
         self.host.config.upsert_favorite(raw)
+
+    def test_task_keeps_its_model_and_schedule_can_have_an_independent_choice(self):
+        config = self.host.config
+        a, b = [p["id"] for p in config.iter_model_profiles()][:2]
+        config.set_selected_model_id(b)
+        task = self.service.save({"name": "固定模型", "prompt": "测试", "reusable": True,
+                                  "schedule": {"schedule_type": "daily", "time_of_day": "09:00", "model_id": b}},
+                                 run_context={"selected_model_id": a})
+        self.assertEqual(task["model_id"], a)
+        inputs = {"prompt": "测试", "paths": [], "revision": 1, "model_id": b}
+        with self.assertRaisesRegex(ValueError, "模型已改变"):
+            self.service.run(task["id"], operation_id="mismatch", inputs=inputs)
+        self.assertFalse(self.host.sent)
+        self.service.run(task["id"], operation_id="manual", inputs={**inputs, "model_id": a})
+        self.assertEqual(self.host.sent[-1]["model_id"], a)
+        config.set_selected_model_id(a)
+        second = self.scheduled(model_id=b)
+        self.assertEqual(second["model_id"], a)
+        self.due(second)
+        with patch("core.desktop_scheduler.time.time", return_value=1000):
+            self.host.scheduler.tick()
+        self.assertEqual(self.host.sent[-1]["model_id"], b)
+        self.assertEqual(self.host.storage.get_conversation_meta(self.host.sent[-1]["conversation_id"])["selected_model_id"], b)
+        third = self.create(model_id=b)
+        config.set_model_channels([{**c, "models":[m for m in c["models"] if m["id"]!=b]} for c in config.get_model_channels()], a)
+        with self.assertRaisesRegex(ValueError, "模型不可用"):
+            self.service.run(third["id"])
+        self.assertEqual(len(self.host.sent), 2)
 
     def test_tool_starts_real_conversation_and_replay_does_not_submit_twice(self):
         task = self.create()

@@ -1,3 +1,4 @@
+import {appScope} from '../projects';
 import {useCallback,useEffect,useLayoutEffect,useRef,useState,useMemo} from 'react';
 import type {Attachment,Conversation,FileSession,HostEvent,Message,Plugin,ProjectAction,ProjectRecord,Run,RuntimeEvent,Settings,SidebarMethod,SidebarSnapshot,WorkspaceChangeList,WorkspaceChangeRead} from '../types';
 import type {LibrarySelection} from '../management/libraryCatalog';
@@ -570,7 +571,14 @@ export function useWorkbenchController() {
   async function switchConversation(id: string, target?: TaskTarget, fromHistory = false, resolved=false, appSwitch=false) {
     if(id&&!resolved){
       try{
-        const location=await call<{owner_conversation_id?:string;archived:boolean}>('conversation.location',{conversation_id:id});
+        const registry=host.get<import('../plugins/registry').PluginRegistry>('pluginRegistry');
+        const project=registry?.activeProject;
+        const location=await call<{owner_conversation_id?:string;archived:boolean;in_project?:boolean}>('conversation.location',
+          {conversation_id:id,...(project?{project_path:project.path}:{})});
+        if(project&&!location.in_project&&registry.activeApp&&registry.activeProject===project){
+          const app=registry.activeApp;
+          await registry.leaveApp(saves,()=>registry.appChange('leave',app.id,{scope:appScope(project),chatId:selectedId.current}));
+        }
         if(location.owner_conversation_id){
           if(location.archived){error('请先从归档中恢复所属对话。');return}
           const owner=location.owner_conversation_id;

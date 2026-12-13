@@ -278,9 +278,10 @@ class Connections:
             if action == "download":
                 return client.download(space, p["revision_id"], Path(p["path"]), cancel=cancelled)
             if action == "conversation":
-                profile = self.s.config.get_model_profile(p["model_id"])
-                if not profile:
-                    raise ValueError("请选择当前可用模型。")
+                model_id = p.get("model_id")
+                profile = self.s.config.get_model_profile(model_id) if model_id else None
+                if not profile or profile.get("id") != model_id or profile.get("enterprise_unavailable"):
+                    raise ValueError("所选模型不可用，请重新选择本次模型。")
                 client.policy(space, profile)
                 detail = client.detail(space)
                 if detail["state"] != "active":

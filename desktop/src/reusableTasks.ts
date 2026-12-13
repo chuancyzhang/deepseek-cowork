@@ -4,9 +4,9 @@ import type {ProjectRecord} from './types';
 
 export type ReusableTask = {
   id: string; revision: number; name: string; prompt: string; description?: string;
-  reusable?: boolean; requires_files?: boolean; skill_names?: string[]; updated_at?: number;
+  model_id?: string; reusable?: boolean; requires_files?: boolean; skill_names?: string[]; updated_at?: number;
   execution_mode?: 'workspace' | 'chat'; workspace_dir?: string;
-  schedule?: {enabled: boolean; prompt_mode?: string} | null;
+  schedule?: {model_id?: string; enabled: boolean; prompt_mode?: string} | null;
   configuration_issues?: {reason: string}[];
 };
 export type TaskTemplate = Pick<ReusableTask, 'name' | 'prompt' | 'requires_files'>;

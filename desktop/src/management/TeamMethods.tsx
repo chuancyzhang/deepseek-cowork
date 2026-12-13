@@ -1,4 +1,8 @@
 import {useEffect,useRef,useState} from 'react';
+import Dialog from '../Dialog';
+import type {Plugin} from '../types';
+import PluginFrame from '../plugins/PluginFrame';
+import {useApps} from '../plugins/useApps';
 import {useWorkbench} from '../host/Host';
 import {useEnterpriseAccount} from '../host/EnterpriseAccount';
 import {operation,rpc} from '../managementApi';
@@ -6,19 +10,51 @@ import {useStudioScope,useStudioShelf} from '../studio';
 import {openReusableTask,taskInProject,type ReusableTask} from '../reusableTasks';
 import type {Board} from '../board';
 import {exportMethod,type Expert} from './expertMethod';
-import {decodeShare,describe,encodeShare,names,shareBoard,shareDiff,type Kit,type Shared} from './studioTransfer';
+import {decodeShare,describe,encodeShare,names,shareBoard,shareDiff,type Kit,type Shared,type SharedApp} from './studioTransfer';
 import {TeamPager,useTeamPage} from './TeamPage';
 import '../studio.css';
 
 type Share={id:string;title:string;author_name:string;author_id:string;revision:number;latest:number;state:string};
-type Detail=Share&{snapshots:{body:string;number:number}[]};
+type Detail=Share&{snapshots:{body:string;number:number;assets?:{revision_id:string}[]}[]};
 type Seen={id:string;version:number};
 type Source={id:string;item:Shared};
 type Space={id:string;name:string};
+type Transfer={token:string;path:string;info:SharedApp;files:string[]};
+type Incoming={plugin:Plugin;item:SharedApp;key:string;version:number};
+function release(token:string){
+  return rpc('plugins.apps_release',{token}).catch(error=>console.warn('workbench_transfer_release_failed',error.name));
+}
+function AppReview({value,onClose}:{value:Incoming;onClose:(notice?:string)=>void}){
+  const apps=useApps();
+  const {plugin,item,key,version}=value;
+  const [saving,setSaving]=useState(false),[error,setError]=useState('');
+  const linked=apps.list.find(a=>a.teamSource===key);
+  const current=linked?.versions[0].hash===item.hash;
+  async function save(copy=false){
+    if(saving)return;
+    setSaving(true);setError('');
+    try{
+      await apps.save(plugin,{name:item.name,teamSource:copy?undefined:key,target:copy?undefined:linked});
+      onClose(!copy&&linked?'已更新「'+linked.name+'」。可在应用的版本中找回旧版。':'已保存到「能力 → 应用」。');
+    }catch(reason){setError((reason as Error).message);setSaving(false);}
+  }
+  return <Dialog title={item.name+' · 第 '+version+' 版'} className="app-version-preview" onClose={()=>{if(!saving)onClose();}}>
+    <p className="muted">示例预览 · {current?'和本机版本一致':linked?'更新「'+linked.name+'」会保留本机旧版和聊天。':'保存后可从「能力 → 应用」打开，不改变当前界面。'}</p>
+    <div className="preview-frame"><PluginFrame plugin={plugin} mode="preview"
+      extension={plugin.contributes.find(e=>e.kind==='workbench'&&e.target==='main')!} scope={{extensionId:'preview'}}/></div>
+    {error&&<p role="alert">{error}</p>}
+    <div className="button-row">
+      <button className="secondary" disabled={saving} onClick={()=>onClose()}>返回</button>
+      {linked&&<button className="secondary" disabled={saving||apps.busy} onClick={()=>void save(true)}>另存独立副本</button>}
+      {!current&&<button className="primary" disabled={saving||apps.busy} onClick={()=>void save()}>{saving?'正在保存…':linked?'更新本机应用':'保存到我的应用'}</button>}
+    </div>
+  </Dialog>;
+}
+
 export default function TeamMethods({space}:{space:Space}){
   const c=useWorkbench();
   const account=useEnterpriseAccount().state;
-  const identity=account?.member as {id?:string;member_id?:string;username?:string}|undefined;
+  const identity=account?.member;
   const member=identity?.id||identity?.member_id;
   const binding=useStudioScope();
   const subscriptions=useStudioShelf<Seen>('subscriptions',JSON.stringify([account?.connection?.platform_url,member||identity?.username,space.id]));
@@ -43,7 +79,24 @@ export default function TeamMethods({space}:{space:Space}){
   const sources:Source[]=[...available,...kits.value.map(k=>({id:'kit-'+k.id,item:{kind:'kit' as const,name:k.name,parts:k.parts}})),
     ...(board?.title?[{id:'board',item:shareBoard(board)}]:[])];
   const [revisions,edit]=useState<Record<string,string>>({});
-  const original=sources.find(s=>s.id===choice)?.item;
+  const apps=useApps();
+  const app=apps.list.find(a=>'app-'+a.id===choice);
+  const hash=app?.versions[0].hash;
+  const [pack,setPack]=useState<Transfer&{id:string}>();
+  const [incoming,setIncoming]=useState<Incoming>();
+  const uploads=useRef(new Map<string,string>());
+  useEffect(()=>{
+    if(!app)return;
+    let active=true,token:string|undefined;
+    setFailure('');
+    void rpc<Transfer>('plugins.apps_transfer',{id:app.id,hash}).then(result=>{
+      if(!active)return release(result.token);
+      token=result.token;setPack({...result,id:app.id});
+    }).catch(error=>{if(active)setFailure(error.message);});
+    return ()=>{active=false;setPack(undefined);if(token)void release(token);};
+  },[app?.id,hash,space.id,attempt]);
+  useEffect(()=>()=>{if(incoming)void apps.discard(incoming.plugin).catch(e=>console.warn('shared_preview_release_failed',e.name));},[incoming]);
+  const original=app?(pack?.id===app.id&&pack.info.hash===hash?pack.info:undefined):sources.find(s=>s.id===choice)?.item;
   const source=original?.kind==='task'?{...original,prompt:revisions[choice]??original.prompt}:
     original?.kind==='expert'?{...original,instructions:revisions[choice]??original.instructions}:original;
   useEffect(()=>{
@@ -86,6 +139,20 @@ export default function TeamMethods({space}:{space:Space}){
     setNotice('已记录关注的版本。本机做法保持原样。');
   }
   async function adopt(item:Shared){
+    if(item.kind==='app'){
+      const revision=snapshot?.assets?.[0]?.revision_id;
+      if(!detail||!revision||snapshot.assets?.length!==1)throw Error('这一版缺少应用文件，请联系分享人重新发布。');
+      const temp=await rpc<Transfer>('plugins.apps_transfer');
+      try{
+        await operation('team.download',{space_id:space.id,revision_id:revision,path:temp.path});
+        if(!live.current)return;
+        const plugin=await rpc<Plugin>('plugins.apps_receive',{token:temp.token,info:item});
+        if(!live.current)return apps.discard(plugin);
+        const key=JSON.stringify([account?.connection?.platform_url,member||identity?.username,space.id,detail.id]);
+        setIncoming({plugin,item,key,version:snapshot.number});
+      }finally{await release(temp.token);}
+      return;
+    }
     if(item.kind==='task'){
       openReusableTask(c.host,{name:item.name,prompt:item.prompt,requires_files:item.requires_files},binding.project);
       return;
@@ -113,13 +180,23 @@ export default function TeamMethods({space}:{space:Space}){
     const title=item.name;
     if(title.length>200)throw Error('名称过长，请先缩短名称。');
     if(await c.confirm(target?'发布新版到「'+space.name+'」？':'分享到「'+space.name+'」？',
-      '空间成员可查看「'+item.name+'」的做法和已发布版本。不会替换同事的个人副本。',['取消','确认发布'])!==1||!live.current)return;
+      item.kind==='app'?'空间成员可下载「'+item.name+'」的全部应用文件，包括写入代码的内容和示例。请确认其中没有私人资料。':'空间成员可查看「'+item.name+'」的做法和已发布版本。不会替换同事的个人副本。',['取消','确认发布'])!==1||!live.current)return;
     const payload={title,body,content_type:'method',source_state:'manual',...(target?{id:target.id,revision:target.revision}:{})};
-    const key=JSON.stringify(payload);
+    const key=JSON.stringify([space.id,payload]);
+    if(item.kind==='app'){
+      if(!pack||pack.info!==item)throw Error('应用版本已变化，请重新核对。');
+      if(!uploads.current.has(key)){
+        const id=await operation('team.upload',{space_id:space.id,path:pack.path,operation_id:crypto.randomUUID()});
+        if(!id)throw Error('应用文件未上传，请重试。');
+        uploads.current.set(key,id);
+      }
+      if(!live.current)return;
+      Object.assign(payload,{uploads:[uploads.current.get(key)]});
+    }
     if(!receipts.current.has(key))receipts.current.set(key,crypto.randomUUID());
     const receipt=await operation('team.execute',{space_id:space.id,action:'share.publish',payload,operation_id:receipts.current.get(key)});
     if(!receipt?.id)throw Error('还没有收到发布回执。请刷新核对。');
-    receipts.current.delete(key);
+    receipts.current.delete(key);uploads.current.delete(key);
     edit(prev=>{const next={...prev};delete next[choice];return next;});
     setNotice('已发布第 '+receipt.revision+' 版。');choose('');setUpdate(false);setDetail(undefined);page.refresh();reload(v=>v+1);
   }
@@ -128,10 +205,14 @@ export default function TeamMethods({space}:{space:Space}){
     <div className="studio-row">
       <select aria-label="选择要分享的做法" disabled={busy||loading||!!page.failure} value={choice} onChange={e=>{choose(e.target.value);setUpdate(false);}}>
         <option value="">从本机选择要分享的做法</option>
+        {apps.list.map(a=><option key={a.id} value={'app-'+a.id}>工作台应用 · {a.name}</option>)}
         {sources.map(({id,item})=><option key={id} value={id}>{names[item.kind]} · {item.name}</option>)}
       </select>
       <button className="secondary" disabled={busy||loading} onClick={()=>{page.refresh();reload(v=>v+1);setDetail(undefined);setUpdate(false);subscriptions.refresh();boards.refresh();kits.refresh();}}>刷新</button>
     </div>
+    {incoming&&<AppReview value={incoming} onClose={message=>{setIncoming(undefined);if(message)setNotice(message);}}/>}
+    {app&&!source&&!failure&&<p role="status">正在核对应用文件…</p>}
+    {busy&&<p role="status">正在处理，请稍候…</p>}
     {source&&<div className="studio-tip">
       <strong>核对将要分享的内容 · {names[source.kind]}</strong>
       {source.kind==='task'||source.kind==='expert'?<>
@@ -140,7 +221,8 @@ export default function TeamMethods({space}:{space:Space}){
           rows={5} onChange={e=>edit({...revisions,[choice]:e.target.value})}/></label>
       </>:<p className="preserve-lines">{describe(source)}</p>}
       {source.kind==='board'&&<small>只发视图和列名。数据、文件路径、筛选值不随看板分享。</small>}
-      <small>请确认上面的文字里没有私人内容。更新已有做法时，先在下方打开自己的最新版。</small>
+      {source.kind==='app'&&<details><summary>查看要发送的文件 · 包含代码和内置示例</summary><p className="preserve-lines">{pack?.files.join('\n')}</p></details>}
+      <small>请确认分享内容里没有私人资料。更新已有做法时，先在下方打开自己的最新版。</small>
       {detail&&index===0&&selected?.kind===source.kind&&(!member||detail.author_id===member)&&<>
         <label className="studio-row"><input type="checkbox" checked={update} disabled={busy} onChange={e=>setUpdate(e.target.checked)}/>更新我发布的「{selected.name}」</label>
         {update&&<p className="preserve-lines">{shareDiff(selected,source)}</p>}
@@ -166,7 +248,7 @@ export default function TeamMethods({space}:{space:Space}){
             {prior&&<div className="studio-tip"><strong>与第 {old?.number} 版相比</strong>
               <p className="preserve-lines">{shareDiff(prior,selected)}</p></div>}
             <div className="studio-row">
-              <button disabled={busy} className="secondary" onClick={()=>void perform(()=>adopt(selected))}>{selected.kind==='board'?'用我的表试用':'导入前核对'}</button>
+              <button disabled={busy} className="secondary" onClick={()=>void perform(()=>adopt(selected))}>{selected.kind==='app'?'预览应用':selected.kind==='board'?'用我的表试用':'导入前核对'}</button>
               <button disabled={!subscriptions.ready||busy} className="text-link" onClick={()=>void perform(mark)}>关注此版本</button>
               {viewed&&<button className="text-link" disabled={busy} onClick={()=>void perform(async()=>{
                 await subscriptions.save(subscriptions.value.filter(v=>v.id!==s.id));setNotice('已取消关注，本机副本保留。');

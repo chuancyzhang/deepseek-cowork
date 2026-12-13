@@ -21,4 +21,8 @@ export const chatWorkspace = ({meta}: Conversation) => meta.team_space_required 
 
 export const projectPaths = (project: ProjectRecord) => [project.path, ...(project.previous_paths || [])];
 
+// A project keeps its choice across moves. Existing chats retain the original folder snapshot.
+export const appScope = (project?:ProjectRecord) => project ?
+  JSON.stringify([project.path,...project.workspace_roots||[]].map(pathKey)) : '';
+
 export const projectLayoutPath = (project: ProjectRecord) => project.previous_paths?.[0] || project.path;

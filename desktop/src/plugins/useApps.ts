@@ -2,13 +2,14 @@ import {useSyncExternalStore} from 'react';
 import {useWorkbench} from '../host/Host';
 import {useHostField} from '../host/context';
 import {conversationAt} from '../host/conversations';
-import type {Plugin} from '../types';
+import {appScope,pathKey,projectLayoutPath,chatWorkspace} from '../projects';
+import type {Plugin,ProjectRecord} from '../types';
 import type {AppVersion,SavedApp} from './registry';
 
 const call=<T,>(method:string,params?:unknown)=>window.cowork.call<T>(method,params);
-export type SaveApp={target?:SavedApp;name?:string;designId?:string;open?:boolean};
+export type SaveApp={target?:SavedApp;teamSource?:string;name?:string;designId?:string;open?:boolean};
 export type AppPreview={version:AppVersion;app?:SavedApp;name:string};
-type DialogState={app:SavedApp;kind:'rename'|'versions'|'copy'}|null;
+type DialogState={kind:'project';project:ProjectRecord}|{app:SavedApp;kind:'rename'|'versions'|'copy'}|null;
 
 export function useApps(){
   const c=useWorkbench(),{registry,host,selectedId,saves}=c;
@@ -18,6 +19,9 @@ export function useApps(){
   const {apps=[],startup='home',lastApp,arranged}=registry.inventory;
   const list=[...apps].sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(arranged?0:(b.openedAt||0)-(a.openedAt||0)));
   const active=apps.find(a=>a.id===registry.activeApp?.id);
+  const activeProject=registry.activeProject;
+  const projectKey=(project:ProjectRecord)=>pathKey(projectLayoutPath(project));
+  const defaultApp=(project:ProjectRecord)=>list.find(app=>app.id===registry.inventory.projectApps?.[projectKey(project)]);
   const busy=registry.switching||working||c.loading;
   async function run(action:()=>Promise<unknown>){
     if(host.get('apps:busy',false)||registry.switching)return;
@@ -41,31 +45,35 @@ export function useApps(){
     await c.switchConversation(id,undefined,false,true,true);
     if(selectedId.current!==id||id&&!conversationAt(host,id))throw new Error('聊天已切换，请重新打开应用。');
   }
-  async function activate(app:SavedApp,plugin:Plugin){
-    const home=origin(),old=selectedId.current;
-    const previous=registry.activeApp?{id:registry.activeApp.id,chatId:old}:undefined;
-    let chatId=previous?.id===app.id?old:app.chatId;
+  async function activate(app:SavedApp,plugin:Plugin,project?:ProjectRecord){
+    const home=origin(),old=selectedId.current,scope=appScope(project);
+    const previous=registry.activeApp?{id:registry.activeApp.id,chatId:old,scope:appScope(activeProject)}:undefined;
+    const last=scope?app.projectChats?.[scope]:app.chatId;
+    let chatId=previous?.id===app.id&&previous.scope===scope?old:last;
     if(chatId){
-      const location=await call<{archived:boolean}>('conversation.location',{conversation_id:chatId});
-      if(location.archived)chatId=undefined;
+      const location=await call<{archived:boolean;in_project?:boolean}>('conversation.location',{conversation_id:chatId,project_path:project?.path});
+      if(location.archived||project&&!location.in_project)chatId=undefined;
     }
     // Do not call newConversation: its normal behavior carries the current draft.
-    if(!chatId)chatId=(await call<{id:string}>('conversation.create',{})).id;
+    if(!chatId)chatId=(await call<{id:string}>('conversation.create',project?{project_path:project.path}:{})).id;
     if(selectedId.current!==old)throw new Error('聊天已切换，请重新打开应用。');
     try{
       await switchTo(chatId);
-      await change('open',app.id,{hash:plugin.hash,chatId,previous});
+      if(project&&chatWorkspace(conversationAt(host,chatId)!)!==pathKey(project.path))throw Error('项目目录已更改，请重新打开项目。');
+      await change('open',app.id,{hash:plugin.hash,chatId,previous,scope,project:project&&projectKey(project)});
+      registry.activeProject=project;
       host.set('apps:return',home);
       registry.activeApp={...plugin,id:app.id,name:app.name,token:undefined};
       registry.changed();
-      if(app.chatId&&chatId!==app.chatId&&previous?.id!==app.id)c.setNotice('上次使用的聊天已归档，已打开新聊天。');
+      if(last&&chatId!==last&&previous?.id!==app.id)c.setNotice('上次的聊天已归档或不在此项目中，已打开新聊天。');
     }catch(reason){
       if(selectedId.current===chatId&&old!==chatId)await switchTo(old);
       throw reason;
     }
   }
-  async function open(app:SavedApp){
-    if(app.id===active?.id||!await c.leaveManagement.current())return;
+  async function open(app:SavedApp,project?:ProjectRecord){
+    if((app.id===active?.id&&appScope(project)===appScope(activeProject))||!await c.leaveManagement.current())return;
+    if(project?.archived||project?.hidden)throw Error('请先恢复这个项目。');
     const from=selectedId.current;
     let plugin:Plugin|undefined;
     try{
@@ -73,11 +81,11 @@ export function useApps(){
       const selected=plugin;
       await registry.apply(selected,saves,async()=>{
         if(selectedId.current!==from)throw new Error('聊天已切换，请重新打开应用。');
-        await activate(app,selected);
+        await activate(app,selected,project);
       });
     }catch(reason){
       console.error('workbench_open_failed',app.id,(reason as Error).name);
-      await change('failed',app.id);
+      if(!project)await change('failed',app.id,{hash:app.versions[0].hash});
       throw new Error('未能打开「'+app.name+'」。'+(reason as Error).message+' 可在「能力 → 应用」重试或找回旧版。');
     }finally{if(plugin)await discard(plugin);}
   }
@@ -93,7 +101,7 @@ export function useApps(){
     if(!registry.activeApp)return;
     const id=registry.activeApp.id;
     await registry.leaveApp(saves,async()=>{
-      await change('leave',id,{chatId:selectedId.current});
+      await change('leave',id,{chatId:selectedId.current,scope:appScope(activeProject)});
       await restoreChat();
     });
   }
@@ -134,11 +142,11 @@ export function useApps(){
     try{
       await registry.apply(plugin,saves,async()=>{
         if(from!==selectedId.current)throw new Error('聊天已切换，请返回原设计重试。');
-        saved=await call<SavedApp>('plugins.apps_save',{token:plugin.token,id:target?.id,baseHash:target?.versions[0].hash,name,designId});
+        saved=await call<SavedApp>('plugins.apps_save',{token:plugin.token,id:target?.id,baseHash:target?.versions[0].hash,name,designId,teamSource:options.teamSource});
         const items=registry.inventory.apps||[];
         registry.updateLibrary({apps:target?items.map(app=>app.id===target.id?saved!:app):
           [saved,...items.map(a=>designId&&a.designId===designId?{...a,designId:undefined}:a)]});
-        if(options.open)await activate(saved,plugin);
+        if(options.open)await activate(saved,plugin,activeProject);
       });
     }catch(reason){
       if(!saved)throw reason;
@@ -155,5 +163,5 @@ export function useApps(){
       (startup===app.id?'启动时将回到聊天首页。':''),['取消','删除'])!==1)return;
     await change('delete',app.id);
   }
-  return {active,list,busy,startup,lastApp,run,change,open,back,recover,manage,design,save,preview,discard,copy,remove,dialog,setDialog};
+  return {active,activeProject,projectKey,defaultApp,list,busy,startup,lastApp,run,change,open,back,recover,manage,design,save,preview,discard,copy,remove,dialog,setDialog};
 }

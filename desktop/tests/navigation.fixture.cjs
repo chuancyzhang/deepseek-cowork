@@ -76,17 +76,29 @@ Backend.prototype.call=async function(method,p={}){
       return {content_type,items:share?[share]:[],has_more:false};
     }
     if(method==='team.object'&&p.id===share?.id)return share;
+    if(method==='team.upload'){
+      assert.ok(p.operation_id);
+      methodSpace.package=await fs.readFile(p.path);
+      return 'uploaded';
+    }
+    if(method==='team.download'){
+      assert.equal(p.revision_id,'package-1');
+      await fs.writeFile(p.path,methodSpace.package,{flag:'wx'});
+      return {ok:true};
+    }
     if(method==='team.execute'&&p.action==='share.publish'){
       assert.ok(p.operation_id);
       const {title,body,source_state}=p.payload;
       assert.equal(p.payload.content_type,'method');
-      assert.equal(title,'团队周报');
+      const app=JSON.parse(body).kind==='app';
+      if(app)assert.deepEqual(p.payload.uploads,['uploaded']);
+      assert.equal(title,app?'专注工作台':'团队周报');
       assert.equal(source_state,'manual');
       const next=(share?.revision||0)+1;
       if(share){assert.equal(p.payload.id,share.id);assert.equal(p.payload.revision,share.revision);}
-      const id='demo-share';
+      const id=app?'demo-app':'demo-share';
       methodSpace.share={id,title,author_name:'测试成员',state:'active',latest:next,revision:next,
-        snapshots:[{number:next,body},...share?.snapshots||[]]};
+        snapshots:[{number:next,body,assets:app?[{revision_id:'package-1'}]:[]},...share?.snapshots||[]]};
       return {id,revision:next};
     }
     throw Error('Unexpected test action '+method);
@@ -715,6 +727,24 @@ async function checkSharedMethod(){
   await button('上一页');
   await until('document.querySelector(".studio-entry")?.innerText.includes("团队周报")');
   assert.deepEqual(methodSpace.pages,[0,50,0]);
+  methodSpace.paging=false;methodSpace.share=null;
+  await clickText('.studio-panel button','刷新');
+  await until('document.querySelector(".studio-panel select")?.disabled===false');
+  const app=(await rpc('plugins.inventory')).apps.find(a=>a.name==='专注工作台');
+  await read('(()=>{const e=document.querySelector("[aria-label=选择要分享的做法]");e.value='+JSON.stringify('app-'+app.id)+';e.dispatchEvent(new Event("change",{bubbles:true}));})()');
+  await until('document.querySelector(".studio-panel")?.textContent.includes("声明的权限")');
+  await snap('team-share-application');
+  await button('分享为新做法');await button('确认发布');
+  await button('查看版本');await button('预览应用');
+  await until('!!document.querySelector(".app-version-preview .plugin-surface[data-ready=true]")');
+  assert.equal((await rpc('plugins.inventory')).apps.length,1);
+  await snap('team-app-preview');
+  await button('保存到我的应用');
+  await until('document.querySelector(".studio-panel")?.innerText.includes("已保存到")');
+  const installed=(await rpc('plugins.inventory')).apps.find(a=>a.id!==app.id);
+  assert.ok(installed.teamSource.includes('demo-app'));
+  assert.equal(installed.versions[0].hash,app.versions[0].hash);
+  assert.ok(!installed.designId&&!installed.chatId);
   methodSpace=null;
 }
 async function checkEnterpriseLogin() {

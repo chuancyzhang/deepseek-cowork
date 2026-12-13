@@ -4,12 +4,14 @@ import type {Board,View} from '../board';
 export type Part={kind:'skill'|'expert'|'mcp';key:string;name:string};
 export type Kit={id:string;name:string;parts:Part[]};
 export type Component=Pick<Part,'name'|'kind'>;
+export type SharedApp={kind:'app';name:string;version:string;hash:string;sha256:string;permissions:string[];count:number};
 export type Shared=
+  | SharedApp
   | {kind:'task';name:string;prompt:string;requires_files?:boolean}
   | {kind:'expert';name:string;instructions:string}
   | {kind:'kit';name:string;parts:Component[]}
   | {kind:'board';name:string;columns:string[];options:View[]};
-export const names={task:'常用任务',expert:'专家或团队',kit:'能力组合',board:'看板'};
+export const names={app:'工作台应用',task:'常用任务',expert:'专家或团队',kit:'能力组合',board:'看板'};
 const invalid=()=>Error('做法不完整或格式不受支持，未更改本机内容。');
 function field(value:unknown){
   if(typeof value!=='string'||!value.trim()||value.length>500)throw invalid();
@@ -21,7 +23,13 @@ export function shareBoard(board:Board):Shared{
 // Only export public descriptions. Bindings, file paths, sample rows and filters stay local.
 export function encodeShare(value:Shared){
   let payload:unknown;
-  if(value.kind==='task')payload=JSON.parse(exportTask(value));
+  if(value.kind==='app'){
+    if(!/^[a-f0-9]{64}$/.test(value.hash)||!/^[a-f0-9]{64}$/.test(value.sha256)||!/^\d+\.\d+\.\d+$/.test(value.version)
+      ||!Number.isInteger(value.count)||value.count<1||value.count>512||!Array.isArray(value.permissions)||value.permissions.length>32||
+      value.permissions.some(p=>typeof p!=='string'||!/^[a-z.]{1,64}$/.test(p))||field(value.name).length>80)throw invalid();
+    payload={name:field(value.name),hash:field(value.hash),sha256:field(value.sha256),version:field(value.version),
+      count:value.count,permissions:value.permissions};
+  }else if(value.kind==='task')payload=JSON.parse(exportTask(value));
   else if(value.kind==='expert')payload=JSON.parse(exportMethod(value));
   else if(value.kind==='kit'){
     if(!Array.isArray(value.parts)||!value.parts.length||value.parts.length>100||
@@ -56,7 +64,7 @@ export function decodeShare(body:string):Shared{
     if(typeof body!=='string'||body.length>200000)throw invalid();
     const parsed=JSON.parse(body);
     const {format,kind,payload}=parsed;
-    if(format!=='cowork.shared.v1'||!['task','expert','kit','board'].includes(kind))throw invalid();
+    if(format!=='cowork.shared.v1'||!['task','expert','kit','board','app'].includes(kind))throw invalid();
     const result:Shared=kind==='task'?{kind,...importTask(JSON.stringify(payload))}:
       kind==='expert'?{kind,...importMethod(JSON.stringify(payload))}:{...payload,kind};
     // Keep the export allowlist, but ignore transport whitespace and key order.
@@ -64,8 +72,15 @@ export function decodeShare(body:string):Shared{
     return result;
   }catch{throw invalid();}
 }
+const permissionLabels:Record<string,string>={
+  'document.read':'读取文档','document.edit':'修改文档','conversations.read':'读取聊天','conversations.write':'管理聊天',
+  'runs.control':'发送和停止任务','drafts.read':'读取草稿','drafts.write':'修改草稿','files.read':'读取文件','files.write':'写入文件',
+  'management.read':'读取管理信息','management.write':'修改设置和配置',navigation:'页面导航',theme:'主题',dialogs:'文件选择和对话框',desktop:'控制工作区'
+};
 export function describe(value:Shared){
   switch(value.kind){
+    case 'app':return [value.name+' · v'+value.version,value.count+' 个应用文件 · '+value.hash.slice(0,12),
+      '声明的权限',...value.permissions.map(p=>'· '+(permissionLabels[p]||p))].join('\n');
     case 'task':return [value.name,value.requires_files?'每次提供新文件':'按做法准备资料',value.prompt].join('\n');
     case 'expert':return [value.name,'接收后自行配置技能并启用',value.instructions].join('\n');
     case 'kit':return [value.name,'请在本机对应每一项能力',...value.parts.map(p=>({skill:'技能',mcp:'连接器',expert:'专家'})[p.kind]+' · '+p.name)].join('\n');

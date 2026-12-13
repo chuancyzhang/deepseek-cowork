@@ -44,6 +44,13 @@ app.whenReady().then(async()=>{
   await read('document.querySelector(".automation-schedule").scrollIntoView({block:"center"})');await snap('task-automation-editor');
   await click('保存');await until('Boolean(document.querySelector(".automation-row"))');
   await click('周报整理（已修改）');await until(`Boolean(${field('时区')})`);
+  assert.equal(await read('document.querySelector("[aria-label=任务模型]").value'),'A');
+  assert.equal(await read('document.querySelector("[aria-label=计划模型]").value'),'');
+  await read('(()=>{const s=document.querySelector("[aria-label=计划模型]");s.value="B";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
+  await click('保存');await until('Boolean(document.querySelector(".automation-row"))');
+  await click('周报整理（已修改）');await until('!!document.querySelector("[aria-label=计划模型]")');
+  assert.equal(await read('document.querySelector("[aria-label=任务模型]").value'),'A');
+  assert.equal(await read('document.querySelector("[aria-label=计划模型]").value'),'B');
   await click('移除计划');assert.equal(await read(`Boolean(${field('时区')})`),false);
   await click('保存');await until('Boolean(document.querySelector(".automation-row"))');
   assert.equal(await read('document.querySelector(".automation-time").textContent'),'手动运行');
@@ -68,7 +75,7 @@ app.whenReady().then(async()=>{
   await snap('answer-task');
   await click('保存做法');await until('document.body.textContent.includes("选文件运行")');
   const saved=await read('window.calls.filter(c=>c.method==="favorites.save").at(-1).p.value');
-  assert.deepEqual(saved,{name:'整理周报',prompt:'按地区汇总，核对退款。',reusable:true,requires_files:true,execution_mode:'workspace',workspace_dir:'D:/sales'});
+  assert.deepEqual(saved,{model_id:'A',name:'整理周报',prompt:'按地区汇总，核对退款。',reusable:true,requires_files:true,execution_mode:'workspace',workspace_dir:'D:/sales'});
   assert.deepEqual(await read('[null,{path:"D:/HR"},{path:"D:/Sales2",previous_paths:["d:/sales"]}].map(p=>window.taskInProject({workspace_dir:"D:/sales"},p))'),[false,false,true]);
   assert.equal(await read('document.body.textContent.includes("下次照这样做")'),false);
   await read('document.querySelector(".message-more>button").click()');
@@ -82,6 +89,7 @@ app.whenReady().then(async()=>{
   await editTask('只看浙江');await until('Boolean(document.querySelector(".reusable-choice input:checked"))');
   await snap('use-task');
   await click('开始运行');await until('window.opened.includes("fresh-chat")');
+  assert.equal(await read('window.calls.filter(c=>c.method==="favorites.reuse").at(-1).p.model_id'),'A');
   assert.equal(await read('window.calls.filter(c=>c.method==="favorites.reuse").at(-1).p.prompt'),'只看浙江');
   assert.deepEqual(await read('window.calls.filter(c=>c.method==="favorites.reuse").at(-1).p.paths'),['D:/new.csv']);
   await click('选文件运行');await until('Boolean(document.querySelector(".reusable-task textarea"))');
@@ -105,7 +113,7 @@ app.whenReady().then(async()=>{
   await click('在本机保留例子');
   await click('复查全部例子（1）');await until('document.body.textContent.includes("包含预期文字")');
   assert.deepEqual(await read('window.calls.filter(c=>c.method==="studio.trial").at(-1).p.paths'),[]);
-  assert.ok(await read('window.calls.filter(c=>["studio.simplify","studio.trial"].includes(c.method)).every(c=>c.p.model_id==="A"&&c.p.conversation_id==="source")'));
+  assert.ok(await read('window.calls.filter(c=>["studio.simplify","studio.trial"].includes(c.method)).every(c=>c.p.model_id==="A"&&!c.p.conversation_id)'));
   await edit('试用样例','');
   await until('document.body.textContent.includes("确认采用新版")');
   await click('确认采用新版');await until('!document.querySelector(".reusable-task")');

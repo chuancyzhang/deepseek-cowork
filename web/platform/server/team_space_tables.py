@@ -1,5 +1,6 @@
 """Version 2: collaboration facts, separate from private conversation storage."""
 import json
+import re
 import time
 
 from sqlalchemy import Boolean, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
@@ -162,6 +163,14 @@ def is_shared_method(body):
     kind, item = data["kind"], data["payload"]
     if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
         return False
+    if kind == "app":
+        return (set(item) == {"name", "version", "count", "permissions", "hash", "sha256"}
+                and len(item["name"]) <= 80 and isinstance(item["version"], str)
+                and re.fullmatch(r"\d+\.\d+\.\d+", item["version"]) is not None
+                and type(item["count"]) is int and 1 <= item["count"] <= 512
+                and isinstance(item["permissions"], list) and len(item["permissions"]) <= 32
+                and all(isinstance(v, str) and 0 < len(v) <= 64 for v in item["permissions"])
+                and all(isinstance(item[k], str) and re.fullmatch(r"[a-f0-9]{64}", item[k]) for k in ("hash", "sha256")))
     if kind == "task":
         return (item.get("kind") == "cowork-task" and item.get("version") == 1
                 and isinstance(item.get("requires_files"), bool) and isinstance(item.get("prompt"), str)

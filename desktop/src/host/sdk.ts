@@ -1,4 +1,5 @@
 import type {Attachment,Conversation,FileSession,Plugin,Settings} from '../types';
+import {appScope,chatWorkspace,pathKey} from '../projects.ts';
 import type {HostStore} from './store';
 import type {WorkbenchController} from './workbench';
 import type {PluginRegistry} from '../plugins/registry';
@@ -49,8 +50,9 @@ export class HostSDK {
     const c=this.controller,caps=lease.plugin.capabilities,id=lease.scope.conversationId??c.selectedId.current;
     if(lease.mode==='preview'||this.isolatedApp(lease))return previewSnapshot(c.theme);
     // The chat picker should not carry another chat's draft summary or attachments.
+    const project=c.registry.activeApp===lease.plugin?c.registry.activeProject:undefined;
     const conversations=c.registry.activeApp===lease.plugin&&caps.includes('conversations.read')
-      ? c.conversations.map(({id,title,updated_at,meta,has_messages})=>({id,title,updated_at,meta,has_messages}))
+      ? c.conversations.filter(row=>!project||!row.meta.creation_session&&chatWorkspace(row)===pathKey(project.path)).map(({id,title,updated_at,meta,has_messages})=>({id,title,updated_at,meta,has_messages}))
       : c.conversations;
     return {conversationId:id,route:c.route,theme:c.theme,
       ...(caps.includes('conversations.read')?{conversations,conversation:conversationAt(this.store,id),events:this.store.get(this.store.sessionKey('events',id),[])}:{}),
@@ -58,7 +60,11 @@ export class HostSDK {
       ...(caps.includes('document.read')?{editor:this.editor(lease)}:{}),
       state:this.store.get(this.stateKey(lease),{})};
   }
-  stateKey(lease:Lease){return `plugin-state:${lease.plugin.id}:${lease.plugin.stateVersion||1}:${lease.scope.extensionId}`;}
+  stateKey(lease:Lease){
+    const registry=this.controller.registry;
+    const scope=registry.activeApp===lease.plugin?appScope(registry.activeProject):'';
+    return `plugin-state:${lease.plugin.id}:${lease.plugin.stateVersion||1}:${lease.scope.extensionId}`+(scope?':'+scope:'');
+  }
   isolatedApp(lease:Lease){
     const registry=this.controller.registry;
     return lease.plugin.contributes.some(e=>e.kind==='workbench'&&e.target==='main')&&
@@ -91,11 +97,32 @@ export class HostSDK {
   async dispatch(lease:Lease,method:string,p:any) {
     const c=this.controller,id=text(p.conversationId??lease.scope.conversationId??c.selectedId.current,'会话标识',200);
     const params={...p,conversation_id:id};delete params.conversationId;
+    const project=c.registry.activeApp===lease.plugin?c.registry.activeProject:undefined;
+    const matches=(row:Conversation)=>!project||!row.meta.creation_session&&chatWorkspace(row)===pathKey(project.path);
+    if(project&&id!==c.selectedId.current){
+      const location=await call<{in_project:boolean}>('conversation.location',{conversation_id:id,project_path:project.path});
+      this.assert(lease);
+      if(!location.in_project)throw Error('请在当前项目中选择聊天。');
+    }
     switch(method){
-      case 'conversations.list':return call('conversation.list',p);
+      case 'conversations.list':{
+        if(!project)return call('conversation.list',p);
+        const rows=await call<Conversation[]>('conversation.list',{...p,sidebar:false});
+        return rows.filter(matches).map(({id,title,updated_at,meta,has_messages})=>({id,title,updated_at,meta,has_messages}));
+      }
       case 'conversations.get':return call('conversation.get',params);
-      case 'conversations.search':return call('conversation.search',p);
-      case 'conversations.create':return c.newConversation(p.workspace);
+      case 'conversations.search':{
+        const value=await call('conversation.search',p);
+        return project&&Array.isArray(value)?value.filter(matches):value;
+      }
+      case 'conversations.create':{
+        if(!project)return c.newConversation(p.workspace);
+        const chat=await call<Conversation>('conversation.create',{project_path:project.path});
+        this.assert(lease,true);
+        await c.switchConversation(chat.id);
+        await c.refreshList();
+        return chat;
+      }
       case 'conversations.select':return c.switchConversation(id);
       case 'conversations.rename':case 'conversations.archive':case 'conversations.delete':case 'conversations.branch':case 'conversations.preferences':case 'conversations.pin':case 'conversations.restore':case 'conversations.reference':case 'conversations.export':{
         const result=await call(method.replace('conversations.','conversation.'),params);await c.refreshList();return result;

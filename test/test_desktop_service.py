@@ -350,6 +350,11 @@ class DesktopIntegrationTests(unittest.TestCase):
         saved = call("favorites.save", value=dict(name="客户名单", reusable=True, prompt="按阶段"))
         case = dict(id=saved["id"], revision=saved["revision"], prompt="按姓名", paths=[str(data)])
         original = call("conversation.list")
+        malformed = job("studio.compare", original="仅华东", prompt="仅华南", sample="客户甲在华南")
+        self.assertEqual(malformed["status"], "failed")
+        self.assertIn("判断和理由", str(malformed))
+        with self.assertRaisesRegex(RuntimeError, "资料没有发送"):
+            call("studio.trial", **case, model_id="unexpected")
         result = job("studio.trial", **case)["result"]
         self.assertTrue(result["before"] and result["after"])
         for request in Provider.requests[-2:]:

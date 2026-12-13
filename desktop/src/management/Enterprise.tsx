@@ -16,7 +16,8 @@ export default function Enterprise(props: Props) {
   useEffect(()=>{if(props.kind==='enterprise') void load();},[props.kind,load]);
   const login=account.activeAction==='login';
   const previous=state?.previous_connection;
-  if (props.kind === 'team' && signedIn) return <TeamSpaces {...props}/>;
+  if (props.kind === 'team' && signedIn) return <TeamSpaces key={JSON.stringify([state?.connection?.platform_url,
+    member?.id||member?.member_id||member?.username])} {...props}/>;
   return <div className="enterprise-page"><PageHead title={props.kind === 'team' ? '连接团队空间' : '企业账号'}/>
     {failure && <ErrorState message={failure}/>}
     {statusFailure && <ErrorState message={statusFailure} retry={() => void load()}/>}

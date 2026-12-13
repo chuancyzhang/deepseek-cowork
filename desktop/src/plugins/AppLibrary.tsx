@@ -2,7 +2,7 @@ import {useEffect,useState} from 'react';
 import {ArchiveRestore,Code2,Copy,History,PanelsTopLeft,Pencil,Pin,PinOff,Sparkles,Trash2} from 'lucide-react';
 import Dialog from '../Dialog';
 import PluginFrame from './PluginFrame';
-import type {Plugin} from '../types';
+import type {Plugin,ProjectRecord} from '../types';
 import {useApps,type AppPreview} from './useApps';
 import type {AppVersion,SavedApp} from './registry';
 import {useWorkbench} from '../host/Host';
@@ -63,11 +63,32 @@ function AppRevisionPreview({entry,onClose,onSaved}:{entry:AppPreview;onClose:()
   </Dialog>;
 }
 
+function ProjectAppDialog({project,onClose}:{project:ProjectRecord;onClose:()=>void}){
+  const apps=useApps(),[id,setId]=useState(apps.defaultApp(project)?.id||'');
+  const [error,setError]=useState(''),[saving,setSaving]=useState(false);
+  async function save(){
+    setSaving(true);setError('');
+    try{await apps.change('project',id,{project:apps.projectKey(project)});onClose();}
+    catch(reason){setError((reason as Error).message);setSaving(false);}
+  }
+  return <Dialog title={project.name+' · 项目默认应用'} onClose={()=>{if(!saving)onClose();}}>
+    <label>点击项目名时<select disabled={saving} aria-label="项目默认应用" value={id} onChange={e=>setId(e.target.value)}>
+      <option value="">展开聊天列表</option>
+      {apps.list.map(app=><option key={app.id} value={app.id}>打开 {app.name}</option>)}
+    </select></label>
+    <p>应用会使用这个项目的文件夹，单独保存聊天和界面状态。点击项目旁的箭头仍可展开聊天。</p>
+    {error&&<p role="alert">{error}</p>}
+    <div className="button-row"><button className="secondary" disabled={saving} onClick={onClose}>取消</button>
+      <button className="primary" disabled={saving} onClick={()=>void save()}>保存</button></div>
+  </Dialog>;
+}
+
 export function AppDialogs(){
   const apps=useApps(),{dialog,setDialog}=apps;
   const [entry,setEntry]=useState<AppPreview>();
   const close=()=>{setEntry(undefined);setDialog(null);};
   if(!dialog)return null;
+  if(dialog.kind==='project')return <ProjectAppDialog project={dialog.project} onClose={close}/>;
   const {app,kind}=dialog;
   if(kind!=='versions')return <AppNameDialog title={kind==='copy'?'另存为新应用':'重命名应用'}
     initial={kind==='copy'?app.name.slice(0,75)+' 副本':app.name} submit="保存" onClose={close}

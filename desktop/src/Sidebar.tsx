@@ -14,6 +14,8 @@ type Project = ProjectRecord & {sessions: Conversation[]; groupId?: string; pinn
 type Item = {kind: 'chat'; chat: Conversation} | {kind: 'project'; project: Project};
 type Props = {
   apps?: React.ReactNode;
+  projectApp?:(project:ProjectRecord)=>{name:string;open:()=>void}|undefined;
+  chooseApp?:(project:ProjectRecord)=>void;
   account:SidebarIdentity;
   conversations: Conversation[];
   supplemental: Conversation[];
@@ -392,15 +394,18 @@ export default function Sidebar(props: Props) {
     const item = {kind: 'project', project} as const, entry = entryOf(item), key = entryKey(entry);
     const chats = archive ? project.sessions : project.sessions.filter(inProject);
     const open = expanded[key] ?? chats.some(chat => chat.id === props.selected);
+    const workbench=archive?undefined:props.projectApp?.(project);
     const newChatLabel = '在「' + project.name + '」中新建聊天';
     return <section className="project-group" key={key}>
       <div className="project-heading" onContextMenu={event => selectMenu(event, item, true)}
         data-drag-source={drag.dragging && entryKey(drag.dragging.entry) === key ? '' : undefined}>
-        <button title={project.name + '\n' + project.path} aria-expanded={open} onClick={() => setOpen(key, !open)}
+        <button title={project.name + '\n' + project.path+(workbench?'\n打开 '+workbench.name:'')} aria-expanded={workbench?undefined:open} onClick={() => workbench?workbench.open():setOpen(key,!open)}
           onPointerDown={event => {if (groups.length && !archive) drag.press(event, {entry, label: project.name});}}>
           {open ? <FolderOpen size={15}/> : <Folder size={15}/>}<span>{project.name}</span>
           {!open && chats.some(hasCompletion) && <CompletionDot/>}
         </button>
+        {workbench&&<button className="icon-button" title={open?'收起项目聊天':'展开项目聊天'} aria-expanded={open}
+          onClick={()=>setOpen(key,!open)}>{open?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>}
         {more(item, project.name + ' 项目操作')}
         {!archive && <button className="project-new-chat icon-button" title={newChatLabel} aria-label={newChatLabel}
           disabled={Boolean(startingProject)} aria-busy={startingProject === key || undefined} onClick={() => void startProjectChat(project, key)}>
@@ -550,6 +555,7 @@ export default function Sidebar(props: Props) {
       onMove={id => closeAction(() => void move(menuEntry, id, true))} onNew={() => beginGroup(menuEntry)} onClose={() => setMenu(null)}
       first={menuProject ? <>
         <button role="menuitem" onClick={() => closeAction(() => props.onProjectAction('open_folder', menuProject))}><FolderOpen size={15}/>在资源管理器中打开</button>
+        {!archive&&props.chooseApp&&<button role="menuitem" onClick={()=>closeAction(()=>props.chooseApp!(menuProject))}><Sparkles size={15}/>项目默认应用</button>}
         <button role="menuitem" onClick={() => closeAction(() => props.onProjectAction('edit', menuProject))}><Pencil size={15}/>编辑项目</button>
         {!archive && <>
           <div className="sidebar-menu-separator" role="separator"/>

@@ -1,9 +1,10 @@
-import type {Extension,Plugin,ModePlugin} from '../types';
+import {appScope} from '../projects.ts';
+import type {Extension,Plugin,ModePlugin,ProjectRecord} from '../types';
 import type {SaveCoordinator} from '../host/saveCoordinator';
 export type Contribution={plugin:Plugin;extension:Extension};
 export type AppVersion={hash:string;source:string;version:string;savedAt:number};
-export type SavedApp={id:string;name:string;versions:AppVersion[];pinned?:boolean;failure?:string;openedAt?:number;chatId?:string;designId?:string};
-export type AppLibrary={apps:SavedApp[];startup:string;lastApp?:string;arranged?:boolean};
+export type SavedApp={id:string;name:string;versions:AppVersion[];pinned?:boolean;failure?:string;openedAt?:number;chatId?:string;projectChats?:Record<string,string>;teamSource?:string;designId?:string};
+export type AppLibrary={apps:SavedApp[];startup:string;lastApp?:string;lastProject?:string;projectApps?:Record<string,string>;arranged?:boolean};
 export type Inventory={plugins:Plugin[];selected:Record<string,string[]>;catalog?:Plugin[];modes?:ModePlugin[]}&Partial<AppLibrary>;
 export const isWorkbenchApp=(plugin:Plugin)=>!plugin.builtin&&plugin.contributes.some(e=>e.kind==='workbench'&&e.target==='main');
 type Candidate={plugin:Plugin;ready:Set<string>;expected:Set<string>;failure:string};
@@ -19,6 +20,7 @@ export class PluginRegistry {
   pending=new Set<Promise<unknown>>();
   switching=false;
   activeApp:Plugin|null=null;
+  activeProject?:ProjectRecord;
   private refreshId=0;
   changed() {this.version++; for(const listener of this.listeners) listener();}
   subscribe=(listener:()=>void)=>{this.listeners.add(listener);return ()=>{this.listeners.delete(listener);};};
@@ -85,7 +87,7 @@ export class PluginRegistry {
     try{
       await Promise.all([...this.pending]);await saves.preserve('plugin');
       await leave();
-      this.activeApp=null;
+      this.activeApp=null;this.activeProject=undefined;
     }finally{this.switching=false;this.changed();}
   }
   private async changeSelection(method:string,params:unknown,saves:SaveCoordinator,restoreChat?:()=>Promise<void>){
@@ -96,13 +98,13 @@ export class PluginRegistry {
       this.refreshId++;
       this.inventory={...await call<Inventory>(method,params),modes:this.inventory.modes};
       if(method==='plugins.recover'){
-        this.recoveryEpoch++;this.activeApp=null;
+        this.recoveryEpoch++;this.activeApp=null;this.activeProject=undefined;
         await restoreChat?.();
       }
     }finally{this.switching=false;this.changed();}
   }
   async recover(saves:SaveCoordinator,chatId?:string,restoreChat?:()=>Promise<void>){
-    await this.changeSelection('plugins.recover',{appId:this.activeApp?.id,chatId},saves,restoreChat);
+    await this.changeSelection('plugins.recover',{appId:this.activeApp?.id,chatId,scope:appScope(this.activeProject)},saves,restoreChat);
   }
   async disable(id:string,saves:SaveCoordinator){await this.changeSelection('plugins.disable',{id},saves);}
   command(id:string){

@@ -16,9 +16,9 @@ from core.favorites_manager import favorite_run_issue, normalize_favorite, sched
 
 log = logging.getLogger("desktop.automation")
 TASK_FIELDS = frozenset({"name", "description", "prompt", "skill_names", "execution_mode", "workspace_dir",
-                         "schedule", "reusable", "requires_files"})
+                         "schedule", "reusable", "requires_files", "model_id"})
 SCHEDULE_FIELDS = frozenset({"enabled", "timezone", "schedule_type", "time_of_day", "weekdays", "day_of_month",
-    "interval_minutes", "one_time_at", "run_at", "delay_seconds", "cron_expression", "prompt_mode", "custom_prompt", "delivery"})
+    "interval_minutes", "one_time_at", "run_at", "delay_seconds", "cron_expression", "prompt_mode", "custom_prompt", "delivery", "model_id"})
 TRIGGER_FIELDS = frozenset({"timezone", "schedule_type", "time_of_day", "weekdays", "day_of_month",
     "interval_minutes", "one_time_at", "run_at", "delay_seconds", "cron_expression"})
 
@@ -81,8 +81,24 @@ class TaskAutomationService:
         self.host, self.config = host, host.config
         self.lock = threading.RLock()
 
+    def tasks_with_models(self):
+        # Capture the configured default for previous tasks once. A profile
+        # without credentials on first startup has no usable selection yet.
+        with self.lock:
+            tasks = self.config.get_favorites()
+            missing = [item for item in tasks if not item.get("model_id")]
+            if missing:
+                model_id = self.config.get_selected_model_id()
+                profile = self.config.get_model_profile(model_id) if model_id else None
+                if profile and profile.get("id") == model_id and (profile.get("api_key") or profile.get("enterprise")):
+                    for item in missing:
+                        item["model_id"] = model_id
+                    self.config.set_favorites(tasks)
+                    log.info("automation_models_migrated count=%d", len(missing))
+            return tasks
+
     def _find(self, task_id):
-        task = next((item for item in self.config.get_favorites() if item["id"] == task_id), None)
+        task = next((item for item in self.tasks_with_models() if item["id"] == task_id), None)
         if task is None:
             raise ValueError("任务不存在，请重新查询任务 ID。")
         return task
@@ -173,6 +189,16 @@ class TaskAutomationService:
         if problems:
             raise ValueError("；".join((p.get("skill_name", "") + "：" if p.get("skill_name") else "") + p["reason"] for p in problems))
 
+    def check_model(self, model_id):
+        from core.desktop_home import selected_profile
+        try:
+            profile = selected_profile(self.host, model_id)
+            if profile.get("enterprise_unavailable"):
+                raise ValueError
+        except ValueError:
+            log.warning("automation_model_unavailable")
+            raise ValueError("所选模型不可用，未发送资料。请恢复模型配置或在「编辑任务」中重新选择。") from None
+
     def describe(self, task):
         result = copy.deepcopy(task)
         result.pop("last_operation_id", None)
@@ -189,8 +215,7 @@ class TaskAutomationService:
     def list(self, query="", schedule_status="all"):
         if schedule_status not in {"all", "enabled", "paused", "none"}:
             raise ValueError("计划筛选应为 all、enabled、paused 或 none。")
-        with self.lock:
-            items = self.config.get_favorites()
+        items = self.tasks_with_models()
         query = str(query).strip().casefold()
         return [self.describe(item) for item in items if (not query or query in
             " ".join(str(item.get(key) or "") for key in ("name", "description", "prompt")).casefold())
@@ -230,7 +255,7 @@ class TaskAutomationService:
         for key, maximum in (("interval_minutes", 1440), ("day_of_month", 31)):
             if key in changes and not 1 <= changes[key] <= maximum:
                 raise ValueError(f"{key} 必须在 1 到 {maximum} 之间。")
-        for key in ("timezone", "schedule_type", "time_of_day", "cron_expression", "run_at", "prompt_mode", "custom_prompt"):
+        for key in ("timezone", "schedule_type", "time_of_day", "cron_expression", "run_at", "prompt_mode", "custom_prompt", "model_id"):
             if key in changes and not isinstance(changes[key], str):
                 raise ValueError(f"{key} 必须为文本。")
         delivery = changes.get("delivery")
@@ -291,7 +316,7 @@ class TaskAutomationService:
     def save(self, task, task_id="", expected_revision=None, *, manager=None, run_context=None, operation_id=""):
         if not isinstance(task, dict) or set(task) - TASK_FIELDS:
             raise ValueError("任务包含未知字段或运行状态字段。")
-        for key in ("name", "description", "prompt", "execution_mode", "workspace_dir"):
+        for key in ("name", "description", "prompt", "execution_mode", "workspace_dir", "model_id"):
             if key in task and not isinstance(task[key], str):
                 raise ValueError(f"{key} 必须为文本。")
         for key in ("reusable", "requires_files"):
@@ -329,6 +354,10 @@ class TaskAutomationService:
             now = int(time.time())
             updated = copy.deepcopy(old or {"id": generated_id, "created_at": now})
             updated.update(copy.deepcopy(task))
+            if "model_id" in task and not task["model_id"].strip():
+                raise ValueError("请选择任务模型。")
+            if not updated.get("model_id"):
+                updated["model_id"] = (run_context or {}).get("selected_model_id") or self.config.get_selected_model_id()
             if "schedule" in task:
                 updated["schedule"] = self._schedule((old or {}).get("schedule"), task["schedule"], now)
             updated.update(updated_at=now, revision=(old or {}).get("revision", 0) + 1,
@@ -342,6 +371,12 @@ class TaskAutomationService:
                 (task["schedule"] is None or task["schedule"].get("enabled") is False and
                  all(value == (old.get("schedule") or {}).get(key) for key, value in task["schedule"].items() if key != "enabled")))
             if not only_disable:
+                for model in (normalized.get("model_id"), (normalized.get("schedule") or {}).get("model_id")):
+                    if model and model not in ((old or {}).get("model_id"), ((old or {}).get("schedule") or {}).get("model_id")):
+                        # Offline editing is allowed. A run still requires working credentials.
+                        profile = self.config.get_model_profile(model)
+                        if not profile or profile.get("id") != model:
+                            raise ValueError("所选模型已不存在，请重新选择。")
                 self._check_name(normalized)
                 schedule = normalized.get("schedule") or {}
                 if normalized.get("requires_files") and schedule.get("enabled") and schedule.get("prompt_mode") != "custom":

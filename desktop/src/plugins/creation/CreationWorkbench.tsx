@@ -11,12 +11,12 @@ import {Appearance} from '../../management/Preferences';
 import {CandidateView, previewPages, WorkbenchPreview} from './WorkbenchPreview';
 import {useDesignLab} from './useDesignLab';
 import {DesignNotebook, type Keep} from './DesignNotebook';
-import {noteVersion,practiceInstructions,designRequest, emptyPlan, sameExample, rememberResult, type Example} from './designPlan';
+import {reviewDesign,noteVersion,practiceInstructions,designRequest, emptyPlan, sameExample, rememberResult, type Example} from './designPlan';
 import type {WorkspaceView} from '../../Workspace';
 
 const call = <T=any,>(method:string, params?:unknown) => window.cowork.call<T>(method,params);
 export const creationScopes = ['整个界面','首页布局','侧栏导航','顶部工具栏','对话输入区','工作区','管理页面','主题'];
-type PreviewState = {revision:number; plugin:Plugin|null; checking:boolean; error:string};
+type PreviewState = {buttons?:string[];revision:number; plugin:Plugin|null; checking:boolean; error:string};
 const emptyPreview:PreviewState = {revision:0,plugin:null,checking:false,error:''};
 const defaultStatus = '设计会话单独保存。完整工作台可保存到「我的应用」。';
 
@@ -75,7 +75,15 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
   const [mute,setMute]=useHostField<boolean>('plugin-state:cowork.creation:mute',false);
   const repeated=confirmed.find((rule,i)=>confirmed.slice(0,i).some(x=>x.text.trim()===rule.text.trim()));
   const duplicate=repeated?'「'+repeated.text.trim().slice(0,50)+'」写了两次，放下一条就行。':'';
-  const nudge=!mute&&[duplicate,...lab.tips].find(t=>t&&!plan.ignored?.includes(t));
+  const actions=localPlugin?[]:preview.buttons||[];
+  const overlapping=actions.find((label,i)=>label.length>1&&actions.indexOf(label)<i);
+  const missing=actions.length&&plan.cases.find(e=>e.button?.trim()&&!actions.includes(e.button.trim()));
+  const tips=[duplicate,...reviewDesign(plan),
+    missing?'首屏没找到「'+missing.button+'」。核对「'+missing.condition.slice(0,36)+'」是否还可以完成。':'',
+    overlapping?'首屏有多个「'+overlapping+'」。如果用途相同，可以合并。不同用途可以分开命名。':'',...lab.tips];
+  const nudge=!mute&&tips.find(t=>t&&!plan.ignored?.includes(t));
+  const affected=nudge?plan.cases.filter(e=>e.condition.trim()&&(nudge.includes(e.condition.slice(0,36))||
+    e.button&&nudge.includes(e.button))):[];
   const ready = Boolean(candidate || plugin);
   const session = {conversation_id:cid};
   const clearLocalPlugin = () => c.host.set(c.host.sessionKey('pluginPreview',cid),null);
@@ -282,7 +290,9 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
     if(matchMedia('(max-width: 800px)').matches){setCollapsed(false);setCompactPanel(!panelOpen);}
     else setCollapsed(!collapsed);
   };
-  const simplify=()=>seed(designRequest(plan,'simplify'));
+  const simplify=()=>seed([designRequest(plan,'simplify'),nudge?'重点核对：'+nudge:'',
+    editing?'正在修改「'+editing.name+'」，已保存 '+editing.versions.length+' 个版本。优先考虑旧入口和使用习惯。':'',
+    actions.length?'预览首屏的操作名称（仅供核对）：'+JSON.stringify([...new Set(actions)].slice(0,30)):''].filter(Boolean).join('\n'));
   return <div className={'creation-workbench'+(panelOpen?' panel-open':'')+(collapsed?' panel-closed':'')}>
     <header className="creation-header"><div><Sparkles size={18}/><strong>创造模式</strong>{editing&&<span className="editing-app-name" title={editing.name}>{editing.name}</span>}</div><div>
       <button className="secondary creation-panel-toggle" onClick={togglePanel}><PanelRight size={15}/>
@@ -305,7 +315,12 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
               <Palette size={14}/>AI 主题</button>
           </div>
         </div>
-        {nudge&&<div className="creation-suggestion"><span>{nudge}</span>
+        {nudge&&<div className="creation-suggestion"><div><span>{nudge}</span>
+          <details><summary>影响和恢复方式</summary>
+            <p>{affected.length?'需要复查 '+affected.length+' 个相关例子。':'先在预览中检查操作入口和原有结果。'}
+              {repeated&&nudge===duplicate?'合并只调整笔记，可从「版本」恢复。':editing?'保存前不改变现有应用。保存后可从「历史版本」恢复。':'拟请求不会更改原版，试过后再决定是否保存。'}</p>
+            {!!plan.cases.length&&<button onClick={()=>void selectTab('checks')}>查看验证例子</button>}
+          </details></div>
           {repeated&&nudge===duplicate?<button disabled={locked||c.active} onClick={()=>c.changeWorkspace({creationPlan:{...plan,
             versions:[noteVersion(plan),...plan.versions||[]],rules:plan.rules.map(r=>r===repeated?{...r,state:'dropped'}:r)}})}>合并重复要求</button>:
             <button disabled={locked||c.active} onClick={simplify}>帮我理顺</button>}

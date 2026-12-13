@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 import hashlib
+import json
 import logging
 import os
 import re
@@ -739,8 +740,19 @@ class TeamSpaces:
             content_type = "method" if legacy else "result"
         if content_type not in ("method", "result"):
             raise PlatformError("invalid_content_type", "请选择成果或做法。")
-        if content_type == "method" and (p["source_state"] != "manual" or refs or uploads or not is_shared_method(body)):
-            raise PlatformError("invalid_method", "请核对做法内容，仅支持分享做法说明。")
+        app_package = False
+        if content_type == "method":
+            if p["source_state"] != "manual" or refs or not is_shared_method(body):
+                raise PlatformError("invalid_method", "请核对做法内容。")
+            method = json.loads(body)
+            app_package = method["kind"] == "app"
+            if len(uploads) != int(app_package):
+                raise PlatformError("invalid_method", "工作台需要一个应用包，其他做法不含附件。")
+            if app_package:
+                upload = self.object(db, "upload", uploads[0], space.id)
+                if (upload.author_id != actor or upload.filename != "workbench.cowork-app"
+                        or upload.sha256 != method["payload"]["sha256"] or not 0 < upload.size <= 26 * 1024 * 1024):
+                    raise PlatformError("invalid_method", "应用包与发布说明不一致。")
         if p.get("id"):
             share = self.object(db, "share", p["id"], space.id)
             version(share, p)
@@ -748,6 +760,11 @@ class TeamSpaces:
                 raise PlatformError("share_forbidden", "只能更新自己的有效成果。", 403)
             if share.content_type != content_type:
                 raise PlatformError("type_conflict", "已有内容不能在成果和做法之间转换，请单独发布。", 409)
+            if content_type == "method":
+                previous = db.scalar(select(SpaceSnapshot).where(SpaceSnapshot.share_id == share.id,
+                                                                 SpaceSnapshot.number == share.latest))
+                if not previous or not is_shared_method(previous.body) or json.loads(previous.body)["kind"] != method["kind"]:
+                    raise PlatformError("type_conflict", "只允许更新同类做法。", 409)
             share.title, share.latest, share.revision, share.updated_at = title, share.latest + 1, share.revision + 1, time.time()
             share.plan_id = plan_id
         else:

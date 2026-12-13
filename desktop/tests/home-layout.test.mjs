@@ -4,7 +4,21 @@ import {homeScope,homeChats,moveModule} from '../src/homeLayout.ts';
 import {availableRows,boardChanges,boardIssues} from '../src/board.ts';
 import {shareBoard,encodeShare,decodeShare,shareDiff} from '../src/management/studioTransfer.ts';
 import {exportTask,importTask} from '../src/management/expertMethod.ts';
-import {sameExample} from '../src/plugins/creation/designPlan.ts';
+import {sameExample,ruleImpact,reviewDesign} from '../src/plugins/creation/designPlan.ts';
+
+test('design review and comparisons retain undecided outcomes and identify impacted examples',()=>{
+  const impact=(a,b)=>ruleImpact({before:{decision:a},after:{decision:b}});
+  assert.deepEqual(['选入','排除','待确认'].map(v=>impact('排除',v)),['新增','未变化','待确认']);
+  assert.equal(impact('选入','排除'),'移除');
+  assert.equal(impact('待确认','选入'),'待确认');
+  const base={goal:'原版',directions:[{selected:true,text:'查看明细'}],rules:[],cases:[{condition:'客户甲',button:'明细'}]};
+  const plan={...base,versions:[base]};
+  assert.deepEqual(reviewDesign(plan),[]);
+  assert.equal(reviewDesign({...plan,goal:'新版',directions:[]}).length,2);
+  const app={kind:'app',name:'研究助手',version:'1.0.0',hash:'f'.repeat(64),sha256:'a'.repeat(64),count:3,permissions:['runs.control']};
+  assert.deepEqual(decodeShare(encodeShare({...app,chatId:'private'})),app);
+  assert.match(shareDiff(app,{...app,permissions:['files.read']}),/读取文件/);
+});
 
 test('validation accepts rebuilt rows but rejects edited input or newer results',()=>{
   const row={id:'A',condition:'点击',expected:'详情',button:'展开',practice:{instructions:'核对',output:'旧结果'}};

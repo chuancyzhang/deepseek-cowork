@@ -1,6 +1,8 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const os = require('node:os');
+const digest = bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
 
 const isApp = manifest => manifest.contributes?.some(e => e.kind === 'workbench' && e.target === 'main');
 const validSource = id => typeof id === 'string' && /^[a-z][a-z0-9.-]{1,80}$/.test(id);
@@ -18,10 +20,72 @@ function nameOf(value) {
   return value.trim();
 }
 
+function rememberChat(app, chatId, scope) {
+  if (!chatId) return;
+  if (scope) {
+    if (typeof scope !== 'string' || !scope.startsWith('[')) throw new Error('无法识别项目文件夹。');
+    app.projectChats ??= {};
+    app.projectChats[scope] = chatId;
+  } else app.chatId = chatId;
+}
+
 // Installed packages are immutable. Multiple named apps can reference the same
 // snapshot without sharing their navigation, draft, design or version history.
 class WorkbenchApps {
-  constructor(host) { this.host = host; }
+  constructor(host) { this.host = host; this.transfers = new Map(); }
+
+  async transfer({id,hash}={}) {
+    let bytes,info,filenames;
+    if(id){
+      const app=findApp(await this.host.state(),id);
+      if(app.versions[0].hash!==hash)throw Error('应用已更新，请重新选择版本。');
+      const pkg=await this.snapshot(app.versions[0]);
+      const files=[...pkg.files].map(([name,content])=>[name,content.toString('base64')]);
+      filenames=files.map(([name])=>name);
+      bytes=Buffer.from(JSON.stringify({format:'cowork.workbench.v1',files}));
+      info={kind:'app',name:app.name,version:pkg.manifest.version,hash:pkg.hash,sha256:digest(bytes),
+        permissions:pkg.manifest.capabilities||[],count:files.length};
+    }
+    const dir=await fs.mkdtemp(path.join(os.tmpdir(),'cowork-app-'));
+    const token=crypto.randomUUID(),file=path.join(dir,'workbench.cowork-app');
+    this.transfers.set(token,file);
+    try{
+      if(bytes)await fs.writeFile(file,bytes,{flag:'wx'});
+      return {token,path:file,info,files:filenames};
+    }catch(e){await this.release(token);throw e;}
+  }
+
+  async release(token) {
+    const file=this.transfers.get(token);
+    if(!file)return;
+    this.transfers.delete(token);
+    await fs.rm(file,{force:true});
+    await fs.rmdir(path.dirname(file));
+  }
+
+  async closeTransfers(){
+    for(const token of [...this.transfers.keys()]){
+      try{await this.release(token);}
+      catch(error){console.warn('workbench_transfer_release_failed',error.code||error.name);}
+    }
+  }
+
+  async receive({token,info}){
+    const file=this.transfers.get(token);
+    if(!file||!info||!validHash(info.sha256))throw Error('接收已过期，请重新下载。');
+    if((await fs.stat(file)).size>26*1024*1024)throw Error('应用包超过大小限制。');
+    const bytes=await fs.readFile(file);
+    if(digest(bytes)!==info.sha256)throw Error('下载的应用与发布版本不一致。');
+    let data;
+    try{data=JSON.parse(bytes.toString('utf8'));}catch{throw Error('应用包已损坏。');}
+    if(data?.format!=='cowork.workbench.v1')throw Error('此应用格式不受支持。');
+    const pkg=this.host.receivedPackage(data.files);
+    if(!isApp(pkg.manifest)||pkg.hash!==info.hash||pkg.files.size!==info.count||pkg.manifest.version!==info.version||
+       JSON.stringify(pkg.manifest.capabilities||[])!==JSON.stringify(info.permissions))throw Error('应用内容或权限与发布说明不一致。');
+    this.host.packages.set(pkg.hash,pkg);
+    console.info('workbench_share_verified',pkg.hash);
+    return this.host.previewSnapshot(pkg.hash);
+  }
 
   async snapshot({source, hash}) {
     if (!validSource(source) || !validHash(hash)) throw new Error('应用版本记录无效。');
@@ -112,12 +176,14 @@ class WorkbenchApps {
     }
   }
 
-  save({token,id,name,baseHash,designId}) {
+  save({token,id,name,baseHash,designId,teamSource}) {
     return this.host.mutate(async state=>{
       const pkg = this.host.previews.get(token);
       if (!pkg || !isApp(pkg.manifest)) throw new Error('应用预览已过期，请重新预览。');
       const item = id ? findApp(state,id) : null;
       if (item && item.versions[0].hash !== baseHash) throw new Error('应用已更新，请核对新版或另存为新应用。');
+      if(teamSource&&(typeof teamSource!=='string'||teamSource.length>2000||item&&item.teamSource!==teamSource))
+        throw Error('请选择同一来源的本机副本。');
       const app = item || {id:'app.'+crypto.randomUUID(),name:nameOf(name ?? pkg.manifest.name),versions:[]};
       // A history selection or copy can reuse immutable bytes. In particular,
       // don't rewrite a package that another app is still displaying.
@@ -136,6 +202,7 @@ class WorkbenchApps {
         for (const other of state.apps) if (other.designId === designId) delete other.designId;
         app.designId = designId;
       }
+      if(teamSource)app.teamSource=teamSource;
       delete app.failure;
       await this.host.writeState(state);
       this.host.discard(token);
@@ -144,9 +211,14 @@ class WorkbenchApps {
     });
   }
 
-  change({action,id,name,target,chatId,designId,hash,previous}) {
+  change({action,id,name,target,chatId,designId,hash,previous,scope,project}) {
     return this.host.mutate(async state=>{
-      if (action === 'startup') {
+      if (action === 'project') {
+        if (typeof project !== 'string' || !path.isAbsolute(project)) throw new Error('请选择有效的项目。');
+        state.projectApps ??= {};
+        if (id) state.projectApps[project] = findApp(state,id).id;
+        else delete state.projectApps[project];
+      } else if (action === 'startup') {
         if (id !== 'home' && id !== 'last') findApp(state,id);
         state.startup = id;
       } else {
@@ -170,9 +242,10 @@ class WorkbenchApps {
             break;
           case 'open':
             if (app.versions[0].hash !== hash) throw new Error('应用版本已改变，请重新打开。');
-            if (previous && previous.id !== id) findApp(state,previous.id).chatId = previous.chatId;
+            if (previous) rememberChat(findApp(state,previous.id),previous.chatId,previous.scope);
             state.lastApp = id;
-            app.chatId = chatId;
+            state.lastProject = project;
+            rememberChat(app,chatId,scope);
             app.openedAt = Date.now();
             delete app.failure;
             break;
@@ -181,12 +254,15 @@ class WorkbenchApps {
             app.failure = '上次打开失败，可重试或选择历史版本。';
             if (state.startup === id || state.startup === 'last' && state.lastApp === id) state.startup = 'home';
             break;
-          case 'leave': app.chatId = chatId; break;
+          case 'leave': rememberChat(app,chatId,scope); break;
           case 'delete':
             state.apps = state.apps.filter(a=>a!==app);
             state.removedApps = [...new Set([...state.removedApps || [], ...app.versions.map(v=>v.hash)])];
             if (state.startup === id) state.startup = 'home';
-            if (state.lastApp === id) delete state.lastApp;
+            if (state.lastApp === id) { delete state.lastApp; delete state.lastProject; }
+            for (const [key, value] of Object.entries(state.projectApps || {})) {
+              if (value === id) delete state.projectApps[key];
+            }
             break;
           default: throw new Error('未知应用操作。');
         }
@@ -197,8 +273,10 @@ class WorkbenchApps {
     });
   }
 
+  rememberChat(app,chatId,scope) { rememberChat(app,chatId,scope); }
+
   summary(state) {
-    return {apps:state.apps, startup:state.startup || 'home', lastApp:state.lastApp, arranged:state.arranged};
+    return {apps:state.apps, startup:state.startup || 'home', lastApp:state.lastApp, lastProject:state.lastProject, projectApps:state.projectApps || {}, arranged:state.arranged};
   }
 }
 module.exports = {WorkbenchApps,isApp};

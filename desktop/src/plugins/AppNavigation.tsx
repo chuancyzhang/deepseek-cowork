@@ -66,20 +66,26 @@ export function AppSwitcher({show,toggle}:{show:boolean;toggle:(open:boolean)=>v
     if(c.selectedId.current||c.creationOpen||apps.startup==='home')return;
     const id=apps.startup==='last'?apps.lastApp:apps.startup;
     const app=apps.list.find(item=>item.id===id);
-    if(app)void apps.run(()=>apps.open(app));
+    const key=apps.startup==='last'?c.registry.inventory.lastProject:undefined;
+    const project=key?c.settings?.projects.find(p=>apps.projectKey(p)===key&&!p.archived&&!p.hidden):undefined;
+    if(key&&!project){c.setNotice('上次的项目不可用，已保留应用和聊天。');return;}
+    if(app)void apps.run(()=>apps.open(app,project));
   },[c.loading,c.serviceError]);
   const close=()=>toggle(false);
   const act=(fn:()=>Promise<unknown>)=>{close();void apps.run(fn);};
   if(!active||c.creationOpen)return null;
+  const project=apps.activeProject;
+  const title=project?project.name+' · '+active.name:active.name;
   return <div className="workbench-switch">
     <span className="navigation-divider"/>
     <button aria-label="返回 Cowork" title="返回 Cowork" disabled={apps.busy} onClick={()=>act(apps.back)}><ArrowLeft size={15}/><span>Cowork</span></button>
-    <button className="active-workbench" title={active.name} disabled={apps.busy} aria-haspopup="menu" aria-expanded={show}
-      onClick={event=>{setPos(anchor(event));toggle(!show);}}><span>{active.name}</span><ChevronDown size={14}/></button>
+    <button className="active-workbench" title={title} disabled={apps.busy} aria-haspopup="menu" aria-expanded={show}
+      onClick={event=>{setPos(anchor(event));toggle(!show);}}><span>{title}</span><ChevronDown size={14}/></button>
     {show&&pos&&createPortal(<SidebarMenu anchor={pos} onClose={close} label="切换应用" className="switch-app-menu" first={<>
       <button role="menuitem" onClick={()=>act(apps.back)}><ArrowLeft size={15}/>返回 Cowork</button>
       <div className="sidebar-menu-separator"/>
-      {apps.list.map(app=><button key={app.id} role="menuitem" title={app.name} onClick={()=>act(()=>apps.open(app))}>
+      {project&&<button role="menuitem" onClick={()=>act(()=>apps.open(active))}><PanelsTopLeft size={15}/>独立打开此应用</button>}
+      {apps.list.map(app=><button key={app.id} role="menuitem" title={app.name} onClick={()=>act(()=>apps.open(app,project))}>
         {active.id===app.id?<Check size={15}/>:<PanelsTopLeft size={15}/>}<span>{app.name}</span></button>)}
       <div className="sidebar-menu-separator"/>
       <button role="menuitem" onClick={()=>act(()=>apps.design(active))}><Sparkles size={15}/>继续设计</button>

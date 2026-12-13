@@ -11,6 +11,7 @@ import Usage, {UsageToolbarButton, type UsageView} from '../Usage';
 import { Drafts, type Draft } from '../drafts';
 import DraftRecovery from '../DraftRecovery';
 import Sidebar from '../Sidebar';
+import {useApps} from './useApps';
 import {SidebarApps} from './AppNavigation';
 import MessageBubble, {AssistantTurn, GenerationTaskStatus, RunStatus} from '../MessageBubble';
 import {activeReview} from '../reviews';
@@ -46,6 +47,7 @@ import {resolveTaskNotice} from '../host/taskNotices';
 import {useHostField, useSessionField} from '../host/context';
 export default function BuiltinWorkbench() {
   const account=useEnterpriseAccount();
+  const apps=useApps();
   const {
     projectDialog, sidebarLayout, sidebarConversations, changeSidebar, host, usePluginAction,
     creationOpen, creationTab, enterCreation, exitCreation, settings, setSettings,
@@ -303,7 +305,13 @@ const fileTools = editor && current && <>{editor.file.payload.untitled?<input cl
   ]} error={error}/></>;
 
 return <div className={`app-shell ${sidebar ? '' : 'sidebar-hidden'}`}>
-    {sidebar && <Sidebar apps={!creationOpen && registry.inventory.apps?.length ? <SidebarApps/> : undefined} confirm={confirm} account={account} conversations={conversations} supplemental={sidebarConversations} layout={sidebarLayout} toolsRef={sidebarTools} onLayoutAction={changeSidebar} onError={error} projects={settings?.projects || []} selected={current?.id || ''} route={route} running={runningConversations}
+    {sidebar && <Sidebar
+      chooseApp={creationOpen||!apps.list.length?undefined:project=>apps.setDialog({kind:'project',project})}
+      projectApp={creationOpen?undefined:project=>{
+        const app=apps.defaultApp(project);
+        return app&&{name:app.name,open:()=>void apps.run(()=>apps.open(app,project))};
+      }}
+      apps={!creationOpen && registry.inventory.apps?.length ? <SidebarApps/> : undefined} confirm={confirm} account={account} conversations={conversations} supplemental={sidebarConversations} layout={sidebarLayout} toolsRef={sidebarTools} onLayoutAction={changeSidebar} onError={error} projects={settings?.projects || []} selected={current?.id || ''} route={route} running={runningConversations}
       onSelect={id => void switchConversation(id)} onNew={async (workspace, groupId) => {await newConversation(workspace, undefined, groupId).catch(failure => error(failure.message));}}
       onUpdateDetails={() => void openSettings('update')} onRoute={next => void goRoute(next)} onProject={() => void addProject()}
       onProjectAction={(action, project) => void projectAction(action, project)} onAction={(action, item) => void conversationAction(action, item)} onMore={moreConversations} hasMore={hasMoreConversations}/>}

@@ -80,6 +80,28 @@ class TeamSpaceTests(unittest.TestCase):
         defaults.update(kwargs)
         return self.command("owner", "share.publish", **defaults)
 
+    def test_workbench_package_is_tied_to_a_specific_method_revision(self):
+        self.join()
+        def version(content, number):
+            info = {"name": "日报", "version": f"1.0.{number}", "count": 2, "permissions": ["theme"],
+                    "sha256": hashlib.sha256(content).hexdigest(), "hash": "a"*64}
+            return dict(title="日报", source_state="manual", content_type="method",
+                        body=json.dumps({"format": "cowork.shared.v1", "kind": "app", "payload": info}))
+        settings = version(b"source1", 1)
+        self.command("owner", "share.publish", **settings, expected=400)
+        self.command("owner", "share.publish", **settings,
+                     uploads=[self.upload(b"different", filename="workbench.cowork-app")], expected=400)
+        first = self.publish(**settings, uploads=[self.upload(b"source1", filename="workbench.cowork-app")])
+        self.publish(id=first["id"], revision=1, **version(b"source2", 2),
+                     uploads=[self.upload(b"source2", filename="workbench.cowork-app")])
+        versions = self.get("member", "/objects/share/"+first["id"])["snapshots"]
+        self.assertEqual([v["number"] for v in versions], [2, 1])
+        for v in versions:
+            asset, = v["assets"]
+            self.assertEqual(self.request("member", "GET", f"/team-spaces/{self.space}/files/{asset['revision_id']}").content,
+                             ("source"+str(v["number"])).encode())
+        self.assertFalse(self.get("member", "/shares?content_type=result")["items"])
+
     def test_method_classification_precedes_pagination_and_preserves_ordinary_titles(self):
         self.join()
         body = json.dumps({"format": "cowork.shared.v1", "kind": "expert",

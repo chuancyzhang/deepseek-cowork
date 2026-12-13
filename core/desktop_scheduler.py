@@ -23,6 +23,7 @@ class DesktopScheduler:
 
     def initialize_history(self):
         rows = self.s.config.get_favorite_run_history()
+        self.s.automations.tasks_with_models()
         self.save_history(rows)
         marker = "migration:schedule_sidebar_v1"
         with self.s.storage._connect() as db:
@@ -151,7 +152,17 @@ class DesktopScheduler:
             record = make_favorite_run_record(favorite, trigger_source="scheduler" if scheduled_at else source,
                                                scheduled_at=scheduled_at)
             run_id = uuid.uuid4().hex if prompt else ""
-            model_id = self.s.config.get_selected_model_id()
+            bound = favorite.get("model_id", "")
+            if source == "schedule":
+                bound = schedule.get("model_id") or bound
+            requested = (inputs or {}).get("model_id")
+            if requested and bound and requested != bound:
+                log.warning("automation_model_changed task=%s", favorite_id)
+                raise ValueError("任务模型已改变，资料没有发送。请重新打开任务核对。")
+            model_id = bound or requested or self.s.config.get_selected_model_id()
+            if not model_id:
+                raise ValueError("请先在「编辑任务」中选择模型。")
+            self.s.automations.check_model(model_id)
             record.update(run_id=run_id, task_revision=favorite["revision"], model_id=model_id,
                 skill_versions={name: hashlib.sha256(snapshot_manager.get_full_skill_prompt(name).encode()).hexdigest()
                                 for name in favorite.get("skill_names") or []})
@@ -170,6 +181,7 @@ class DesktopScheduler:
             cid = conversation["id"]
             self.s.storage.upsert_conversation(cid, title=favorite["name"])
             self.s.storage.update_conversation_meta(cid, {"selected_skill_names": favorite.get("skill_names") or [],
+                                                       "selected_model_id": model_id,
                                                        "automation_task_id": favorite_id, "automation_task_revision": favorite["revision"]})
             with self.lock:
                 record["session_id"] = cid
@@ -186,7 +198,7 @@ class DesktopScheduler:
             else:
                 claim.update(done=True, submission_status="draft_ready")
                 record.update(status="completed", summary="已创建能力组合会话，等待输入任务内容。", finished_at=int(time.time()))
-            log.info("automation_started task=%s run=%s conversation=%s status=%s", favorite_id, run_id, cid, claim["submission_status"])
+            log.info("automation_started task=%s run=%s conversation=%s status=%s model=%s", favorite_id, run_id, cid, claim["submission_status"], model_id)
         except Exception as exc:
             log.exception("favorite_start_failed favorite=%s run=%s", favorite_id, run_id)
             accepted = self.s.store.get_run(run_id) if run_id else None

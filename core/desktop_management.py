@@ -284,6 +284,7 @@ class Management:
                 return self.s.automations.run(p["id"], operation_id=p["request_id"], inputs={
                     "revision": p["revision"], "prompt": p["prompt"], "paths": p.get("paths", []),
                     "project_path": p.get("project_path", ""),
+                    **({"model_id": p["model_id"]} if p.get("model_id") else {}),
                 })
             return self.s.automations.run(p["id"], source=p.get("source") or "task", operation_id=p.get("request_id") or "")
         if method.startswith("variables."):

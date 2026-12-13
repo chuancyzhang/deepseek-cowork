@@ -1,5 +1,5 @@
 import type {Attachment,Conversation,FileSession,Plugin,Settings} from '../types';
-import {appScope,appChatMatches} from '../projects.ts';
+import {appScope,appChatMatches,pathKey,projectLayoutPath} from '../projects.ts';
 import type {HostStore} from './store';
 import type {WorkbenchController} from './workbench';
 import type {PluginRegistry} from '../plugins/registry';
@@ -12,6 +12,12 @@ export const managementWrites=['settings.select_model','settings.permission','se
 const readMethods:Record<string,string>={'conversations.list':'conversations.read','conversations.get':'conversations.read','conversations.search':'conversations.read','drafts.get':'drafts.read','editors.get':'document.read','files.list':'files.read','management.read':'management.read','state.get':'navigation','desktop.tabs':'desktop'};
 const writeMethods:Record<string,string>={'conversations.create':'conversations.write','conversations.select':'navigation','conversations.rename':'conversations.write','conversations.archive':'conversations.write','conversations.delete':'conversations.write','conversations.branch':'conversations.write','conversations.preferences':'conversations.write','runs.send':'runs.control','runs.stop':'runs.control','runs.respond':'runs.control','drafts.change':'drafts.write','drafts.save':'drafts.write','editors.open':'files.read','editors.change':'document.edit','editors.save':'document.edit','files.create':'files.write','navigation.go':'navigation','theme.set':'theme','dialogs.confirm':'dialogs','desktop.open':'desktop','desktop.close':'desktop','desktop.input':'desktop','desktop.clipboard':'desktop','desktop.reveal':'desktop','management.write':'management.write','state.change':'navigation'};
 const call=<T=any>(method:string,params?:unknown)=>window.cowork.call<T>(method,params);
+export function appBackend<T>(registry:PluginRegistry,action:'status'|'allow'|'disable'|'run',value?:unknown){
+  const app=registry.activeApp,project=registry.activeProject;
+  if(!app||registry.switching||!app.capabilities?.includes('backend'))throw Error('请在已打开的应用中使用后台。');
+  return call<T>('plugins.app_backend',{app:app.id,hash:app.hash,project:project?pathKey(projectLayoutPath(project)):'',
+    action,...(action==='run'?{params:value}:action==='allow'?{secrets:value}:{})});
+}
 Object.assign(readMethods,{'desktop.read':'desktop','desktop.profiles':'desktop','tasks.inspect':'conversations.read','tasks.agent':'conversations.read'});
 Object.assign(writeMethods,{'desktop.control':'desktop','desktop.resize':'desktop','desktop.reply':'desktop','desktop.surface':'desktop','desktop.navigate':'desktop','desktop.command':'desktop','tasks.stop':'runs.control','tasks.resume':'runs.control','commands.execute':'navigation'});
 Object.assign(readMethods,{'projects.list':'conversations.read','history.prepare':'conversations.read','conversations.export':'conversations.read','tasks.list':'conversations.read','files.describe':'files.read'});
@@ -30,6 +36,7 @@ export function previewSnapshot(theme: string) {
 export function previewInvoke(plugin: Plugin, theme: string, method: string) {
   const sample = previewSnapshot(theme);
   if (method === 'snapshot') return sample;
+  if (method === 'backend.call') throw Error('预览不运行后台，请保存并打开应用后再试。');
   if (!readMethods[method] || !plugin.capabilities.includes(readMethods[method])) {
     throw new Error('预览只提供示例内容，不能访问或修改实际数据。');
   }
@@ -83,6 +90,16 @@ export class HostSDK {
   }
   async invoke(lease:Lease,method:string,params:any={}) {
     this.assert(lease);
+    if(method==='backend.call'){
+      const {registry}=this.controller,project=registry.activeProject;
+      if(lease.mode!=='active'||lease.plugin!==registry.activeApp||
+        !lease.plugin.contributes.some(e=>e.id===lease.scope.extensionId&&e.kind==='workbench'&&e.target==='main'))
+        throw Error('预览不运行后台，请保存并打开应用后再试。');
+      const result=await appBackend(registry,'run',params);
+      this.assert(lease);
+      if(registry.activeApp!==lease.plugin||registry.activeProject!==project)throw Error('应用或项目已切换，请重新读取。');
+      return result;
+    }
     if(lease.mode==='preview')return previewInvoke(lease.plugin,this.controller.theme,method);
     if(this.isolatedApp(lease)){
       if(method in writeMethods)throw new Error('界面预览或切换期间不能修改工作内容。');

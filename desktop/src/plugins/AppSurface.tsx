@@ -1,6 +1,8 @@
 import {useEffect,useState,type ReactNode} from 'react';
 import {Check,Columns2,History,MessageSquare,Pencil,SquarePen,X} from 'lucide-react';
 import {useWorkbench} from '../host/Host';
+import Dialog from '../Dialog';
+import {appBackend} from '../host/sdk';
 import {appChatMatches} from '../projects';
 import {AppSwitcher} from './AppNavigation';
 import BuiltinWorkbench from './BuiltinWorkbench';
@@ -8,6 +10,62 @@ import type {AppLayout} from './registry';
 import {useApps} from './useApps';
 
 const labels:Record<AppLayout,string>={focus:'专注内容',split:'并排对话',float:'浮动对话'};
+
+type Access={enabled:boolean;reviewed:boolean;source:string};
+function useAppBackend(){
+  const {registry,confirm}=useWorkbench(),app=registry.activeApp!;
+  const supported=app.capabilities?.includes('backend');
+  const [access,setAccess]=useState<Access>(),[open,setOpen]=useState(false);
+  const [error,setError]=useState(''),[saving,setSaving]=useState(false),[attempt,retry]=useState(0);
+  const [dirty,setDirty]=useState(false);
+  useEffect(()=>{
+    if(!supported||registry.switching)return;
+    let current=true;
+    setError('');
+    void appBackend<Access>(registry,'status').then(value=>{
+      if(current){setAccess(value);setOpen(!value.reviewed);}
+    }).catch(reason=>{if(current){setOpen(true);setError(reason.message);}});
+    return ()=>{current=false;};
+  },[app.hash,registry.switching,attempt]);
+  async function save(allow:boolean,values?:FormData){
+    if(saving)return;
+    setSaving(true);setError('');
+    try{
+      await registry.track(appBackend(registry,allow?'allow':'disable',values&&Object.fromEntries(values)));
+      setAccess({...access!,reviewed:true,enabled:allow});setOpen(false);setDirty(false);
+    }catch(reason){setError((reason as Error).message);}
+    finally{setSaving(false);}
+  }
+  async function close(){
+    if(saving||dirty&&await confirm('放弃输入？','凭据尚未保存。',['继续填写','放弃'])!==1)return;
+    if(access&&!access.reviewed)return save(false);
+    setOpen(false);setDirty(false);
+  }
+  const dialog=open&&<Dialog className="backend-access" title={access?.enabled?'应用后台':'允许运行应用后台？'} onClose={()=>void close()}>
+    <p>{registry.activeProject?.name||'独立使用'} · {app.name}</p>
+    {access&&<>
+      <div>此版本的 Python 代码可以联网、读写本机文件和运行程序。请只允许你信任的代码。</div>
+      <details><summary>查看后台代码</summary><pre>{access.source}</pre></details>
+    </>}
+    {error&&<p role="alert">{error}</p>}
+    {!access?<button className="secondary" onClick={()=>retry(attempt+1)}>重试</button>:
+      access.enabled?<div className="button-row">
+        <button className="secondary" disabled={saving} onClick={()=>void close()}>关闭</button>
+        <button className="secondary" disabled={saving} onClick={()=>void save(false)}>
+          {app.backendSecrets?.length?'停用并清除凭据':'停用后台'}</button>
+      </div>:<form autoComplete="off" onChange={()=>setDirty(true)} onSubmit={e=>{e.preventDefault();void save(true,new FormData(e.currentTarget));}}>
+        {app.backendSecrets?.map(name=><label key={name}>{name}<input type="password" name={name} autoComplete="new-password" maxLength={8192} required/></label>)}
+        {!!app.backendSecrets?.length&&<p>凭据加密保存在本机，运行时交给这段代码。分享应用时不会打包凭据。</p>}
+        <div className="button-row">
+          <button type="button" className="secondary" disabled={saving} onClick={()=>void close()}>暂不运行</button>
+          <button type="submit" className="primary" disabled={saving}>{saving?'正在保存…':'允许此版本'}</button>
+        </div>
+      </form>}
+  </Dialog>;
+  return {dialog,ready:!supported||!!access?.reviewed,
+    blocked:!access&&error&&<div role="alert">{error} <button className="secondary" onClick={()=>retry(attempt+1)}>重试</button></div>,
+    manage:supported?()=>{if(access)setError('');setOpen(true);}:undefined};
+}
 
 function ChatPanel({close}:{close:()=>void}){
   const apps=useApps(),c=useWorkbench();
@@ -30,6 +88,7 @@ function ChatPanel({close}:{close:()=>void}){
 
 export default function AppSurface({children}:{children:ReactNode}){
   const c=useWorkbench(),apps=useApps(),app=apps.active!,project=apps.activeProject;
+  const backend=useAppBackend();
   const key=project?apps.projectKey(project):app.id;
   const history=c.registry.inventory.workspaceLayouts?.[key]||['focus'];
   const original=history[0];
@@ -46,7 +105,7 @@ export default function AppSurface({children}:{children:ReactNode}){
   }
   return <div className="app-surface">
     <header className="app-bar">
-      <AppSwitcher/>
+      <AppSwitcher onBackend={backend.manage}/>
       <button className="icon-button" title="调整布局" aria-label="调整布局" aria-pressed={!!preview}
         onClick={()=>choose(preview?undefined:original)}><Columns2 size={16}/></button>
       <button className="icon-button" title={open?'收起对话':'展开对话'} aria-label="应用对话" aria-expanded={open}
@@ -55,10 +114,11 @@ export default function AppSurface({children}:{children:ReactNode}){
         <button className="icon-button" title="继续设计" aria-label="继续设计" disabled={apps.busy} onClick={()=>void apps.run(()=>apps.design(app))}><Pencil size={15}/></button>}
     </header>
     <div className={'app-content layout-'+layout}>
-      <div className="app-content-main">{children}</div>
+      <div className="app-content-main">{backend.ready?children:!backend.dialog&&(backend.blocked||<p role="status">正在检查应用后台…</p>)}</div>
       {open?<ChatPanel close={()=>setOverride(false)}/>:layout==='float'&&
         <button className="app-float-launch primary" aria-label="展开浮动对话" onClick={()=>setOverride(true)}><MessageSquare size={18}/></button>}
     </div>
+    {backend.dialog}
     {preview&&<div className="layout-tray">
       <div className="layout-choices">
         {(Object.keys(labels) as AppLayout[]).map(name=><button key={name} aria-label={labels[name]} title={labels[name]} aria-pressed={preview===name&&!compare}

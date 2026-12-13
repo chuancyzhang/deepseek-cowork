@@ -7,7 +7,7 @@ const {WorkbenchApps,isApp} = require('./workbench-apps.cjs');
 const validId = /^[a-z][a-z0-9.-]{1,80}$/;
 const kinds = new Set(['workbench','page','panel','editor','command','menu','toolbar']);
 const capabilities = new Set(['document.read','document.edit','conversations.read','conversations.write','runs.control',
-  'drafts.read','drafts.write','files.read','files.write','management.read','management.write','navigation','theme','dialogs','desktop']);
+  'drafts.read','drafts.write','files.read','files.write','management.read','management.write','navigation','theme','dialogs','desktop','backend']);
 const mime = {'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8',
   '.css':'text/css; charset=utf-8','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg',
   '.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif','.woff':'font/woff','.woff2':'font/woff2','.ttf':'font/ttf'};
@@ -27,7 +27,7 @@ class PluginHost {
         const name = relative ? `${relative}/${entry.name}` : entry.name;
         if (entry.isSymbolicLink() || name.includes('\\') || name.includes(':')) throw new Error('插件包不能包含符号链接或无效资源路径。');
         if (entry.isDirectory()) { await walk(name); continue; }
-        if (!entry.isFile() || !mime[path.extname(name).toLowerCase()]) throw new Error('插件包包含不支持的资源：'+name);
+        if (!entry.isFile() || name!=='backend.py' && !mime[path.extname(name).toLowerCase()]) throw new Error('插件包包含不支持的资源：'+name);
         const stat = await fs.stat(path.join(real,name)); total += stat.size;
         if (stat.size > 4*1024*1024 || total > 16*1024*1024 || files.size >= 512) throw new Error('插件资源过大：单文件最多 4 MiB，完整包最多 16 MiB、512 个文件。');
         files.set(name,await fs.readFile(path.join(real,name)));
@@ -70,6 +70,14 @@ class PluginHost {
         ids.add(item.id);
       }
     }
+    if(files.has('backend.py') || caps.includes('backend') || manifest.backendSecrets!==undefined){
+      const code=files.get('backend.py'),keys=manifest.backendSecrets??[];
+      if(manifest.hostApi!==2||!isApp(manifest)||!caps.includes('backend')||!code?.length||code.length>256*1024)
+        throw Error('应用后台需要 workbench:main、backend 权限与不超过 256 KB 的 backend.py。');
+      if(!Array.isArray(keys)||keys.length>8||new Set(keys).size!==keys.length||
+          keys.some(k=>typeof k!=='string'||!/^[A-Z][A-Z0-9_]{0,47}$/.test(k)))
+        throw Error('backendSecrets 只填写凭据名称，例如 DB_URL，最多 8 项。');
+    }
     const digest = crypto.createHash('sha256');
     for (const [name,bytes] of [...files].sort(([a],[b])=>a.localeCompare(b))) digest.update(name+'\0'+bytes.length+'\0').update(bytes);
     const plugin = {manifest,files,hash:digest.digest('hex'),source:real};
@@ -83,7 +91,7 @@ class PluginHost {
     for(const entry of entries){
       if(!Array.isArray(entry)||entry.length!==2)throw Error('应用文件格式无效。');
       const [name,content]=entry;
-      if(typeof name!=='string'||name.length>1024||!mime[path.extname(name).toLowerCase()]||
+      if(typeof name!=='string'||name.length>1024||name!=='backend.py'&&!mime[path.extname(name).toLowerCase()]||
         name.split('/').some(part=>!part||part==='.'||part==='..'||/[\\:*?"<>|\x00-\x1F]|[. ]$/.test(part)||
           /^(?:con|aux|nul|prn|com\d|lpt\d)(?:\.|$)/i.test(part))||names.has(name.toLowerCase())){
         throw Error('应用包含无效或重复的文件名。');
@@ -270,6 +278,7 @@ class PluginHost {
     return {path:target};
   }
   asset(hash,name,designPick=false) {
+    if(name==='backend.py')return null;
     const plugin=this.packages.get(hash) || this.previewPackages.get(hash)?.snapshot;
     const bytes=plugin?.files.get(name); if (!bytes) return null;
     return {body:name.endsWith('.html') ? this.document((designPick ? '<script>('+previewPicker.toString()+')()</script>' : '')+bytes.toString('utf8')) : bytes,type:mime[path.extname(name).toLowerCase()]};

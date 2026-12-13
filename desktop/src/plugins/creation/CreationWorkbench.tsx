@@ -102,7 +102,7 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
     const request = ++generation.current;
     const session = {conversation_id:cid};
     const [themes,theme,generated,state] = await Promise.all([
-      call('themes.list',session),call('themes.preview',session),call('creation.candidate',session),call<PreviewState>('creation.preview_state',session),
+      call('themes.list',session),call('themes.preview',session),call('creation.candidate',{...session,prepare_sdk:request===1}),call<PreviewState>('creation.preview_state',session),
     ]);
     const dark = themes.appearance.mode === 'dark' || themes.appearance.mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches;
     const active = await call('themes.resolve',{dark});

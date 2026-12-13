@@ -9,7 +9,7 @@ let brandRead = 0;
 const { Backend } = require('./backend.cjs');
 const {applicationMenu} = require('./application-menu.cjs');
 const { PluginHost } = require('./plugins.cjs');
-const { CreationPreview } = require('./creation-preview.cjs');
+const { CreationPreview, refreshSdk } = require('./creation-preview.cjs');
 const { BrowserHost } = require('./browser.cjs');
 const { FileHost } = require('./files.cjs');
 const fileHost = new FileHost({releaseNative: lease => backend.call('file.release_native', {lease})});
@@ -426,6 +426,11 @@ else {
         }
         return state;
       }
+      if (method==='creation.candidate'&&params.prepare_sdk) {
+        const {workspace,path:candidate}=await backend.call(method,params);
+        await refreshSdk(workspace);
+        return {path:candidate};
+      }
       if (allowed.has(method)) return backend.call(method, params);
       if (['browser.open', 'browser.navigate', 'browser.close', 'browser.command'].includes(method)) return backend.call(method, params);
       if (method === 'browser.surface') return browserHost.show(params);
@@ -468,7 +473,11 @@ else {
       if (method === 'plugins.apps_discover') return plugins.apps.discover();
       if (method === 'plugins.apps_preview') return servePlugin(await plugins.apps.preview(params));
       if (method === 'plugins.apps_save') return plugins.apps.save(params);
-      if (method === 'plugins.apps_change') return plugins.apps.change(params);
+      if (method === 'plugins.app_backend') return plugins.apps.backend(params,(...args)=>backend.call(...args));
+      if (method === 'plugins.apps_change') {
+        if(params.action==='delete')await backend.call('backend.forget',{app:params.id});
+        return plugins.apps.change(params);
+      }
       if (method === 'creation.prepare') {
         const editing=params.app_id && params.new_design===true;
         let appName;

@@ -1,5 +1,30 @@
 const {BrowserWindow, nativeTheme} = require('electron');
 const {setTimeout:delay} = require('node:timers/promises');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const {createHash} = require('node:crypto');
+const {atomicWrite} = require('./platform.cjs');
+
+// Old design sessions were seeded once. Upgrade only unchanged, shipped reference
+// files. Never overwrite a user's edits or the application's own interface/client.js.
+const previousSdk = {
+  'README.md':'8affa45984cd31b30e8f044d88ddf1b5fde0ae0fa1f2990d0899a85c8589ca64',
+  'client.js':'82d975ba0b502a9724dcfd0db4bdb9fb74a408f0bf9eb0ffaaf4f35191389a61',
+  'client.d.ts':'6017c2214534e73c4c59a9df48cb17a0bbb44176335c91a442da931a52e78c2a',
+};
+async function refreshSdk(workspace) {
+  const dir=path.join(workspace,'reference','sdk');
+  await fs.mkdir(dir,{recursive:true});
+  if(path.relative(dir,await fs.realpath(dir)))throw Error('SDK 参考目录已移到设计目录外，请检查 reference/sdk。');
+  await Promise.all(Object.entries(previousSdk).map(async ([name,digest])=>{
+    const target=path.join(dir,name),source=path.join(__dirname,'../sdk',name);
+    const stat=await fs.lstat(target).catch(e=>{if(e.code!=='ENOENT')throw e;});
+    if(!stat)return fs.copyFile(source,target,fs.constants.COPYFILE_EXCL);
+    if(!stat.isFile()||stat.size>128*1024)return;
+    const text=(await fs.readFile(target,'utf8')).replace(/\r\n/g,'\n');
+    if(createHash('sha256').update(text).digest('hex')===digest)await atomicWrite(target,await fs.readFile(source));
+  }));
+}
 
 function query(frame, operation, argument = null) {
   return frame.executeJavaScript('('+operation.toString()+')('+JSON.stringify(argument)+')');
@@ -178,6 +203,10 @@ class CreationPreview {
       signal.throwIfAborted();
       plugin = {...snapshot.manifest,hash:snapshot.hash};
       this.plugins.checkPlacement(plugin,inventory);
+      if(snapshot.files.has('backend.py')){
+        phase='backend';
+        await this.call('backend.check',{source:new TextDecoder('utf-8',{fatal:true}).decode(snapshot.files.get('backend.py'))});
+      }
       phase = 'appearance';
       const dark = appearance.appearance.mode === 'dark' || appearance.appearance.mode === 'system' && nativeTheme.shouldUseDarkColors;
       const theme = await this.call('themes.resolve',{dark});
@@ -231,4 +260,4 @@ class CreationPreview {
   }
 }
 
-module.exports = {CreationPreview};
+module.exports = {CreationPreview,refreshSdk};

@@ -2,7 +2,7 @@
 
 文档适用版本：**5.4.5**；界面协议仍为 **SDK 2**。
 
-界面插件组合现有业务能力。执行扩展仍使用 Tool、Skill 或 MCP；界面插件不直接调用模型、访问数据库或维护第二套发送队列。
+完整工作台可以自带可选的 `backend.py`，用于联网、接数据库、读文件和保存数据。需要真实数据时先看下方「应用后台」。普通界面只组合现有业务能力，不直接调用模型或维护第二套发送队列。
 
 开发顺序：选择贡献点 → 声明能力 → 调用宿主 SDK → 预览并检查 → 应用。自动试跑细节见[实时预览](live-preview.md)，业务运行与发布边界见[技术文档](../../docs/technical-design.md)。
 
@@ -75,6 +75,7 @@ send.addEventListener('click', () => cowork.runs.send().catch(showError));
 | drafts | drafts.read / drafts.write | 修改宿主草稿；save 等待本机恢复副本写入；send 共用原发送队列 |
 | editors | document.read / document.edit；打开文件需 files.read | 编辑会话属于宿主；change 只改草稿，save 才写入文件 |
 | files | files.read / files.write | 限定工作目录与现有文件能力 |
+| backend | backend | 仅已保存、获用户授权的完整工作台可调用本版本的后台 |
 | management | management.read / management.write | `ManagementRead/Write` 明确枚举操作，不接受任意 RPC 名称 |
 | navigation、state、commands | navigation | 路由、版本化插件展示状态及已注册命令 |
 | theme | theme | 设置 light / dark / system；读取快照中的实际主题 |
@@ -82,6 +83,36 @@ send.addEventListener('click', () => cowork.runs.send().catch(showError));
 | desktop | desktop | 宿主管理的网页、终端、控制权、剪贴板和系统定位 |
 
 优先显式传入 `conversationId` 与文件路径，异步操作保持其原始归属。省略时采用贡献点绑定的会话／文件，整体工作台采用当前会话。终端输入还需当前 `control_revision`；插件不能绕过接管与交还规则。
+
+## 应用后台
+
+用户要把图表接上真实数据时，先判断合适的数据来源。可用已有技能和连接器查清接口及字段，也可以自己写 Python 请求公开接口、连接数据库、读取表格或使用 MCP 客户端。按需选一种做法，避免为数据来源另建工具或配置页。普通展示无需后台。
+
+1. 在原 `manifest.json` 的 `capabilities` 增加 `"backend"`，保留 `workbench:main`。将当前 `reference/sdk/client.js` 复制到 `interface/`，旧版应用里的副本可能还没有 `backend.call`。
+2. 在 `interface/backend.py` 写同步函数 `main(params, secrets)`，两个参数都是字典，结果可转成 JSON。每次调用启动一个独立的 Python 进程，按需联网，不启动常驻服务器。请设置请求超时。一次调用最多 35 秒，输入连同代码最多 1 MB，返回最多 4 MB。
+3. 工作目录是本机为当前应用和项目保留的数据目录。用相对路径保存文件或 SQLite 数据。修改设计、切换聊天、升级和回退不重置这个目录。旧数据格式需要兼容。复制、分享、新项目与独立使用分别开始。在项目中使用时，可通过 `os.getenv("COWORK_PROJECT_DIR")` 获取主文件夹，独立使用时没有这个变量。
+4. 需要密钥时，清单可选填 `"backendSecrets":["DB_URL","API_KEY"]`，只声明需要的名称。打开正式应用时由用户在宿主中填写，后台通过 `secrets["DB_URL"]` 读取。不要在源码、聊天、日志或返回结果里包含凭据，不要把页面传来的字符串当作代码、命令或 SQL 执行。
+
+示例，用内置 SQLite 记住收藏。调用参数由应用自己设计。
+
+```python
+import sqlite3
+
+def main(params, secrets):
+    with sqlite3.connect("items.db") as db:
+        db.execute("CREATE TABLE IF NOT EXISTS favorites (name TEXT PRIMARY KEY)")
+        if params.get("add"):
+            db.execute("INSERT OR IGNORE INTO favorites VALUES (?)", (params["add"],))
+        return [row[0] for row in db.execute("SELECT name FROM favorites ORDER BY name")]
+```
+
+```js
+await cowork.ready()
+const {preview} = await cowork.snapshot()
+const names = preview ? ["示例"] : await cowork.backend.call({})
+```
+
+先报告就绪，预览和切换前的试跑只展示明确标记的示例，不能调用后台。正式打开后按需调用，避免订阅每次快照都刷新。刷新无需发送消息或调用模型。真实数据注明来源与时间，失败时保留原内容、说明原因并提供重试，不能用示例伪装成功。外部写入须有明确的用户操作。回退应用版本不会撤销外部操作。
 
 ## 实例、预览与切换
 

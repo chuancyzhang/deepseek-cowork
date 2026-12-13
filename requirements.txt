@@ -16,6 +16,8 @@ duckduckgo-search
 beautifulsoup4
 PyYAML>=6.0.3
 requests
+PyMySQL[rsa]>=1.1,<2
+psycopg[binary]>=3.2,<4
 websocket-client
 markdown
 anthropic>=0.3.0

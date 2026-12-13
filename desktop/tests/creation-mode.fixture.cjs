@@ -384,10 +384,26 @@ async function checkApplications(original){
   const source=path.join(fresh.meta.workspace_dir,'interface');
   await fs.cp(path.resolve(__dirname,'../examples/workbench'),source,{recursive:true});
   const manifest=JSON.parse(await fs.readFile(path.join(source,'manifest.json'),'utf8'));
+  manifest.capabilities.push('backend');
   await fs.writeFile(path.join(source,'manifest.json'),JSON.stringify({...manifest,name:'周报助手'}));
+  await fs.writeFile(path.join(source,'backend.py'),"def main(params, secrets):\n    return {'total': sum(params['orders'])}\n");
+  await fs.appendFile(path.join(source,'main.js'),"\nwindow.readTotal=()=>host.backend.call({orders:[12,30]});\n");
   await rpc('themes.appearance',{value:{mode:'light',reading:{}}});
-  await click('试跑已有候选');await click('保存并打开');
+  await click('试跑已有候选');
+  await until('!!document.querySelector(".creation-preview-content [data-ready=true] iframe")');
+  const previewFrame=window.webContents.mainFrame.frames.find(item=>item.url.includes('design-pick'));
+  assert.match(await previewFrame.executeJavaScript('window.readTotal().catch(e=>e.message)'),/预览不运行后台/);
+  await click('保存并打开');
   await until('document.querySelector(".active-workbench")?.textContent==="周报助手"');
+  await until('!!document.querySelector("dialog.backend-access[open]")');
+  await snapshot('app-backend');
+  await click('允许此版本');
+  await until('!!document.querySelector(".app-content-main [data-ready=true] iframe")');
+  const liveFrame=window.webContents.mainFrame.frames.find(item=>item.url.startsWith('cowork-plugin://'));
+  assert.equal(await liveFrame.executeJavaScript('window.readTotal().then(result=>result.total)'),42);
+  await menu();await click('应用后台');await click('停用后台');
+  await until('!document.querySelector("dialog.backend-access[open]")');
+  assert.match(await liveFrame.executeJavaScript('window.readTotal().catch(e=>e.message)'),/后台未启用/);
   await click('Cowork');
   await until('document.querySelector("[aria-label=消息输入]")?.value==="未发送的首页草稿"');
 

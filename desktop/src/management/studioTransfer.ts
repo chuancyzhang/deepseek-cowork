@@ -73,6 +73,7 @@ export function decodeShare(body:string):Shared{
   }catch{throw invalid();}
 }
 const permissionLabels:Record<string,string>={
+  backend:'运行本机代码，可联网并读写文件',
   'document.read':'读取文档','document.edit':'修改文档','conversations.read':'读取聊天','conversations.write':'管理聊天',
   'runs.control':'发送和停止任务','drafts.read':'读取草稿','drafts.write':'修改草稿','files.read':'读取文件','files.write':'写入文件',
   'management.read':'读取管理信息','management.write':'修改设置和配置',navigation:'页面导航',theme:'主题',dialogs:'文件选择和对话框',desktop:'控制工作区'

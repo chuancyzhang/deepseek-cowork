@@ -9,6 +9,7 @@ import {AppLibrary} from './AppLibrary';
 
 const Appearance = lazy(() => import('../management/Preferences').then(module => ({default: module.Appearance})));
 const permissions: Record<string, string> = {
+  backend:'运行本机代码，可联网并读写文件',
   'document.read': '读取当前文档', 'document.edit': '编辑当前文档',
   'conversations.read': '读取对话', 'conversations.write': '修改对话', 'runs.control': '控制运行',
   'drafts.read': '读取草稿', 'drafts.write': '修改草稿', 'files.read': '读取文件', 'files.write': '写入文件',

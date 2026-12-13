@@ -98,7 +98,8 @@ class DesktopCreation:
         cid = str(p.get("conversation_id") or "")
         if method == "creation.candidate":
             candidate = self.candidate_path(cid)
-            return {"path": str(candidate) if candidate else None}
+            return {"path": str(candidate) if candidate else None,
+                    **({"workspace": str(s.workspace(cid).resolve())} if p.get("prepare_sdk") else {})}
         require_mode(s.config, "creation")
         with s.lock:
             source = s.conversations.record(cid)

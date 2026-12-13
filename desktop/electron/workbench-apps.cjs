@@ -53,6 +53,27 @@ function rememberChat(app, chatId, scope) {
 class WorkbenchApps {
   constructor(host) { this.host = host; this.transfers = new Map(); }
 
+  // Only the saved snapshot supplies executable bytes. Never accept code, a
+  // filesystem path, a project directory or a backend command from the iframe.
+  async backend({app,hash,project='',action,params,secrets},call) {
+    const state=await this.host.state(),saved=findApp(state,app),pkg=this.host.packages.get(hash);
+    if(!pkg?.manifest.capabilities?.includes('backend')||saved.versions[0].hash!==hash||
+      state.lastApp!==app||(state.lastProject||'')!==project||project&&!state.projectLinks?.[project]?.includes(app))
+      throw Error('应用或项目已变化，请重新打开应用。');
+    const source=new TextDecoder('utf-8',{fatal:true}).decode(pkg.files.get('backend.py'));
+    const request={app,hash,project,source};
+    if(action==='status')return {...await call('backend.status',request),source};
+    if(action==='allow'){
+      const names=pkg.manifest.backendSecrets||[];
+      if(names.some(k=>typeof secrets?.[k]!=='string'||!secrets[k]||secrets[k].length>8192))
+        throw Error('请填写应用所需的凭据。');
+      return call('backend.allow',{...request,secrets:names.length?Object.fromEntries(names.map(k=>[k,secrets[k]])):undefined});
+    }
+    if(action==='disable')return call('backend.disable',request);
+    if(action==='run')return call('backend.run',{...request,params});
+    throw Error('不支持的应用后台操作。');
+  }
+
   async transfer({id,hash}={}) {
     let bytes,info,filenames;
     if(id){

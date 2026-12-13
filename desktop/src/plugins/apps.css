@@ -100,6 +100,16 @@
 .app-revision-row button {flex:none}
 .app-name-dialog input {display:block;margin-block:8px 18px;width:100%}
 .native-dialog.app-version-preview {width:min(1100px,92vw);max-width:92vw}
+.backend-access{line-height:1.65;overflow-wrap:anywhere}
+.backend-access .section-heading h2{font-size:18px;margin:0}
+.backend-access details,.backend-access label{margin:14px 0}
+.backend-access summary{font-size:13px;color:var(--muted);cursor:pointer}
+.backend-access pre{padding:12px;max-height:34vh;overflow:auto;background:var(--soft);font-size:12px;white-space:pre-wrap;user-select:text}
+.backend-access label{display:grid;gap:4px;font-size:13px}
+.backend-access input{border:1px solid var(--line);border-radius:7px;color:var(--text);background:var(--bg);padding:8px;min-width:0}
+.backend-access form p{color:var(--muted);font-size:12px}
+.backend-access [role=alert]{color:var(--error)}
+.backend-access .button-row{margin-top:22px;justify-content:flex-end;flex-wrap:wrap}
 .app-version-preview .preview-frame {height:min(60vh,700px);min-height:160px;border:1px solid var(--line);margin-block:12px;overflow:hidden}
 .app-version-preview .section-heading,.saved-app-versions .section-heading {overflow-wrap:anywhere}
 .app-version-preview [role=alert],.app-name-dialog [role=alert],.saved-app-library [role=alert] {color:var(--error);overflow-wrap:anywhere}

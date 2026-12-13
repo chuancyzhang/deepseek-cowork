@@ -106,6 +106,8 @@ class DesktopService:
         self.reviews = DesktopReviews(self)
         from core.desktop_creation import DesktopCreation
         self.creation = DesktopCreation(self)
+        from core.desktop_app_backend import AppBackend
+        self.app_backend = AppBackend(self)
         from core.desktop_home import DesktopHome
         from core.desktop_studio import DesktopStudio
         self.studio = DesktopStudio(self)
@@ -299,7 +301,7 @@ class DesktopService:
         for domain in (self.workbench, self.conversations, self.conversation_runtime, self.sidebar, self.files,
                        self.management, self.settings_pages, self.settings_api, self.messaging,
                        self.updates, self.models, self.skillhub, self.connections, self.media, self.reviews, self.creation,
-                       self.home_layout, self.studio):
+                       self.home_layout, self.studio, self.app_backend):
             if method in domain.methods:
                 return domain.dispatch(method, p)
         cid = str(p.get("conversation_id") or "")
@@ -344,6 +346,7 @@ class DesktopService:
                 self.scheduler.close()
                 self.messaging.close()
                 self.workbench.close()
+                self.app_backend.close()
                 self.jobs.close()
                 self.models.close()
                 self.conversations.close()

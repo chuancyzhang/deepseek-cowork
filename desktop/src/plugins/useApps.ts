@@ -238,7 +238,7 @@ export function useApps(){
     try{await save(plugin,{name});}finally{await discard(plugin);}
   }
   async function remove(app:SavedApp){
-    if(await c.confirm('删除「'+app.name+'」？','从我的应用中移除它和 '+app.versions.length+' 个版本。聊天、项目、业务文件和设计源文件保留。'+
+    if(await c.confirm('删除「'+app.name+'」？','从我的应用中移除它和 '+app.versions.length+' 个版本，并清除后台授权与凭据。聊天、项目、业务文件和设计源文件保留。'+
       (startup===app.id?'启动时将回到聊天首页。':''),['取消','删除'])!==1)return;
     await change('delete',app.id);
   }

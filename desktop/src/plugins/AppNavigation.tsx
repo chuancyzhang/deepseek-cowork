@@ -69,7 +69,7 @@ export function AppStartup(){
   return null;
 }
 
-export function AppSwitcher(){
+export function AppSwitcher({onBackend}:{onBackend?:()=>void}={}){
   const apps=useApps(),active=apps.active;
   const [pos,setPos]=useState<MenuAnchor>();
   const close=()=>setPos(undefined);
@@ -92,6 +92,7 @@ export function AppSwitcher(){
         {active.id===app.id?<Check size={15}/>:<PanelsTopLeft size={15}/>}<span>{app.name}</span></button>)}
       <div className="sidebar-menu-separator"/>
       <button role="menuitem" onClick={()=>{close();apps.setDialog({kind:'versions',app:active});}}><History size={15}/>历史版本</button>
+      {onBackend&&<button role="menuitem" onClick={()=>{close();onBackend();}}><Settings2 size={15}/>应用后台</button>}
       <button role="menuitem" onClick={()=>act(()=>apps.change('startup',apps.startup===active.id?'home':active.id))}>
         <Star size={15}/>{apps.startup===active.id?'启动时返回首页':'设为启动应用'}</button>
       <button role="menuitem" onClick={()=>act(apps.manage)}><Settings2 size={15}/>管理应用</button>

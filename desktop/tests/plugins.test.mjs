@@ -198,8 +198,37 @@ test('project applications keep independent chats and remove only the bindings o
   assert.deepEqual(removed.workspaceLayouts,{[a]:['float','focus']});
 });
 
+test('app backend uses saved bytes, not editable files or supplied code, and enforces application scope',async t=>{
+  const {host,src,dir}=await appFixture(t);
+  const manifest=JSON.parse(await fs.readFile(path.join(src,'manifest.json'),'utf8'));
+  const script="def main(params, secrets): return 7";
+  await fs.writeFile(path.join(src,'backend.py'),script);
+  await assert.rejects(host.preview(src),/backend 权限/);
+  manifest.capabilities.push('backend');
+  manifest.backendSecrets=['API_KEY'];
+  await fs.writeFile(path.join(src,'manifest.json'),JSON.stringify(manifest));
+  const {id,versions}=await host.apps.save({token:(await host.preview(src)).token});
+  const hash=versions[0].hash;
+  await host.apps.change({id,action:'open',hash});
+  assert.equal(host.asset(hash,'backend.py'),null);
+  await fs.writeFile(path.join(src,'backend.py'),'other code');
+  const call=async(method,request)=>({method,request});
+  const args={app:id,hash,action:'run',params:{n:2},source:'replacement'};
+  const result=await host.apps.backend(args,call);
+  assert.deepEqual(result,{method:'backend.run',request:{app:id,hash,project:'',source:script,params:{n:2}}});
+  await assert.rejects(host.apps.backend({...args,project:dir},call),/已变化/);
+  await assert.rejects(host.apps.backend({...args,action:'allow'},call),/凭据/);
+  const next=await host.preview(src);
+  await host.apps.save({token:next.token,id,baseHash:hash});
+  await assert.rejects(host.apps.backend(args,call),/已变化/);
+});
+
 test('shared snapshots exclude chat and project bindings and only update after a verified preview',async t=>{
   const {host,src}=await appFixture(t),recipient=(await appFixture(t)).host;
+  const manifest=JSON.parse(await fs.readFile(path.join(src,'manifest.json'),'utf8'));
+  manifest.capabilities.push('backend');
+  await fs.writeFile(path.join(src,'manifest.json'),JSON.stringify(manifest));
+  await fs.writeFile(path.join(src,'backend.py'),'def main(params, secrets): return 1');
   const saved=await host.apps.save({token:(await host.preview(src)).token,designId:'SECRET-DESIGN'});
   const id=saved.id,hash=saved.versions[0].hash;
   await host.apps.change({id,hash,action:'open',chatId:'SECRET-CHAT',scope:'["SECRET-PROJECT"]'});
@@ -211,6 +240,8 @@ test('shared snapshots exclude chat and project bindings and only update after a
       assert.doesNotMatch(data.toString(),/SECRET-/);
       await fs.writeFile(temp.path,data);
       const info=pack.info,token=temp.token;
+      assert.ok(info.permissions.includes('backend'));
+      assert.ok(pack.files.includes('backend.py'));
       await assert.rejects(recipient.apps.receive({token,info:{...info,permissions:[]}}),/不一致/);
       const plugin=await recipient.apps.receive({token,info});
       assert.equal(plugin.hash,hash);

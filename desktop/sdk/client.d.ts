@@ -10,6 +10,7 @@ export type ManagementWrite='settings.select_model'|'settings.permission'|'setti
 export type EditorTarget={path?:string;conversationId?:string};
 export type HistoryGuard={hash:string;revision:number};
 export interface Cowork {
+  backend:{call<T=unknown>(params?:Record<string,unknown>):Promise<T>};
   ready():Promise<{hostApi:2}>; snapshot():Promise<Snapshot>; subscribe(callback:(snapshot:Snapshot)=>void):()=>void; dispose():void;
   conversations:{list(options?:{offset?:number}):Promise<Conversation[]>;get(conversationId:string):Promise<Conversation>;search(query:string):Promise<Conversation[]>;create(workspace?:string):Promise<Conversation>;select(conversationId:string):Promise<void>;rename(conversationId:string,title:string):Promise<unknown>;archive(conversationId:string):Promise<unknown>;delete(conversationId:string):Promise<unknown>;branch(conversationId:string,messageId:string):Promise<Conversation>;preferences(conversationId:string,value:Record<string,unknown>):Promise<unknown>;pin(conversationId:string,pinned:boolean):Promise<unknown>;restore(conversationId:string):Promise<unknown>;export(conversationId:string):Promise<{name:string;text:string}>;reference(conversationId:string,sourceId:string):Promise<unknown>};
   runs:{send(conversationId?:string):Promise<void>;stop(conversationId:string,runId?:string):Promise<unknown>;respond(conversationId:string,runId:string,requestId:string,response:Record<string,unknown>):Promise<unknown>};

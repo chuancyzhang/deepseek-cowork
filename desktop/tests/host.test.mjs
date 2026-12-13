@@ -8,6 +8,26 @@ import {PluginRegistry} from '../src/plugins/registry.ts';
 import {SaveCoordinator} from '../src/host/saveCoordinator.ts';
 import {MessageProjection,mergeEvents,messageGroups} from '../src/runtime.ts';
 
+test('backend calls cannot choose their app, permission or project, or deliver results after a switch',async()=>{
+  const sdk=new HostSDK(new HostStore()),registry=new PluginRegistry(),requests=[];
+  sdk.controller={registry};
+  const plugin={id:'app.one',hash:'v1',capabilities:['backend'],contributes:[{id:'main',kind:'workbench',target:'main'}]};
+  const lease={active:true,mode:'warm',plugin,scope:{extensionId:'main'}};
+  registry.activeApp=plugin;
+  registry.activeProject={path:'/new',previous_paths:['/original']};
+  let finish;
+  const pending=new Promise(resolve=>finish=resolve);
+  globalThis.window={cowork:{call:(method,p)=>{requests.push({method,p});return pending;}}};
+  await assert.rejects(sdk.invoke(lease,'backend.call'),/预览/);
+  lease.mode='active';
+  await assert.rejects(sdk.invoke(lease,'backend.allow'),/未声明/);
+  const input={app:'other',action:'allow',project:'elsewhere',source:'ignored'};
+  const result=sdk.invoke(lease,'backend.call',input);
+  assert.deepEqual(requests,[{method:'plugins.app_backend',p:{app:'app.one',hash:'v1',project:'/original',action:'run',params:input}}]);
+  registry.activeProject={path:'/two'};finish({answer:42});
+  await assert.rejects(result,/切换/);
+});
+
 test('browser presentation opens once without overriding selection, closed panels or background chats',()=>{
   const host=new HostStore(),initial=()=>({selected:'new'});
   host.set('navigation:selected','a');host.set('navigation:route','chat');

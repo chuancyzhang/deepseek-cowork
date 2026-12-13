@@ -3,13 +3,12 @@ import {WindowRow, LongText} from './HistoryWindow';
 import {MarkdownBlocks,plainFence} from './markdownBlocks';
 import ReactMarkdown, {type Components, type UrlTransform} from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { BookmarkPlus, BookOpen, Check, ChevronDown, ChevronUp, ChevronRight, CircleHelp, Copy, ExternalLink, FileText, GitBranch, PanelRightOpen, Image as ImageIcon, Link, LoaderCircle, MessageSquare, MoreHorizontal, Pencil, Puzzle, RefreshCw, Sparkles, Trash2, Users, Wrench } from 'lucide-react';
+import { Blocks, Star, FileOutput, Presentation, FileSpreadsheet, BookOpen, Check, ChevronDown, ChevronUp, ChevronRight, CircleHelp, Copy, ExternalLink, FileText, GitBranch, PanelRightOpen, Image as ImageIcon, Link, LoaderCircle, MessageSquare, MoreHorizontal, Pencil, Puzzle, RefreshCw, Sparkles, Trash2, Users, Wrench } from 'lucide-react';
 import {agentRecords, agentTools} from './subagents';
 import type { FileReference, Message, TurnFile } from './types';
 import {FileSummary} from './WorkspaceChanges';
 import { messageText, toolErrorText, messageTime, replyParts, elapsedTime, thinkingTime, formatDuration, type TurnTiming, type QuestionRecord } from './runtime';
-import {useDisclosure, useHost} from './host/context';
-import {saveAnswerTask} from './reusableTasks';
+import {useDisclosure} from './host/context';
 import {videoPathKey} from './host/videoTasks';
 import InlineVisualization from './InlineVisualization';
 import { markdownFilePath, markdownUrl, messageAttachments, remarkFileReferences } from './attachments';
@@ -213,13 +212,15 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, a
   message: Message; active: boolean; cid: string; onAction: (action: string, message: Message) => void; onFile: (path: string) => void; answerOnly?: boolean; changeSummary?: ReactNode; readOnly?: boolean; videoFiles?: ReadonlyMap<string, unknown>;
 }) {
   const [copied, setCopied] = useState(false);
-  const [more, setMore] = useState(false), [failure, setFailure] = useState('');
-  const host = useHost();
+  const [more, setMore] = useState<'actions'|'formats'|null>(null), [failure, setFailure] = useState('');
   const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!more) return;
-    const close = (event: PointerEvent) => {if (!menu.current?.contains(event.target as Node)) setMore(false);};
-    const key = (event: KeyboardEvent) => {if (event.key === 'Escape') setMore(false);};
+    const close = (event: PointerEvent) => {if (!menu.current?.contains(event.target as Node)) setMore(null);};
+    const key = (event: KeyboardEvent) => {if (event.key === 'Escape') {
+      setMore(more==='formats'?'actions':null);
+      menu.current?.querySelector('button')?.focus({preventScroll:true});
+    }};
     document.addEventListener('pointerdown', close); document.addEventListener('keydown', key);
     return () => {document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', key);};
   }, [more]);
@@ -254,9 +255,20 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, a
       <button title="复制消息" aria-label="复制消息" onClick={async () => { try {await window.cowork.call('clipboard.write', {text}); setCopied(true); setFailure(''); setTimeout(() => setCopied(false), 1500);} catch (error) {setFailure('复制未完成：' + (error as Error).message);} }}>{copied ? <Check size={14}/> : <Copy size={14}/>}</button>
       {!readOnly && message.role === 'user' && !message.meta?.same_turn_guidance && <><button title="编辑消息" disabled={active} onClick={() => onAction('edit', message)}><Pencil size={14}/></button><button title="删除此处及后续对话" disabled={active} onClick={() => onAction('delete', message)}><Trash2 size={14}/></button></>}
       {!readOnly && message.role === 'assistant' && !message.live && <><button title="重新生成" disabled={active} onClick={() => onAction('retry', message)}><RefreshCw size={14}/></button><button title="从此轮开侧边聊天" onClick={() => onAction('side', message)}><PanelRightOpen size={14}/></button><button title="从这里创建分支" onClick={() => onAction('branch', message)}><GitBranch size={14}/></button></>}
-      {!readOnly && message.role === 'assistant' && !message.live && <div className="message-more" ref={menu}><button title="更多操作" aria-expanded={more} onClick={() => setMore(!more)}><MoreHorizontal size={15}/></button>{more && <div className="message-more-menu">
-        {!!text && !message.tool_calls?.length && <button onClick={() => {setMore(false);saveAnswerTask(host,cid,message.id);}}><BookmarkPlus size={14}/>下次照这样做</button>}
-        {[['office', '生成办公稿'], ['skill', '沉淀为 Skill']].map(([action, title]) => <button key={action} onClick={() => {setMore(false); onAction(action, message);}}>{title}</button>)}</div>}</div>}
+      {!readOnly && message.role === 'assistant' && !message.live && <div className="message-more" ref={menu}>
+        <button title="更多操作" aria-label="更多操作" aria-expanded={!!more} onClick={() => setMore(more?null:'actions')}><MoreHorizontal size={15}/></button>
+        {more && <div className="message-more-menu" role="group" aria-label={more==='formats'?'选择文件格式':'回答操作'}>
+          {more==='formats'?<>
+            {([['docx','Word 文档',FileText],['xlsx','Excel 表格',FileSpreadsheet],['pptx','PPT 演示文稿',Presentation]] as const).map(([format,label,Icon])=>
+              <button key={format} onClick={()=>{setMore(null);onAction('office:'+format,message);}}><Icon size={16}/>{label}</button>)}
+          </>:<>
+            <button onClick={()=>setMore('formats')}><FileOutput size={16}/>生成文件</button>
+            <hr/>
+            {!!text && !message.tool_calls?.length && <button onClick={()=>{setMore(null);onAction('task',message);}}><Star size={16}/>存为常用任务</button>}
+            <button onClick={()=>{setMore(null);onAction('skill',message);}}><Blocks size={16}/>做成技能</button>
+          </>}
+        </div>}
+      </div>}
       </div>
       {message.role === 'assistant' && <MessageTimestamp createdAt={message.created_at}/>}</div>
     {failure && <p className="error-text" role="alert">{failure}</p>}
@@ -303,7 +315,7 @@ export function GenerationTaskStatus({task, statusLabel = '正在处理', durati
   const format = office ? ({docx:'Word 文档',pptx:'PPT 演示文稿',xlsx:'Excel 工作簿'}[task.format] || task.format.toUpperCase()) : '可复用技能';
   const stage = statusLabel !== '正在处理' ? statusLabel : waiting ? '等待开始' : task.status !== 'generating' ? '草稿已提交，正在完成回复' : office ? '正在整理内容' : '正在提炼可复用方法';
   return <div className="generation-task">
-    <div className="generation-task-heading"><span className="generation-task-icon" aria-hidden="true">{office ? <FileText size={22}/> : <Sparkles size={22}/>}</span><div className="generation-task-identity"><strong role="status">{office ? '正在生成办公稿' : '正在沉淀为 Skill'}</strong><div className="generation-task-target" title={target + ' · ' + format}>{target} · {format}</div></div></div>
+    <div className="generation-task-heading"><span className="generation-task-icon" aria-hidden="true">{office ? <FileText size={22}/> : <Blocks size={22}/>}</span><div className="generation-task-identity"><strong role="status">{office ? '正在生成文件' : '正在整理技能'}</strong><div className="generation-task-target" title={target + ' · ' + format}>{target} · {format}</div></div></div>
     <div className="generation-task-footer"><span className="generation-task-stage" role="status"><LoaderCircle className="spin" size={14}/>{stage}</span><div className="generation-task-process">{toggle && <button className="process-summary" aria-expanded={expanded} onClick={toggle}>{expanded ? '收起执行过程' : '查看执行过程'}<ChevronRight size={13} className={expanded ? 'rotated' : ''}/></button>}{duration != null && <small className="process-duration">已用时 {formatDuration(duration)}</small>}</div></div>
   </div>;
 }

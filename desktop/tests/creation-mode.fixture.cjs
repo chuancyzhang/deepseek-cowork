@@ -212,7 +212,7 @@ async function checkModelRouting(cid){
         const payload=JSON.parse(Buffer.concat(parts).toString());
         received[i].push(payload);
         const compare=JSON.stringify(payload.messages).includes('只读判断一条例子');
-        const content=compare?JSON.stringify({decision:JSON.stringify(payload.messages).includes('仅提醒华东')?'排除':'选入',
+        const content=JSON.stringify(payload.messages).includes('提炼可复用的操作说明')?JSON.stringify({name:'区域汇总',prompt:'按地区汇总数据，列出各区合计。'}):compare?JSON.stringify({decision:JSON.stringify(payload.messages).includes('仅提醒华东')?'排除':'选入',
           reason:JSON.stringify(payload.messages).includes('仅提醒华东')?'客户属于华南，不在华东范围内。':'新版覆盖华南客户。'}):'按地区汇总';
         const chunk=(delta,finish_reason=null)=>'data: '+JSON.stringify({id:'routing',model:provider,
           choices:[{index:0,delta,finish_reason}]})+'\n\n';
@@ -233,10 +233,21 @@ async function checkModelRouting(cid){
     await until('!!document.querySelector(".message-more>button")');
     assert.equal((await rpc('settings.get')).selected_model_id,ids[1]);
     await read('document.querySelector(".message-more>button").click()');
-    await click('下次照这样做');
-    await until('document.querySelector(".reusable-task")?.innerText.includes("测试渠道 A")');
-    await click('提炼做法');await click('用作草稿');
-    await read('document.querySelector(".reusable-task details summary").click()');
+    await click('存为常用任务');
+    await until('document.querySelector(".workspace .review-task")?.innerText.includes("测试渠道 A")');
+    assert.ok(await read('document.querySelector(".review-task .task-prompt").getBoundingClientRect().top-document.querySelector(".review-task fieldset").getBoundingClientRect().top<105'));
+    assert.equal(await read('document.querySelector(".review-task .draft-name input").value'),'区域汇总');
+    assert.equal(await read('!!document.querySelector("dialog[open]")'),false);
+    await snapshot('answer-task');
+    await field('.review-task .task-prompt textarea','按地区汇总，再检查是否有缺失地区。');
+    await click('关闭 常用任务');
+    await until('!document.querySelector(".review-task")');
+    await read('document.querySelector(".message-more>button").click()');
+    await click('存为常用任务');
+    await until('!!document.querySelector(".review-task .task-prompt textarea")');
+    assert.equal(await read('document.querySelector(".review-task .task-prompt textarea").value'),'按地区汇总，再检查是否有缺失地区。');
+    assert.equal(received[0].filter(r=>JSON.stringify(r.messages).includes('提炼可复用的操作说明')).length,1);
+    await click('试用与例子');
     await field('[aria-label=试用样例]','ROUTE-ONLY-A 虚构数据北区 42');
     await click('只读试用');await until('!!document.querySelector(".trial-result")');
     assert.equal(received[1].length,0,'The global default must not receive any sample');
@@ -249,7 +260,14 @@ async function checkModelRouting(cid){
     assert.equal(received[0].length,count);
     assert.equal(received[1].length,0);
     assert.equal(await read('document.querySelector("[aria-label=试用样例]").value'),'ROUTE-ONLY-A 虚构数据北区 42');
-    await click('取消');await click('放弃编辑');
+    await rpc('conversation.preferences',{conversation_id:cid,value:{selected_model_id:ids[0]}});
+    await click('保存到常用任务');
+    await until('document.querySelector(".review-saved")?.innerText.includes("任务已保存")');
+    const fromAnswer=(await rpc('favorites.list')).find(item=>item.name==='区域汇总');
+    assert.equal(fromAnswer.model_id,ids[0]);
+    assert.equal(fromAnswer.prompt,'按地区汇总，再检查是否有缺失地区。');
+    await rpc('conversation.preferences',{conversation_id:cid,value:{selected_model_id:ids[1]}});
+    await click('关闭 区域汇总');
     const task=await rpc('favorites.save',{value:{name:'试用路由',prompt:'仅汇总地区',model_id:ids[0],reusable:true,requires_files:true,
       schedule:{schedule_type:'daily',time_of_day:'09:00',enabled:false,prompt_mode:'custom',custom_prompt:'SCHEDULE-ONLY-B',model_id:ids[1]}}});
     const file=path.join(process.env.COWORK_APP_DATA_DIR,'routing.txt');

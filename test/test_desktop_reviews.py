@@ -185,6 +185,99 @@ def test_generate_keeps_composer_draft_and_reuses_accepted_submission(service):
     assert s.store.versioned_state("draft:a") == before
 
 
+def test_answer_shortcuts_are_bound_to_the_authenticated_run(service):
+    s = service
+    call = s.reviews.dispatch
+    params = {"conversation_id": "a", "message_id": "a-answer", "start": True}
+    word = call("reviews.create", {**params, "kind": "office", "format": "docx"})
+    assert call("reviews.create", {**params, "kind": "office", "format": "docx"})["id"] == word["id"]
+    assert s.dispatch.call_count == 1
+    s.runs[word["run_id"]]["status"] = "interrupted"
+    excel = call("reviews.create", {**params, "kind": "office", "format": "xlsx"})
+    assert excel["id"] != word["id"]
+    s.runs[excel["run_id"]]["status"] = "interrupted"
+    draft = call("reviews.create", {**params, "kind": "skill"})
+    args = {"kind": "skill", "content": {"skill_name": "check", "description": "核对来源", "instructions_md": "区分事实与建议。"}}
+    receipt = s.reviews.submit_tool("a", draft["run_id"], args)
+    assert receipt["review"]["id"] == draft["id"]
+    assert s.reviews.submit_tool("a", draft["run_id"], {**args, "draft_id": word["id"]}) == receipt
+    assert s.reviews.get("a", word["id"])["status"] == "generating"
+    assert len(s.reviews.entries("a")) == 3
+    assert not s.reviews.entries("b")
+    assert not s.events[-1]["data"]["open"]
+    with pytest.raises(ValueError, match="属于另一轮"):
+        s.reviews.submit_tool("a", "outsider", {**args, "draft_id": draft["id"]})
+    s.config.set_skill_enabled = Mock()
+    saved = call("reviews.save", {"conversation_id": "a", "id": draft["id"],
+                                  "revision": s.reviews.get("a", draft["id"])["revision"]})
+    s.config.set_skill_enabled.assert_called_once_with("check", False, persist_strict=True)
+    assert saved["status"] == "saved"
+
+
+def test_answer_file_while_previous_reply_finishes_waits_for_user(service):
+    s = service
+    s.store.latest_run = Mock(return_value={"id": "earlier", "status": "running"})
+    call = s.reviews.dispatch
+    params = {"conversation_id": "a", "kind": "office", "message_id": "a-answer", "start": True}
+    draft = call("reviews.create", params)
+    assert draft["status"] == "setup" and not draft.get("generation_error")
+    with pytest.raises(ValueError, match="属于另一轮"):
+        s.reviews.submit_tool("a", "earlier", {"kind": "office", "draft_id": draft["id"]})
+    s.store.latest_run.return_value = None
+    assert call("reviews.create", params)["id"] == draft["id"]
+    s.dispatch.assert_not_called()
+    ready = call("reviews.generate", {"conversation_id": "a", "id": draft["id"], "revision": draft["revision"]})
+    assert ready["status"] == "generating" and s.dispatch.call_count == 1
+
+
+def test_task_draft_isolated_during_failure_retry_and_manual_save(service):
+    s = service
+    s.conversations.record = s.storage.get_conversation_record
+    s.automations = Mock()
+    s.automations.from_answer.return_value = {"project": {"name": "资料", "path": str(s.workspace("a"))},
+                                              "requires_files": True, "prompt": "原始材料"}
+    s.automations.save.return_value = {"id": "kept", "name": "核对资料"}
+    s.jobs = Mock()
+    s.jobs.submit.side_effect = [{"job_id": "first"}, {"job_id": "second"}]
+    call = s.reviews.dispatch
+    params = {"conversation_id": "a", "message_id": "a-answer", "kind": "task", "start": True}
+    s.store.put_state("job:first", {"status": "running"})
+    draft = call("reviews.create", params)
+    assert draft["model_id"] == "fixture" and "原始材料" not in str(draft)
+    assert call("reviews.create", params)["id"] == draft["id"]
+    assert s.jobs.submit.call_count == 1
+    info = {"conversation_id": "a", "id": draft["id"]}
+    with pytest.raises(ValueError, match="不属于"):
+        call("reviews.get", {**info, "conversation_id": "b"})
+    first = s.jobs.submit.call_args.kwargs["on_settled"]
+    first({"id": "first", "status": "failed", "error": "没有收到结果"}, Mock())
+    failed = call("reviews.create", params)
+    assert failed["generation_error"] == "没有收到结果"
+    assert s.jobs.submit.call_count == 1
+    s.store.put_state("job:second", {"status": "running"})
+    call("reviews.generate", {**info, "revision": failed["revision"]})
+    first({"id": "first", "status": "failed", "error": "迟到"}, Mock())
+    assert call("reviews.get", info)["run"]["id"] == "second"
+    s.jobs.submit.call_args.kwargs["on_settled"]({"id": "second", "status": "cancelled"}, Mock())
+    entry = call("reviews.get", info)
+    fields = {**entry["content"], "name": "核对资料", "prompt": "按项目汇总新资料。"}
+    ready = call("reviews.update", {**info, "revision": entry["revision"], "value": {"content": fields}})
+    assert ready["status"] == "ready" and not s.automations.save.called
+    publish = {**info, "revision": ready["revision"]}
+    s.automations.get.return_value = {"item": {"name": fields["name"], "reusable": True, "model_id": "fixture",
+                                               "workspace_dir": str(s.workspace("b"))}}
+    with pytest.raises(ValueError, match="所属项目"):
+        call("reviews.save", {**publish, "task_id": "other-project", "task_revision": 1})
+    assert not s.automations.save.called
+    assert call("reviews.save", publish)["saved_id"] == "kept"
+    assert call("reviews.save", publish)["saved_id"] == "kept"
+    assert s.automations.save.call_count == 1
+    assert s.automations.save.call_args.args[0] == {"name": "核对资料", "prompt": fields["prompt"],
+        "requires_files": True, "workspace_dir": str(s.workspace("a")), "execution_mode": "workspace",
+        "model_id": "fixture", "reusable": True}
+    assert not s.dispatch.called
+
+
 def test_tool_entry_uses_authenticated_claim_and_does_not_accept_conversation_argument(service):
     s = service
     s.request_agent = Mock(return_value={"status": "ok"})
@@ -237,7 +330,9 @@ def test_office_review_publishes_real_word_and_slides_without_rewriting_them(ser
     identity = receipt["review"]["id"]
     entry = service.reviews.get("a", identity)
     opened = service.reviews.dispatch("reviews.open", {"conversation_id": "a", "id": identity})
-    assert opened["payload"]["preview_kind"] == "office"
+    assert opened["payload"]["preview_kind"] == "office_native"
+    assert opened["payload"]["native_format"] == extension
+    assert opened["payload"]["native_snapshot"]
     assert opened["payload"]["read_only"]
     saved = service.reviews.dispatch("reviews.save", {"conversation_id": "a", "id": identity, "revision": entry["revision"], "fingerprint": opened["fingerprint"]})
     assert Path(saved["saved_path"]).read_bytes() == original.read_bytes()

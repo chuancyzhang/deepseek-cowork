@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, BookOpen, Check, ChevronDown, ChevronRight, FileDiff, FileText, Folder, Globe, ListChecks, Maximize2, MessageSquare, Minimize2, Pin, PinOff, Plus, Pencil, LoaderCircle, RefreshCw, Search, Terminal, Users, X } from 'lucide-react';
+import { ArrowLeft, Blocks, BookOpen, Check, ChevronDown, ChevronRight, FileDiff, FileText, Folder, Globe, ListChecks, Maximize2, MessageSquare, Minimize2, Pin, PinOff, Plus, Pencil, LoaderCircle, RefreshCw, Search, Star, Terminal, Users, X } from 'lucide-react';
 import type { Conversation, FileSession, Run, TurnFile } from './types';
 import {isActive} from './runtime';
 import {useDraft} from './host/draftState';
@@ -104,7 +104,8 @@ export default function Workspace(props: Props) {
         task:{...task,section:showingAgents ? 'calls' : task.section}});
     }
   }, [value.task,value.agents]);
-  const openReviews = reviews.filter(item => !(value.reviewClosed || []).includes(item.id) || (value.reviewOpen || []).includes(item.id));
+  const openReviews = reviews.filter(item => value.reviewOpen?.includes(item.id) ||
+    (!item.from_answer && !value.reviewClosed?.includes(item.id)));
   const selectedReview = openReviews.find(item=>'review:'+item.id===value.selected)?.id || '';
   const floating = value.filesOpen && !value.filesPinned;
   const fileSelected = editors.some(editor=>'file:'+editor.file.path===value.selected);
@@ -180,7 +181,7 @@ export default function Workspace(props: Props) {
     ...(value.changesOpen ? [{id:'changes',name:'变更',icon:<FileDiff size={14}/>,select:props.openChanges,close:()=>change({changesOpen:false,...(value.selected==='changes'?returnToWorkspace:{})})}] : []),
     ...(value.fileHistory ? [{id:'file-history',name:'文件记录',icon:<FileDiff size={14}/>,select:()=>change({selected:'file-history'}),close:()=>change({fileHistory:undefined,...(value.selected==='file-history'?returnToWorkspace:{})})}] : []),
     ...(value.libraryOpen ? [{id:'library',name:'资料库',icon:<BookOpen size={14}/>,select:()=>change({selected:'library'}),close:()=>change({libraryOpen:false,...(value.selected==='library'?returnToWorkspace:{})})}] : []),
-    ...openReviews.map(item=>({id:'review:'+item.id,name:reviewTitle(item),icon:<FileText size={14}/>,select:()=>props.openReview(item.id),close:()=>change({reviewOpen:(value.reviewOpen||[]).filter(id=>id!==item.id),reviewClosed:[...new Set([...(value.reviewClosed||[]),item.id])],...(selectedReview===item.id?returnToWorkspace:{})})})),
+    ...openReviews.map(item=>({id:'review:'+item.id,name:reviewTitle(item),detail:item.title,icon:item.kind==='task'?<Star size={14}/>:item.kind==='skill'?<Blocks size={14}/>:<FileText size={14}/>,select:()=>props.openReview(item.id),close:()=>change({reviewOpen:(value.reviewOpen||[]).filter(id=>id!==item.id),reviewClosed:[...new Set([...(value.reviewClosed||[]),item.id])],...(selectedReview===item.id?returnToWorkspace:{})})})),
     ...editors.map(editor=>({id:'file:'+editor.file.path,name:(multi ? folderLabel(editor.file.path, editors.map(item => item.file.path)) : editor.file.name)+(editor.text!==editor.saved ? ' •' : ''),detail:editor.file.path,icon:<FileText size={14}/>,select:()=>void props.selectFile(editor.file.path),close:()=>void props.closeFile(editor.file.path)})),
     ...tabs.map(tab=>({id:'workbench:'+tab.id,name:tab.title,detail:tab.kind==='web'?tab.url:tab.cwd,icon:tab.kind==='web'?<Globe size={14}/>:<Terminal size={14}/>,select:()=>{change({selected:'workbench:'+tab.id});void call('workbench.activate',{conversation_id:tab.conversation_id||cid,tab_id:tab.id}).catch(failure=>error(failure.message));},close:()=>void closeNative(tab)})),
   ];

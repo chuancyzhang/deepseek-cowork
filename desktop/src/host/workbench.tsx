@@ -5,7 +5,7 @@ import type {LibrarySelection} from '../management/libraryCatalog';
 import type {UsageView} from '../Usage';
 import {EventSelection,MessageProjection,mergeWindowEvents,isActive,mergeEvents,unwrapEvents,messageText,interactionRecords,type ProjectionIssue} from '../runtime';
 import {Drafts,type Draft} from '../drafts';
-import {reviewId} from '../reviews';
+import {reviewId, mergeReviews, type ReviewSummary} from '../reviews';
 import {emptyPlan,noteVersion} from '../plugins/creation/designPlan';
 import {emptyWorkspace,type WorkspaceView} from '../Workspace';
 import {newSideTab,showSideTab} from '../sideChats';
@@ -341,7 +341,11 @@ export function useWorkbenchController() {
     if (!cid) return;
     host.set<WorkspaceView>(host.sessionKey('workspaceView', cid), previous => {
       const view = previous || emptyWorkspace();
-      return {...view, selected:'review:' + review, reviewOpen:[...new Set([...(view.reviewOpen || []),review])], reviewClosed:(view.reviewClosed || []).filter(id=>id!==review)};
+      const reviews=host.get<ReviewSummary[]>(host.sessionKey('reviews',cid),[]);
+      const shortcuts=new Set(reviews.filter(item=>item.from_answer).map(item=>item.id));
+      // Only the visible tab changes. Each draft and its edits stay with its own reply.
+      const open=(view.reviewOpen || []).filter(id=>id!==review && !(shortcuts.has(review)&&shortcuts.has(id)));
+      return {...view, selected:'review:' + review, reviewOpen:[...open,review], reviewClosed:(view.reviewClosed || []).filter(id=>id!==review)};
     });
     host.set(host.sessionKey('workspaceOpen', cid), true);
   }
@@ -373,10 +377,15 @@ export function useWorkbenchController() {
       return;
     }
     try {
-      if (action === 'office' || action === 'skill') {
+      if (action.startsWith('office:') || action === 'skill' || action === 'task') {
+        const [kind,format]=action.split(':');
         await saveView(id);
-        const review = await call('reviews.create', {conversation_id:id, kind:action, message_id:message.id});
-        if (selectedId.current === id) openReview(review.id, id);
+        const review = await call<ReviewSummary>('reviews.create', {conversation_id:id,kind,format,message_id:message.id,start:true});
+        const {id:draftId,kind:draftKind,title,format:extension,status,revision,source_message_id,run_id,from_answer}=review;
+        host.set<ReviewSummary[]>(host.sessionKey('reviews',id),previous=>mergeReviews(previous||[],[
+          {id:draftId,kind:draftKind,title,format:extension,status,revision,source_message_id,run_id,from_answer}
+        ]));
+        if (selectedId.current === id && agentNavigationSequence.current===navigationSequence) openReview(review.id, id);
         return;
       }
       if (!['branch', 'edit', 'retry', 'delete'].includes(action)) return;

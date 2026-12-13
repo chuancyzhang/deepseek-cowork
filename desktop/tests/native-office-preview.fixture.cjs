@@ -165,10 +165,10 @@ app.whenReady().then(async()=>{
   await read('window.showReview()');await until('Boolean(document.querySelector(".review-file iframe[data-pending=false]"))');
   const releases=()=>read(`calls.filter(c=>c.method==='file.release_preview'&&c.params.url===${JSON.stringify(inputs[0].payload.url)}).length`);
   const beforeClose=await releases();
-  await read(`[...document.querySelectorAll('button')].find(button=>button.textContent==='调整要求').click()`);
+  await read('document.querySelector("[aria-label=调整要求]").click()');
   await until('!document.querySelector(".review-file iframe")');
   assert.equal(await releases(),beforeClose,'switching review settings must retain the snapshot');
-  await read(`[...document.querySelectorAll('button')].find(button=>button.textContent==='返回审阅').click()`);
+  await read(`[...document.querySelectorAll('button')].find(button=>button.textContent==='返回草稿').click()`);
   await until('Boolean(document.querySelector(".review-file iframe[data-pending=false]"))');
   await read('window.closeReview()');await until(`calls.filter(c=>c.method==='file.release_preview'&&c.params.url===${JSON.stringify(inputs[0].payload.url)}).length===${beforeClose+1}`);
   await read('window.holdReviewOpen=true;window.showReview()');await until('Boolean(window.resolveReviewOpen)');

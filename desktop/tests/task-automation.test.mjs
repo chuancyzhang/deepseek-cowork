@@ -20,7 +20,7 @@ import {createRoot} from 'react-dom/client';
 import RunHistory from ${modulePath('management/RunHistory.tsx')};
 import Capabilities from ${modulePath('management/Capabilities.tsx')};
 import MessageBubble from ${modulePath('MessageBubble.tsx')};
-import {ReusableTaskDialog} from ${modulePath('ReusableTask.tsx')};
+import {ReusableTaskDialog,TaskReview} from ${modulePath('ReusableTask.tsx')};
 import {TeamTrial} from ${modulePath('management/TeamTrial.tsx')};
 import {taskInProject} from ${modulePath('reusableTasks.ts')};
 import {StoreContext} from ${modulePath('host/context.tsx')};
@@ -45,7 +45,12 @@ window.emit=event=>listeners.forEach(listener=>listener([event]));
 window.cowork={onEvents:listener=>{listeners.add(listener);return()=>listeners.delete(listener);},call:async(method,p={})=>{
   window.calls.push({method,p:clone(p)});
   if(method==='favorites.list')return task?[clone(task)]:[];
-  if(method==='favorites.from_answer')return {name:'整理周报',prompt:'按地区汇总，核对退款。',requires_files:true,project:{path:'D:/sales',name:'销售'}};
+  if(method==='reviews.save'){
+    const draft=p.value;
+    task={name:draft.name,prompt:draft.prompt,reusable:true,requires_files:draft.requires_files,model_id:'A',
+      execution_mode:'workspace',workspace_dir:'D:/sales',skill_names:[],id:'method',revision:1};
+    window.emit({event:'schedule_changed'});return clone(task);
+  }
   if(method==='dialog.choose')return ['D:/new.csv'];
   if(method==='studio.get')return shelves.get(p.scope)||{revision:-1,value:[]};
   if(method==='studio.set'){
@@ -86,8 +91,16 @@ function Fixture(){const [kind,setKind]=useState('favorites'),[failure,setFailur
   if(kind.startsWith('team-'))return <TeamTrial id={kind} team={{goal:kind,order:'sequential',roles:[{name:'校对',duty:'检查'}]}}/>;
   return <StoreContext.Provider value={store}><div className="management-layout" style={{height:'100vh',background:'var(--bg)',color:'var(--text)'}}><nav className="management-nav"><button className={kind==='favorites'?'selected':''} onClick={()=>setKind('favorites')}>常用任务</button><button className={kind==='schedule_history'?'selected':''} onClick={()=>setKind('schedule_history')}>运行记录</button></nav><main className="management-content">{failure&&<p role="alert">{failure}</p>}{kind==='schedule_history'?<RunHistory openConversation={id=>window.opened.push(id)}/>:<Capabilities key={kind} kind={kind} onError={setFailure} onDirty={()=>{}} confirm={async()=>1} openConversation={id=>window.opened.push(id)}/>}</main></div></StoreContext.Provider>;
 }
+function Answer(){
+  const [value,setValue]=useState(null);
+  const open=(action,message)=>{if(action==='task')setValue({name:'整理周报',prompt:'按地区汇总，核对退款。',requires_files:true,local:true})};
+  return <><MessageBubble cid="source" active={false} message={{id:'answer',role:'assistant',content:'本周华东区销售额为 20 万元。'}} onAction={open} onFile={()=>{}}/>
+    {value&&<div className="review-workspace"><TaskReview cid="source" modelId="A" project={{path:'D:/sales',name:'销售'}}
+      value={value} change={setValue} disabled={false} save={async()=>{await window.cowork.call('reviews.save',{value});setValue(null)}}/>
+      <button onClick={()=>setValue(null)}>关闭草稿</button></div>}</>;
+}
 createRoot(document.getElementById('root')).render(<StoreContext.Provider value={store}>
-  <Fixture/><MessageBubble cid="source" active={false} message={{id:'answer',role:'assistant',content:'本周华东区销售额为 20 万元。'}} onAction={()=>{}} onFile={()=>{}}/>
+  <Fixture/><Answer/>
   <ReusableTaskDialog openConversation={id=>window.opened.push(id)}/>
 </StoreContext.Provider>);`);
     await writeFile(path.join(data,'index.html'),'<meta charset="utf-8"><div id="root"></div><script type="module" src="./entry.tsx"></script>');

@@ -11,7 +11,6 @@ export type ReusableTask = {
 };
 export type TaskTemplate = Pick<ReusableTask, 'name' | 'prompt' | 'requires_files'>;
 export type TaskDialogRequest =
-  | {kind: 'answer'; conversation_id: string; message_id: string}
   | {kind: 'save'; template: TaskTemplate; project?: ProjectRecord | null}
   | {kind: 'run'; task: ReusableTask; project?: ProjectRecord | null};
 
@@ -23,8 +22,4 @@ export function openReusableTask(host: HostStore, input: ReusableTask | TaskTemp
   host.set<TaskDialogRequest>('reusableTask:dialog', 'id' in input
     ? {kind: 'run', task: input, project}
     : {kind: 'save', template: input, project});
-}
-
-export function saveAnswerTask(host: HostStore, conversation_id: string, message_id: string) {
-  host.set<TaskDialogRequest>('reusableTask:dialog', {kind: 'answer', conversation_id, message_id});
 }

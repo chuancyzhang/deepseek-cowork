@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import {Copy, Cpu, FileText, Folder, History, LoaderCircle, Paperclip, Sparkles, WandSparkles, X} from 'lucide-react';
+import {Copy, Cpu, FileText, FlaskConical, Folder, History, LoaderCircle, Paperclip, Pencil, WandSparkles, X} from 'lucide-react';
 import Dialog from './Dialog';
 import {useFormDraft} from './Management';
 import {operation,rpc} from './managementApi';
@@ -11,9 +11,14 @@ import type {ProjectRecord, Settings} from './types';
 import {pathKey,projectLayoutPath} from './projects';
 import './reusableTask.css';
 
-type Suggestion = TaskTemplate & {project?: ProjectRecord | null; task_id?: string};
+type Suggestion = TaskTemplate & {project?: ProjectRecord | null};
 type Loaded = {tasks: ReusableTask[]; suggestion: Suggestion; task?: ReusableTask};
 type Props = {openConversation?: (id: string) => void};
+type TaskContent=TaskTemplate & {local:boolean};
+type TaskReviewProps={
+  cid:string; modelId:string; project?:ProjectRecord|null; value:TaskContent;
+  change:(value:TaskContent)=>void; save:(previous?:ReusableTask)=>Promise<void>; disabled:boolean;
+};
 const noDirty = () => {};
 type SavedExample={sample:string;expected:string};
 
@@ -56,47 +61,67 @@ function TaskDialog({request, close, openConversation}: Props & {request: TaskDi
     let live = true;
     setFailure('');
     async function load() {
-      const [tasks, draft] = await Promise.all([
-        rpc<ReusableTask[]>('favorites.list'),
-        request.kind === 'answer' ? rpc<Suggestion>('favorites.from_answer', {
-          conversation_id:request.conversation_id, message_id:request.message_id,
-        }) : undefined,
-      ]);
+      const tasks=await rpc<ReusableTask[]>('favorites.list');
       if (!live) return;
       if (request.kind === 'run') {
         const task = tasks.find(item => item.id === request.task.id);
         if (!task?.reusable) throw Error('没有找到这项做法，请返回常用任务查看。');
         setData({tasks, task, suggestion:{...task, project:request.project}});
-      } else if (request.kind === 'save') {
+      } else {
         setData({tasks, suggestion:{...request.template, project:request.project}});
-      } else if (draft) {
-        const original = tasks.find(item => item.id === draft.task_id && item.reusable);
-        setData({tasks, suggestion:original ? {...draft, name:original.name} : draft});
       }
     }
     void load().catch(error => {if (live) setFailure(error.message);});
     return () => {live = false;};
   }, [request, attempt]);
-  if (!data) return <Dialog title={request.kind === 'run' ? request.task.name : '下次照这样做'} onClose={close}>
+  if (!data) return <Dialog title={request.kind === 'run' ? request.task.name : '保存到常用任务'} onClose={close}>
     {failure ? <><p role="alert" className="error-text">{failure}</p>
       <button className="secondary" onClick={() => setAttempt(value => value+1)}>重试</button></>
       : <p role="status"><LoaderCircle className="spin" size={16}/> 正在读取做法…</p>}
   </Dialog>;
-  return <TaskForm request={request} {...data} close={close} openConversation={openConversation}/>;
+  return <DialogForm request={request} {...data} close={close} openConversation={openConversation}/>;
 }
 
-function TaskForm({request, tasks, suggestion, task, close, openConversation}: Loaded & Props & {
-  request: TaskDialogRequest; close: () => void;
+type FormProps=Loaded & Props & {close:()=>void};
+
+function DialogForm({request,...props}:FormProps & {request:TaskDialogRequest}){
+  const {task,suggestion}=props;
+  const [settings]=useHostField<Settings|null>('settings',null);
+  const project=suggestion.project || (task?.workspace_dir ? settings?.projects.find(p=>taskInProject(task,p)) : undefined);
+  const scopeKey=project ? pathKey(projectLayoutPath(project)) : '';
+  const key=JSON.stringify([request.kind,scopeKey,request.kind==='run' ? request.task.id : suggestion.name]);
+  const form=useFormDraft('reusable:' + key, {
+    name:suggestion.name,prompt:suggestion.prompt,requires_files:Boolean(suggestion.requires_files),local:Boolean(project),
+  },noDirty);
+  return <TaskForm {...props} form={form}/>;
+}
+
+export function TaskReview(props:TaskReviewProps){
+  const [tasks,setTasks]=useState<ReusableTask[]>();
+  const [failure,fail]=useState('');
+  const [attempt,retry]=useState(0);
+  useEffect(()=>{
+    let live=true;
+    rpc<ReusableTask[]>('favorites.list').then(rows=>{if(live)setTasks(rows)}).catch(error=>{if(live)fail(error.message)});
+    return ()=>{live=false};
+  },[attempt]);
+  if(!tasks)return failure?<div role="alert">{failure}<button className="text-link" onClick={()=>{fail('');retry(v=>v+1)}}>重试</button></div>:<span role="status">正在读取常用任务…</span>;
+  return <TaskForm tasks={tasks} review={props} suggestion={{...props.value,project:props.project}}
+    close={noDirty} form={{value:props.value,saved:props.value,change:props.change,done:noDirty,dirty:false}}/>;
+}
+
+function TaskForm({review,form,tasks,suggestion,task,close,openConversation}:FormProps & {
+  review?:TaskReviewProps;form:Pick<ReturnType<typeof useFormDraft>,'value'|'saved'|'dirty'|'change'|'done'>
 }) {
   const c = useOptionalWorkbench();
-  const selected=useStudioModel(request.kind==='answer'?request.conversation_id:undefined);
+  const selected=useStudioModel(review?.cid);
   const [source]=useState(selected);
   const [settings] = useHostField<Settings | null>('settings', null);
   const [current, setCurrent] = useState(task);
   // An existing task owns its model, even when opened from a different chat.
-  const route=current?.model_id ? {model_id:current.model_id} : source.route;
+  const route=review ? {model_id:review.modelId,conversation_id:review.cid} : current?.model_id ? {model_id:current.model_id} : source.route;
   const label=settings?.models.find(m=>m.id===route.model_id)?.label||
-    (current?.model_id&&settings?'模型不可用，请在「编辑任务」中重新选择':source.label);
+    (review&&settings?'原模型不可用':current?.model_id&&settings?'模型不可用，请在「编辑任务」中重新选择':source.label);
   const [choices, setChoices] = useState(tasks);
   const [paths, setPaths] = useState<string[]>([]);
   const [future, setFuture] = useState(false);
@@ -108,7 +133,7 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
   useEffect(()=>{if(trial)resultRef.current?.scrollIntoView({block:'nearest'});},[trial]);
   const [past,setPast]=useState<(TaskTemplate & {updated_at:number;revision:number})[]>();
   const [fork,setFork]=useState(false);
-  const [proposed,setProposed]=useState('');
+  const [testing,setTesting]=useState(false);
   const [clean,setClean]=useState<{prompt:string;changes:string;source:string}>();
   const [undoClean,setUndoClean]=useState('');
   const [sample,setSample]=useState('');
@@ -122,12 +147,6 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
   const [destination,setDestination]=useState(project?.path || '');
   // An unfinished edit to a global task may still refer to one project's work.
   const scopeKey=project ? pathKey(projectLayoutPath(project)) : '';
-  const key = request.kind === 'answer' ? request.conversation_id + ':' + request.message_id
-    : JSON.stringify([request.kind,scopeKey,request.kind==='run' ? request.task.id : suggestion.name]);
-  const form = useFormDraft('reusable:' + key, {
-    name:suggestion.name, prompt:suggestion.prompt, requires_files:Boolean(suggestion.requires_files),
-    local:Boolean(project),
-  }, noDirty);
   const value = form.value;
   const needsFiles=!!value.requires_files;
   const set = (name: string, next: string | boolean) => form.change({...value, [name]:next});
@@ -148,7 +167,7 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
   const reviewed=trial?.key===trialKey ? trial : null;
   const saveCopy=fork||!current;
   const differentModel=duplicate?.model_id&&duplicate.model_id!==route.model_id;
-  const ready = !busy && !differentModel && !!prompt && (saveCopy ? !!name && (!matches.length || !!duplicate) && (!local||!!targetProject)
+  const ready = !busy && !review?.disabled && !differentModel && !!prompt && (saveCopy ? !!name && (!matches.length || !!duplicate) && (!local||!!targetProject)
     : updating || !current?.requires_files || paths.length>0);
   const [projectOnly,setProjectOnly]=useState(false);
   const exampleScope=current?JSON.stringify(['run',(current.workspace_dir||projectOnly)?scopeKey:'',current.id]):'';
@@ -172,11 +191,11 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
       }
     }finally{controller.current=null;setBusy(false);setStage('');}
   }
-  async function inspect(action:'trial'|'extract'|'versions'|'simplify'){
+  async function inspect(action:'trial'|'versions'|'simplify'){
     if(busy||controller.current)return;
     const abort=new AbortController();
     controller.current=abort;
-    setBusy(true);setFailure('');setStage(action==='trial'?'正在只读试算…':action==='extract'?'正在整理要求…':'正在读取版本…');
+    setBusy(true);setFailure('');setStage(action==='trial'?'正在只读试算…':'正在读取版本…');
     try{
       if(action==='versions')setPast(await rpc('studio.versions',{id:previous?.id}));
       else if(action==='simplify'){
@@ -186,17 +205,16 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
       }
       else {
         if(action==='trial')setTrial(null);
-        const result=await operation('studio.'+action,action==='extract'?{...request,...route}:inputs,
+        const result=await operation('studio.trial',inputs,
           job=>{if(job.message)setStage(job.message);},abort.signal);
-        if(action==='extract')setProposed(result);
-        else setTrial({...result,key:trialKey});
+        setTrial({...result,key:trialKey});
       }
     }catch(error){if(!abort.signal.aborted)setFailure((error as Error).message);}
     finally{controller.current=null;setStage('');setBusy(false);}
   }
   async function cancel() {
     if (busy) return;
-    if (form.dirty || paths.length || sample || proposed || needsFiles!==!!suggestion.requires_files) {
+    if (form.dirty || paths.length || sample || needsFiles!==!!suggestion.requires_files) {
       if (c && await c.confirm('放弃这次编辑？', '已保存的做法和历史结果会保留。', ['继续编辑','放弃编辑']) !== 1) return;
       form.done(form.saved);
     }
@@ -222,6 +240,7 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
     if (updating && !reviewed) return inspect('trial');
     setBusy(true);setFailure('');
     try {
+      if(review)return await review.save(updating?duplicate:undefined);
       const target=current;
       if(saveCopy || updating){
         const fields=updating?{id:previous!.id,revision:previous!.revision,prompt,
@@ -274,9 +293,8 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
     {paths.map(path=><div key={path} title={path}><FileText size={15}/><span>{path.split(/[\\/]/).pop()}</span>
         <button type="button" className="icon-button" aria-label={'移除 '+path} onClick={()=>setPaths(paths.filter(item=>item!==path))}><X size={14}/></button></div>)}
   </div>;
-  return <Dialog className={'reusable-task'+(reviewed?' trial-open':'')} title={current?current.name:'下次照这样做'} onClose={()=>void cancel()}>
-    <form onSubmit={event=>{event.preventDefault();void submit();}}>
-      <fieldset disabled={busy||saved.saving}>
+  const body=<form onSubmit={event=>{event.preventDefault();void submit();}}>
+      <fieldset disabled={busy||saved.saving||review?.disabled}>
         {current&&!fork?<><div className="trial-toolbar">
           <span className="task-location"><Folder size={15}/>{scope}</span>
           <button className="icon-button" title="历史版本" aria-label="历史版本" aria-expanded={!!past} type="button" onClick={()=>past?setPast(undefined):void inspect('versions')}><History size={16}/></button>
@@ -287,19 +305,18 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
             <p>{v.prompt}</p><button className="secondary" type="button" onClick={()=>{form.change({...value,prompt:v.prompt,requires_files:!!v.requires_files});setFuture(true);setPast(undefined);}}>作为草稿恢复</button>
           </details>)}</div>}
           {filePicker}
-        </>:<label>任务名称<input autoFocus required value={value.name} placeholder="给这项做法起个名字" onChange={e=>set('name',e.target.value)}/></label>}
+        </>:review?<label className="draft-name"><input aria-label="任务名称" required maxLength={128} value={value.name} placeholder="任务名称" onChange={e=>set('name',e.target.value)}/><Pencil size={15}/></label>
+          :<label>任务名称<input autoFocus required value={value.name} placeholder="给这项做法起个名字" onChange={e=>set('name',e.target.value)}/></label>}
         <div className="task-prompt">
-          <div className="trial-toolbar">
+          {!review&&<div className="trial-toolbar">
             <label htmlFor="task-reuse-instructions">{current&&!fork?(changed&&future?'以后怎么做':'这次怎么做'):'下次保留的做法'}</label>
-            {request.kind==='answer'&&<button type="button" className="text-link" title="用当前模型整理选中回答和之前的相关对话，最多 12 条" onClick={()=>void inspect('extract')}><Sparkles size={14}/>提炼做法</button>}
             {current&&<button type="button" className="icon-button" aria-label="帮我理顺做法" title="帮我理顺做法" disabled={!prompt}
               onClick={()=>void inspect('simplify')}><WandSparkles size={15}/></button>}
             {undoClean&&<button type="button" className="text-link" onClick={()=>{set('prompt',undoClean);setUndoClean('');}}>撤销精简</button>}
-          </div>
-          <textarea id="task-reuse-instructions" required rows={4} value={value.prompt} placeholder="要做什么，有哪些要求？" onChange={e=>{setUndoClean('');set('prompt',e.target.value);}}/>
-          {!current&&<small>只保存做法，不含附件和原回答。</small>}
+          </div>}
+          <textarea id={review?undefined:'task-reuse-instructions'} aria-label={review?'任务内容':undefined} required rows={4} value={value.prompt} placeholder="要做什么，有哪些要求？" onChange={e=>{setUndoClean('');set('prompt',e.target.value);}}/>
+          {!current&&!review&&<small>只保存做法，不含附件和原回答。</small>}
         </div>
-        {proposed&&<div className="trial-history"><p>{proposed}</p><button type="button" className="secondary" onClick={()=>{set('prompt',proposed);setProposed('');}}>用作草稿</button></div>}
         {clean&&clean.source===prompt&&<div className="trial-history">
             <strong>建议修改 · 请核对例外和限制</strong><p>{clean.changes}</p><p>{clean.prompt}</p>
             <div className="trial-toolbar"><button type="button" className="secondary" disabled={clean.prompt===prompt}
@@ -311,12 +328,19 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
           <label><input type="radio" name="scope" checked={future} onChange={()=>setFuture(true)}/>以后也这样</label>
         </div>}
         {saveCopy&&<>
+          {review?<div className="task-options">
+            {project&&<label><Folder size={15}/><select aria-label="可用范围" value={local?'project':'all'} onChange={e=>set('local',e.target.value==='project')}>
+              <option value="project">{project.name}</option><option value="all">所有项目</option>
+            </select></label>}
+            <button type="button" aria-label="每次选新文件" title="每次选新文件" aria-pressed={needsFiles} onClick={()=>set('requires_files',!needsFiles)}><Paperclip size={15}/>{needsFiles&&'每次选新文件'}</button>
+            {!updating&&<button type="button" aria-label="试用与例子" title="试用与例子" aria-expanded={testing} onClick={()=>setTesting(!testing)}><FlaskConical size={16}/></button>}
+          </div>:<>
           <label className="reusable-check"><input type="checkbox" checked={needsFiles} onChange={e=>{set('requires_files',e.target.checked);}}/>每次运行前选择新文件</label>
           {fork?<label>副本保存到<select value={destination} onChange={e=>setDestination(e.target.value)}>
             <option value="">我的所有项目</option>{settings?.projects.filter(p=>!p.hidden&&!p.archived).map(p=><option key={p.path} value={p.path}>{p.name}</option>)}
           </select><small>不复制原计划、文件或历史结果。</small></label>:project?<label>保存到<select value={local?'project':'all'} onChange={e=>set('local',e.target.value==='project')}>
             <option value="project">仅「{project.name}」项目</option><option value="all">我的所有项目</option>
-          </select></label>:<small>保存到「我的所有项目」的常用任务</small>}
+          </select></label>:<small>保存到「我的所有项目」的常用任务</small>}</>}
           {!!matches.length&&<div className="reusable-duplicate" role="status">
             <strong>{duplicate?'已有同名做法':'已有同名任务，请换个名称'}</strong>
             {duplicate&&<p>{duplicate.prompt}</p>}
@@ -326,7 +350,7 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
         </>}
         {updating&&inherited&&<small>定时计划{inherited.enabled?'已启用':'已暂停'}。{inherited.prompt_mode==='custom'?'计划使用独立说明，不受影响。':'之后将按新版执行。'}历史结果保留。</small>}
         {!current&&updating&&filePicker}
-        <details className="trial-history" open={updating&&!paths.length||undefined}>
+        <details className="trial-history" hidden={!!review&&!testing&&!updating} open={review?testing||updating:updating&&!paths.length||undefined}>
           <summary>试用与例子{examples.length?'（'+examples.length+'）':''}</summary>
           <small>只读试用会读取样例和所选文件的文字，表格只读第一张表。不调用工具、发消息或启动计划。</small>
           {saveCopy&&!updating&&filePicker}
@@ -372,10 +396,11 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
         <button type="button" className="text-link" disabled={busy} onClick={()=>void refresh()}>读取最新版本并保留输入</button></div>}
       <div className="button-row">
         <small title={'试用和运行 · '+label} className="task-recipient"><Cpu size={14} aria-label="模型"/>{label}</small>
-        <button type="button" className="secondary" disabled={busy} onClick={()=>void cancel()}>取消</button>
+        {!review&&<button type="button" className="secondary" disabled={busy} onClick={()=>void cancel()}>取消</button>}
         <button type="submit" className="primary" disabled={!ready}>{busy&&<LoaderCircle className="spin" size={16}/>}
-          {updating ? reviewed?'确认采用新版':'对比试用' : saveCopy?'保存做法':'开始运行'}</button>
+          {updating ? reviewed?'确认采用新版':'对比试用' : review?'保存到常用任务':saveCopy?'保存做法':'开始运行'}</button>
       </div>
-    </form>
-  </Dialog>;
+    </form>;
+  if(review)return <div className="reusable-task review-task">{body}</div>;
+  return <Dialog className={'reusable-task'+(reviewed?' trial-open':'')} title={current?current.name:'保存到常用任务'} onClose={()=>void cancel()}>{body}</Dialog>;
 }

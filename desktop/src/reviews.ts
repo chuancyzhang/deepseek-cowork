@@ -1,6 +1,6 @@
 import type {Run} from './types';
 
-export type ReviewSummary = {id: string; kind: 'office' | 'skill'; title: string; format: string; status: string; revision: number; source_message_id?: string; run_id?: string};
+export type ReviewSummary = {id: string; kind: 'office' | 'skill' | 'task'; title: string; format: string; status: string; revision: number; source_message_id?: string; run_id?: string; from_answer?: boolean};
 export type ReviewEdit = {revision: number; patch: Record<string, any>; officeText?: string; filePath?: string; fingerprint?: string};
 
 /** Tool receipts are navigation hints, never conversation authority. */
@@ -10,7 +10,9 @@ export function reviewId(result: any): string | undefined {
 }
 
 export function reviewTitle(item: ReviewSummary) {
-  return item.kind === 'skill' ? item.title + ' · Skill' : item.title.toLowerCase().endsWith('.' + item.format) ? item.title : item.title + '.' + item.format;
+  if(item.kind==='task')return item.status==='saved'?item.title:'常用任务';
+  if(item.kind==='skill')return item.status==='saved'?item.title:'技能草稿';
+  return item.title.toLowerCase().endsWith('.' + item.format) ? item.title : item.title + '.' + item.format;
 }
 
 /** Both snapshots and events carry the draft's durable revision. */

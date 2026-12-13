@@ -272,7 +272,7 @@ function ScopedHome({scope,name,project}: ReturnType<typeof homeScope>) {
     title:v.display_title||v.title,run:()=>void c.switchConversation(v.id),
   }));
   const blocks: Blocks={
-    tasks:{icon:Star,action:openPage('favorites','favorites'),empty:taskFailure?'任务暂时无法读取。':'在满意回答的更多菜单里选「下次照这样做」。',
+    tasks:{icon:Star,action:openPage('favorites','favorites'),empty:taskFailure?'任务暂时无法读取。':'在回答的「⋯」里选「存为常用任务」。',
       rows:tasks.map(t=>t.reusable
         ? {title:t.name,detail:t.requires_files?'选新资料':'复用',run:()=>openReusableTask(c.host,t,project),share:()=>c.host.set('task:transfer',{task:t})}
         : {title:t.name,detail:'查看任务',run:()=>{c.host.set('management:favoriteSearch',t.name);openPage('favorites','favorites')();}})},

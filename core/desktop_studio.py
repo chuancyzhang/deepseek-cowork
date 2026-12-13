@@ -169,6 +169,21 @@ def _extract(service, p):
             json.dumps(clean, ensure_ascii=False))
 
 
+def task_draft(service, params, cancelled):
+    """The same tool-free extraction as studio.extract, with an editable name."""
+    profile = _studio_profile(service, params)
+    message = _extract(service, params) + (
+        '\n将提炼结果写成一个 JSON 对象，name 是简短任务名，prompt 是下次可直接执行的精简说明。'
+        '用自然中文，保留有用的处理方法。只在起草说明时去掉本次的具体材料，'
+        '不要把这条要求写进 prompt。下次执行时应按用户的原意使用新材料中的信息。')
+    raw = _request(profile, message, cancelled, "整理常用任务")
+    try:
+        result = model_object(raw)
+        return {"name": _text(result["name"], 128), "prompt": _text(result["prompt"])}
+    except (ValueError, TypeError, KeyError):
+        raise ValueError("没有收到完整的任务名称和做法。可以重试或自己填写。") from None
+
+
 def _plan(profile, p, cancelled):
     goal = _required(p, "brief", "设计想法", 24000)
     columns = p.get("columns") or []

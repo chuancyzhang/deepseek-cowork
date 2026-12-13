@@ -222,6 +222,45 @@ async function checkSidebarWidth() {
   await key('ArrowLeft');await until('document.querySelector(".sidebar")?.offsetWidth===270');
   await key('Home');await until('document.querySelector(".sidebar")?.offsetWidth===240');
 }
+async function checkHomeModeMenu(name) {
+  const trigger='.workbench-home button[aria-label=添加上下文]';
+  const top=await read('document.querySelector(".composer").getBoundingClientRect().top');
+  await read(`document.querySelector("${trigger}").click()`);
+  await until('!!document.querySelector(".add-menu .composer-menu-nav")');
+  const reachable=await read(`(()=>{
+    const area=document.querySelector(".workbench-home").getBoundingClientRect();
+    const menu=document.querySelector(".add-menu"), box=menu.getBoundingClientRect();
+    const mode=[...menu.querySelectorAll("nav button")].find(button=>button.textContent==="模式");
+    const row=mode.getBoundingClientRect(), hit=document.elementFromPoint(row.x+row.width/2,row.y+row.height/2);
+    if(box.top<area.top||box.bottom>area.bottom||box.left<area.left||box.right>area.right||!mode.contains(hit))return false;
+    hit.click();
+    return true;
+  })()`);
+  assert.ok(reachable,'首页添加菜单必须完整可见且能点击模式');
+  await until('document.querySelector(".add-menu .submenu-heading")?.textContent==="模式"');
+  await snap(name);
+  assert.ok(await read(`(()=>{
+    const item=[...document.querySelectorAll(".add-menu .picker-row")].find(button=>button.textContent==="管理模式插件");
+    const list=item.parentElement;
+    if(list.scrollHeight>list.clientHeight && !["auto","scroll"].includes(getComputedStyle(list).overflowY))return false;
+    list.scrollTop=list.scrollHeight;
+    const row=item.getBoundingClientRect();
+    return item.contains(document.elementFromPoint(row.x+row.width/2,row.y+row.height/2));
+  })()`),'短窗口中也能滚动到模式列表末项');
+  if(await read('!document.querySelector(".add-menu nav").offsetWidth')) {
+    assert.ok(await read(`(()=>{
+      const back=document.querySelector(".add-menu .submenu-back"), row=back.getBoundingClientRect();
+      const hit=document.elementFromPoint(row.x+row.width/2,row.y+row.height/2);
+      if(!back.contains(hit))return false;
+      hit.click();
+      return true;
+    })()`),'窄窗口中能从模式列表返回分类');
+    await until('!!document.querySelector(".add-menu nav").offsetWidth');
+  }
+  assert.equal(await read('document.querySelector(".composer").getBoundingClientRect().top'),top);
+  await read(`document.querySelector("${trigger}").click()`);
+  await until('!document.querySelector(".add-menu")');
+}
 async function checkModelPicker(name, short=false) {
   const composerTop=await read('document.querySelector(".composer").getBoundingClientRect().top');
   await read('document.querySelector(".model-trigger").click()');
@@ -373,6 +412,7 @@ async function checkHomeProjectMenu() {
   assert.equal(await read('(()=>{const home=document.querySelector(".workbench-home").getBoundingClientRect(),title=document.querySelector(".workbench-home .welcome").getBoundingClientRect(),footer=document.querySelector(".home-composer-footer").getBoundingClientRect();return title.top-home.top>40&&home.bottom-footer.bottom>title.top-home.top;})()'),true);
   await fill('[aria-label="消息输入"]','');
   await snap('home');
+  await checkHomeModeMenu('home-modes');
   await checkHomeLayout();
   await checkModelPicker('model-picker');
   await read('document.querySelector(".home-project-trigger").click()');
@@ -1944,6 +1984,7 @@ async function run(){
   window.webContents.setZoomFactor(1.5);
   await until('innerHeight<440');
   await checkModelPicker('model-picker-dark-short',true);
+  await checkHomeModeMenu('home-modes-dark-short');
   window.setSize(1000,720);
   window.webContents.setZoomFactor(1.25);
   await read('document.querySelector(".home-project-trigger").click()');

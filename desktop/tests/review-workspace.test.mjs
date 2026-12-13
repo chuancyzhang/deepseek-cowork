@@ -20,6 +20,7 @@ import Workspace,{emptyWorkspace} from ${modulePath('Workspace.tsx')};
 import Composer from ${modulePath('Composer.tsx')};
 import Library from ${modulePath('management/Library.tsx')};
 import {StoreContext,useHostField} from ${modulePath('host/context.tsx')};
+import {EnterpriseAccountProvider} from ${modulePath('host/EnterpriseAccount.tsx')};
 import {HostStore} from ${modulePath('host/store.ts')};
 import {receiveEvents} from ${modulePath('host/conversations.ts')};
 import {AssistantTurn,GenerationTaskStatus} from ${modulePath('MessageBubble.tsx')};
@@ -39,6 +40,8 @@ window.emit=event=>{receiveEvents(store,[event]);listeners.forEach(listener=>lis
 window.createReview=(kind='skill')=>{const id=kind;entries.a[id]={id,kind,title:kind==='skill'?'访谈证据核对':'访谈分析报告',format:'docx',scope:'task',source:[],source_ids:[],target_skill:'',revision:0,status:kind==='skill'?'ready':'setup',content:kind==='skill'?{skill_name:'interview-evidence',description:'从访谈资料中归纳可复用方法，并保留原始依据。',instructions_md:'## 使用步骤\\n1. 核对原始记录与来源。\\n2. 按主题归纳证据。\\n3. 将事实与推测分开。\\n\\n## 验证与边界\\n逐条回溯引用，标记样本与时间范围。',resources:[{kind:'asset',path:'assets/访谈记录模板.docx',description:'保留参考原件的结构与样式',size:18432,sha256:'a'.repeat(64),selected:true},{path:'references/checklist.md',content:'检查来源、时间、样本与反例。',selected:true}]}:{}};window.emit({event:'review_changed',conversation_id:'a',data:{...clone(entries.a[id]),open:true}});};
 window.cowork={onEvents:listener=>{listeners.add(listener);return()=>listeners.delete(listener);},call:async(method,p={})=>{
   window.calls.push({method,p:clone(p)});
+  if(method==='enterprise.status')return {};
+  if(method==='enterprise.capabilities')return {status:'signed_out',items:[]};
   if(method==='skills.list')return skills;
   if(method==='skills.inventory')return [{name:'existing-method',display_name:'既有核对流程',editable:true}];
   if(method==='experts.list')return [{id:'analyst',name:'分析专家',description}];
@@ -76,7 +79,9 @@ function TaskPreview(){
   const questions=state.pending?[{sourceId:'step',runId:id,request:{request_id:'q',kind:'questionnaire',questions:[{id:'audience',question:'文稿用于哪类场合？',options:[{value:'internal',label:'内部交流'},{value:'external',label:'对外汇报'}]}]}}]:[];
   return <StoreContext.Provider value={store}><main className="task-fixture" style={{maxWidth:760,padding:24,margin:'0 auto'}}><h2>工程经验与方法整理</h2><div className="message user"><div className="message-body">将本轮回答整理为草稿，供我审阅。</div></div>{state.waiting?<GenerationTaskStatus task={task} waiting/>:<AssistantTurn key={cid} messages={messages} cid={cid} active={active} activeRun={selected?run.id:undefined} reviewTask={selected} timing={timing} stopped={status==='interrupted'} statusLabel={status==='stopping'?'正在停止，保留已完成内容…':state.pending?'等待你的回答':'正在处理'} questions={questions} interactionRun={id} onAction={()=>{}} onFile={()=>{}}/>}<textarea aria-label="保留的输入" defaultValue="下一步补充要求"/></main></StoreContext.Provider>;
 }
-createRoot(document.getElementById('root')).render(<StoreContext.Provider value={store}><TaskPreview/></StoreContext.Provider>);`);
+createRoot(document.getElementById('root')).render(<StoreContext.Provider value={store}>
+  <EnterpriseAccountProvider confirm={async()=>0} onError={message=>{throw Error(message)}}><TaskPreview/></EnterpriseAccountProvider>
+</StoreContext.Provider>);`);
     await writeFile(path.join(data,'index.html'),'<meta charset="utf-8"><div id="root"></div><script type="module" src="./entry.tsx"></script>');
     await build({configFile:false,root:data,base:'./',logLevel:'silent',plugins:[{
       name:'review-fixture-host',enforce:'pre',

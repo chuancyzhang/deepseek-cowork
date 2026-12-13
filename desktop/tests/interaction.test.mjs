@@ -18,10 +18,12 @@ test('questionnaire choices, custom text, retry, receipts and composer dismissal
 import React,{useRef,useState} from 'react';import {createRoot} from 'react-dom/client';
 import MessageBubble,{AssistantTurn,RunStatus} from ${source('MessageBubble.tsx')};import Composer from ${source('Composer.tsx')};
 import {StoreContext} from ${source('host/context.tsx')};import {HostStore} from ${source('host/store.ts')};
+import {EnterpriseAccountProvider} from ${source('host/EnterpriseAccount.tsx')};
 import ${source('styles.css')};import ${source('management.css')};import ${source('workspace.css')};import ${source('composer.css')};
 document.body.style.background='var(--bg)';
 const store=new HostStore();window.replies=[];window.fail=true;window.sent=0;
-window.cowork={call:async(method,p)=>{
+window.cowork={onEvents:()=>()=>{},call:async(method,p)=>{
+  if(method==='enterprise.status')return {};
   if(method==='task.output')return null;
   if(method!=='interaction.respond')throw Error(method);
   window.replies.push(p);
@@ -80,7 +82,8 @@ function App(){
   if(outcome?.answered)messages.push({id:'answer',role:'assistant',content:'已按你的回答整理资料。',created_at:1795176780});
   const questions=status==='sent'||status==='process'?[]:[{runId,callId:'question',request,outcome}];
   const timing={id:runId,start:Date.now()/1000-48,...(!active&&{end:Date.now()/1000}),thinking:{}};
-  return <StoreContext.Provider value={store}><main className="conversation" style={{height:'100vh',maxWidth:900,margin:'auto',background:'var(--bg)',color:'var(--text)'}}>
+  return <StoreContext.Provider value={store}><EnterpriseAccountProvider confirm={async()=>0} onError={message=>{throw Error(message)}}>
+  <main className="conversation" style={{height:'100vh',maxWidth:900,margin:'auto',background:'var(--bg)',color:'var(--text)'}}>
     <div className="message-scroll"><div className="messages">
       <MessageBubble message={{id:'user',role:'user',content:'整理这批资料',created_at:1795176680}} cid={id} active={active} onAction={no} onFile={no}/>
       {status==='sent'?<RunStatus label="正在处理"/>:<AssistantTurn key={id+':'+request.request_id} messages={messages} cid={id}
@@ -89,7 +92,7 @@ function App(){
         onInteractionDone={()=>setQuestionnaire(previous=>previous.id===id&&previous.name===name?{...previous,accepted:true}:previous)} onAction={no} onFile={no}/>}
     </div></div>
     <Composer conversation={{id:'conversation',meta:{}}} conversations={[]} settings={{models,selected_model_id:model}} text={text} setText={setText} attachments={[]} setAttachments={()=>{}} skills={[]} active={false} sending={false} textarea={textarea} ensureConversation={async()=> 'conversation'} preferences={no} send={async()=>window.sent++} stop={no} attach={no} permission={no} selectModel={async id=>setModel(id)} route={no} browseLibrary={no} error={message=>{throw Error(message)}}/>
-  </main></StoreContext.Provider>;
+  </main></EnterpriseAccountProvider></StoreContext.Provider>;
 }
 createRoot(document.getElementById('root')).render(<App/>);
 `);
@@ -221,7 +224,8 @@ assert.match(await read(processSummary+'.textContent'),/^用时 /);
 assert.equal(await read('Boolean('+bubbles+')'),false);
 await click(processSummary);await until('Boolean('+bubbles+')');
 assert.equal(await read('document.querySelector(".interaction-answer-value").textContent'),customText);
-assert.equal(await read('document.querySelectorAll(".message.assistant .message-actions button").length'),4);
+assert.deepEqual(await read('[...document.querySelectorAll(".message.assistant .message-actions button")].map(button=>button.title)'),
+  ['复制消息','重新生成','从此轮开侧边聊天','从这里创建分支','更多操作']);
 
 await read('window.showQuestionnaire("checkpoint")');
 await until('document.querySelector(".interaction-title")?.textContent==="现在开始执行吗？"');

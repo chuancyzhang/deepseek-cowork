@@ -41,6 +41,13 @@ type Props = {
   modes?: ModePlugin[]; creation?: boolean; enterCreation?: () => Promise<void>; exitCreation?: () => Promise<void>;
 };
 const categories = [['mode', '模式', SlidersHorizontal], ['experts', '专家', UserRound], ['skills', '技能', Puzzle], ['connectors', '连接器', Link], ['conversations', '对话', MessageSquare], ['variables', '插入变量', FileText]] as const;
+const menuHeights = {
+  add: {min: 180, max: 324, preferAbove: 324},
+  mention: {min: 208, max: 350, preferAbove: 350},
+  permission: {min: 160, max: 500, preferAbove: 240},
+  model: {min: 208, max: 420, preferAbove: 300},
+};
+type ComposerMenu = keyof typeof menuHeights;
 const enterpriseKinds: Partial<Record<string, EnterpriseCapabilityKind>> = {skills: 'skill', connectors: 'mcp', experts: 'expert'};
 const enterpriseSelection = (key: string) => key.startsWith('enterprise.') || key.startsWith('mcp-server-enterprise_');
 function restoreRemovedModelFocus(row: HTMLButtonElement | null) {
@@ -55,13 +62,12 @@ type ModelSync = {status:'ready'; count:number} | {status:'inactive'|'login_requ
 export default function Composer(props: Props) {
   const {packageBrandName, signedIn, state: account} = useEnterpriseAccount();
   const { conversation, conversations, settings, text, setText, attachments, setAttachments, skills, active, sending, textarea, error } = props;
-  const [menu, setMenu] = useState(''), [section, setSection] = useState(''), [query, setQuery] = useState(''), [items, setItems] = useState<any[]>([]), [busy, setBusy] = useState(false), [failure, setFailure] = useState('');
+  const [menu, setMenu] = useState<ComposerMenu | ''>(''), [section, setSection] = useState(''), [query, setQuery] = useState(''), [items, setItems] = useState<any[]>([]), [busy, setBusy] = useState(false), [failure, setFailure] = useState('');
   const [pending, setPending] = useState<{skills: string[]; expert: any; references: string[]; defaultModel?: string} | null>(null), [mentionStart, setMentionStart] = useState(-1), [dragging, setDragging] = useState(false);
   const [loading, setLoading] = useState(false);
   const [expanded, setExpanded] = useState<string[]>([]);
-  const [placement, setPlacement] = useState({above:true, height:420});
   const root = useRef<HTMLDivElement>(null), latest = useRef(props); latest.current = props;
-  const modelTrigger = useRef<HTMLButtonElement>(null), modelPanel = useRef<HTMLDivElement>(null);
+  const modelTrigger = useRef<HTMLButtonElement>(null), menuPanel = useRef<HTMLDivElement>(null);
   const [syncAttempt, retrySync] = useState(0);
   const [modelSync, setModelSync] = useState<ModelSync>({status:'inactive'});
   const generation = signedIn ? account?.generation : undefined;
@@ -94,7 +100,7 @@ export default function Composer(props: Props) {
   const modelLabel = model?.label || (selectedId?.startsWith('enterprise:') ? '请重新选择对话模型' : '选择对话模型');
   const modes = [{mode:'execution',name:'直接推进',description:'讨论、执行并完成任务',scope:'run'},...(props.modes || []).filter(item=>item.enabled)];
   function close() { clearTimeout(hover.current); lists.current.clear(); setMenu(''); setSection(''); setQuery(''); setPending(null); setExpanded([]); }
-  function open(target: string, part = '') { clearTimeout(hover.current); lists.current.clear(); setMenu(target); setSection(part); setQuery(''); setFailure(''); }
+  function open(target: ComposerMenu, part = '') { clearTimeout(hover.current); lists.current.clear(); setMenu(target); setSection(part); setQuery(''); setFailure(''); }
   function enterSection(id: string) { clearTimeout(hover.current); if (id !== section) {setSection(id); setQuery('');} }
   useEffect(() => {
     const outside = (event: PointerEvent) => {
@@ -123,39 +129,46 @@ export default function Composer(props: Props) {
   }, [menu, enterpriseKind]);
   useLayoutEffect(() => { if (textarea.current) { textarea.current.style.height = 'auto'; textarea.current.style.height = Math.min(180, Math.max(70, textarea.current.scrollHeight)) + 'px'; } }, [text, textarea]);
   useLayoutEffect(() => {
-    if (!menu || menu === 'model' || !root.current) return;
-    const place = () => {const box = root.current!.getBoundingClientRect(); const above = Math.max(100, box.top - 60), below = Math.max(100, innerHeight - box.bottom - 12); const up = above >= 240 || above >= below;
-      setPlacement({above:up, height:Math.min(500, up ? above : below)});};
-    place(); const observer = new ResizeObserver(place); observer.observe(root.current); window.addEventListener('resize',place);
-    return () => {observer.disconnect(); window.removeEventListener('resize',place);};
-  }, [menu]);
-  useLayoutEffect(() => {
-    const composer = root.current, trigger = modelTrigger.current, panel = modelPanel.current;
-    if (menu !== 'model' || !composer || !trigger || !panel) return;
+    const composer = root.current, panel = menuPanel.current;
+    const trigger = menu === 'model' ? modelTrigger.current : composer;
+    if (!menu || !composer || !trigger || !panel) return;
     const surface = composer.closest('.conversation');
+    const limits = menuHeights[menu];
     const place = () => {
       const anchor = trigger.getBoundingClientRect(), area = surface?.getBoundingClientRect();
       const margin = 8, gap = 6;
       const inset = surface ? parseFloat(getComputedStyle(surface).paddingTop) : 0;
       const top = Math.max(0, (area?.top ?? 0) + inset) + margin;
       const bottom = Math.min(innerHeight, area?.bottom ?? innerHeight) - margin;
-      const left = Math.max(0, area?.left ?? 0) + margin;
-      const right = Math.min(innerWidth, area?.right ?? innerWidth) - margin;
       const above = anchor.top - gap - top, below = bottom - anchor.bottom - gap;
-      const upwards = above >= 300 || above >= below;
-      const height = Math.min(420, Math.max(0, bottom - top), Math.max(208, upwards ? above : below));
-      const width = Math.max(0, Math.min(320, composer.clientWidth, right - left));
-      panel.style.width = width + 'px';
-      panel.style.left = Math.max(left, Math.min(anchor.right, right) - width) + 'px';
-      panel.style.top = upwards ? 'auto' : Math.max(top, Math.min(bottom - height, anchor.bottom + gap)) + 'px';
-      panel.style.bottom = upwards ? innerHeight - Math.min(bottom, Math.max(top + height, anchor.top - gap)) + 'px' : 'auto';
+      const upwards = above >= limits.preferAbove || above >= below;
+      const height = Math.min(limits.max, Math.max(0, bottom - top), Math.max(limits.min, upwards ? above : below));
+      const edge = upwards ? Math.min(bottom, Math.max(top + height, anchor.top - gap))
+        : Math.max(top, Math.min(bottom - height, anchor.bottom + gap));
+      let offset: string;
+      if (menu === 'model') {
+        const left = Math.max(0, area?.left ?? 0) + margin;
+        const right = Math.min(innerWidth, area?.right ?? innerWidth) - margin;
+        const width = Math.max(0, Math.min(320, composer.clientWidth, right - left));
+        panel.style.width = width + 'px';
+        panel.style.left = Math.max(left, Math.min(anchor.right, right) - width) + 'px';
+        offset = (upwards ? innerHeight - edge : edge) + 'px';
+      } else {
+        // Keep the menu attached as context chips change the composer's height.
+        offset = `calc(100% + ${upwards ? anchor.top - edge : edge - anchor.bottom}px)`;
+        if (menu === 'add' || menu === 'mention') panel.style.height = height + 'px';
+      }
+      panel.style.top = upwards ? 'auto' : offset;
+      panel.style.bottom = upwards ? offset : 'auto';
       panel.style.maxHeight = height + 'px';
     };
     place();
-    panel.querySelector<HTMLInputElement>('input')?.focus({preventScroll:true});
+    if (menu === 'model') panel.querySelector<HTMLInputElement>('input')?.focus({preventScroll:true});
     const observer = new ResizeObserver(place);
     observer.observe(composer);
     if (surface) observer.observe(surface);
+    const welcome = surface?.querySelector('.welcome');
+    if (welcome) observer.observe(welcome);
     surface?.addEventListener('scroll', place);
     window.addEventListener('resize', place);
     return () => {
@@ -167,7 +180,7 @@ export default function Composer(props: Props) {
   useEffect(() => {
     if (menu !== 'model') return;
     const frame = requestAnimationFrame(() => {
-      const list = modelPanel.current?.querySelector('.picker-list');
+      const list = menuPanel.current?.querySelector('.picker-list');
       const selected = list?.querySelector('[aria-pressed="true"]');
       if (!list || !selected) return;
       const box = list.getBoundingClientRect(), row = selected.getBoundingClientRect();
@@ -300,11 +313,14 @@ export default function Composer(props: Props) {
       <summary><Folder size={13}/>工作目录 · {folderLabel(prefs.workspace_dir, roots)} +{roots.length - 1}</summary>
       <div>{roots.map(path => <div key={path}>{path}{path === prefs.workspace_dir && <small> · 主文件夹</small>}</div>)}</div>
     </details> : <button title={prefs.workspace_dir || '聊天工作目录'} onClick={async () => {try {const path = await call<string | null>('dialog.workspace'); if (path) {const cid = await props.ensureConversation(); await call('conversation.workspace', {conversation_id: cid, path});}} catch (failure) {error((failure as Error).message);}}}><Folder size={13}/><span>工作目录 · {prefs.workspace_source === 'chat' || !prefs.workspace_dir ? '聊天工作目录' : prefs.workspace_dir.split(/[\\/]/).pop()}</span></button>}<span>Enter 发送 · Shift+Enter 换行</span></div>}
-    {menu && <div ref={menu === 'model' ? modelPanel : undefined} className={'composer-menu ' + menu + '-menu'} style={menu === 'model' ? undefined : {maxHeight:placement.height, ...(['add','mention'].includes(menu) ? {height:Math.min(menu === 'mention' ? 350 : 324,placement.height)} : {}), ...(placement.above ? {bottom:'calc(100% + 6px)'} : {bottom:'auto',top:'calc(100% + 6px)'})}} role="dialog" aria-label={menu === 'model' ? '选择对话模型' : menu === 'permission' ? '执行权限' : '添加上下文'}>
+    {menu && <div key={menu} ref={menuPanel} className={'composer-menu ' + menu + '-menu'} role="dialog" aria-label={menu === 'model' ? '选择对话模型' : menu === 'permission' ? '执行权限' : '添加上下文'}>
       {['add','mention'].includes(menu) ? <>
         <nav className="composer-menu-nav">{categories.filter(([id]) => menu !== 'mention' || ['experts','skills','connectors','conversations'].includes(id)).map(([id,label,Icon]) => <button key={id} className={section === id ? 'selected' : ''} onMouseEnter={() => {clearTimeout(hover.current); if (menu === 'add' && section !== id) hover.current = setTimeout(() => enterSection(id), 100);}} onMouseLeave={() => clearTimeout(hover.current)} onClick={() => enterSection(id)} onKeyDown={event => {if (event.key === 'ArrowRight') {event.preventDefault(); enterSection(id);}}}><Icon size={15}/><span>{label}</span><ChevronRight size={13}/></button>)}{menu === 'add' && <>{settings?.plugin_actions?.map(action=><button key={action.id} onClick={()=>{close();void props.useAction?.(action.id).catch(failure=>error(failure.message));}}><Play size={15}/>{action.label}{!action.configured&&<small>需配置</small>}</button>)}<hr/><button onClick={() => {close(); void props.browseLibrary().catch(failure => error(failure.message));}}><BookOpen size={15}/>浏览资料库</button><button onClick={() => {close(); void props.attach();}}><Paperclip size={15}/>添加文件</button>{active && (text.trim() || attachments.length > 0) && <button disabled={conversation?.run?.status === 'stopping'} onClick={() => {close(); void props.stop();}}><Square size={14}/>停止当前任务</button>}</>}</nav>
         {section && <section className="composer-submenu"><div className="submenu-heading"><button className="icon-button submenu-back" title="返回" onClick={() => setSection('')}><ArrowLeft size={14}/></button><strong>{categories.find(([id]) => id === section)?.[1]}</strong></div>
-          {section === 'mode' ? <>{modes.map(item => <button className="picker-row" disabled={busy || item.scope==='run' && active && !props.creation || props.creation && item.mode==='grilling'} key={item.mode} onClick={async()=>{setBusy(true);try {if(item.mode==='creation'){await props.enterCreation?.();close();}else if(props.creation){await props.exitCreation?.();close();}else await applyPreference({mode:item.mode,grill_execution_confirmed:false},true);}catch(reason){setFailure((reason as Error).message);}finally{setBusy(false);}}}>{item.mode==='grilling'?<MessageCircleQuestion size={16}/>:item.mode==='creation'?<Puzzle size={16}/>:<Play size={16}/>}<span>{item.name}<small>{props.creation&&item.mode==='grilling'?'退出创造后可选择拷问模式':item.description}</small></span>{(props.creation?'creation':prefs.mode||'execution')===item.mode&&<Check size={14}/>}</button>)}<button className="picker-row" onClick={()=>{close();void props.route('plugins');}}>管理模式插件<ChevronRight size={14}/></button></> : <>
+          {section === 'mode' ? <div className="picker-list">
+            {modes.map(item => <button className="picker-row" disabled={busy || item.scope==='run' && active && !props.creation || props.creation && item.mode==='grilling'} key={item.mode} onClick={async()=>{setBusy(true);try {if(item.mode==='creation'){await props.enterCreation?.();close();}else if(props.creation){await props.exitCreation?.();close();}else await applyPreference({mode:item.mode,grill_execution_confirmed:false},true);}catch(reason){setFailure((reason as Error).message);}finally{setBusy(false);}}}>{item.mode==='grilling'?<MessageCircleQuestion size={16}/>:item.mode==='creation'?<Puzzle size={16}/>:<Play size={16}/>}<span>{item.name}<small>{props.creation&&item.mode==='grilling'?'退出创造后可选择拷问模式':item.description}</small></span>{(props.creation?'creation':prefs.mode||'execution')===item.mode&&<Check size={14}/>}</button>)}
+            <button className="picker-row" onClick={()=>{close();void props.route('plugins');}}>管理模式插件<ChevronRight size={14}/></button>
+          </div> : <>
             <label className="picker-search"><Search size={14}/><input aria-label="搜索上下文" placeholder="搜索" value={query} onChange={event => setQuery(event.target.value)}/></label>
             {loading ? <div className="picker-empty"><LoaderCircle size={16} className="spin"/>正在读取…</div> : <div className="picker-list">{matching.map(item => {
               const key = section + ':' + (item.id || item.name), isExpanded = expanded.includes(key), selectable = section !== 'variables';

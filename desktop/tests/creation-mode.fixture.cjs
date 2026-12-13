@@ -531,10 +531,11 @@ async function run(){
   assert.equal((await rpc('plugins.inventory')).apps[0].id,workbench.id,'recovery must retain saved apps');
   assert.equal((await rpc('themes.list')).active,originalTheme);
   if(!await read('document.querySelector(".creation-tabs button[aria-expanded=true]")!==null'))await click('更多工具');
-  await click('插件');await until('document.querySelector(".creation-management").textContent.includes("拷问模式")');
+  const grillingCard='[...document.querySelectorAll(".creation-management .plugin-card")].find(el=>el.textContent.includes("拷问模式"))';
+  await click('插件');await until(grillingCard+'?.querySelector("button:enabled")?.textContent==="停用"');
   await snapshot('creation-plugins');
-  await read('[...document.querySelectorAll(".plugin-card")].find(el=>el.textContent.includes("拷问模式")).querySelector("button").click()');
-  await until('[...document.querySelectorAll(".plugin-card")].find(el=>el.textContent.includes("拷问模式"))?.textContent.includes("已停用")');
+  await read(grillingCard+'.querySelector("button:enabled").click()');
+  await until(grillingCard+'?.textContent.includes("已停用")');
   assert.equal((await rpc('modes.list')).find(item=>item.mode==='grilling').enabled,false);
   await tab('预览');
   await rpc('themes.appearance',{value:{mode:'dark',reading:{}}});

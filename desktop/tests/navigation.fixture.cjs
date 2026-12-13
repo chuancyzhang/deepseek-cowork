@@ -37,7 +37,7 @@ const businessCapabilities=[
   {id:'sales',kind:'mcp',name:'经营数据服务',description:'读取销售、成本和费用明细。',version:1,selection_key:'mcp-server-enterprise_demo_sales',requires_credential:true,endpoint_host:'data.example.test'},
   {id:'analyst',kind:'expert',name:'经营分析专家',description:'整理核心指标，编写经营分析报告。',version:3,selection_key:'enterprise.demo.analyst'},
 ];
-let historyRows,displayReads=0,submitHistory;
+let historyRows,displayReads=0,submitHistory,holdLatest;
 let settingsProbe;
 let modelSyncProbe;
 const preparedTerms=[];
@@ -151,6 +151,9 @@ Backend.prototype.call=async function(method,p={}){
   const value=await originalCall.call(this,method,p);
   if(modelSyncProbe && method==='settings.get')return {...value,models:modelSyncProbe.models,selected_model_id:'enterprise:company:test'};
   if(method==='conversation.get'){
+    if(holdLatest===true && p.display_window && p.activate===false && !p.around) {
+      await new Promise(resolve=>{holdLatest=resolve;});
+    }
     if(process.env.COWORK_TEST_LONG_HISTORY && p.before && value.messages.some(m=>m.id==='a2923')) {
       value.media_tasks=[{id:'older-video',conversation_id:p.conversation_id,capability:'video_generate',status:'completed',
         run_id:'turn-2923',tool_call_id:'older-create',files:[],created_at:1,updated_at:1}];
@@ -1678,8 +1681,19 @@ for cid,n in zip(sys.argv[2:],(1000,100)):
   await snap('long-history-reading');
   await read('document.querySelector(".message-scroll").scrollTop=1e9');
   await until('!!document.querySelector("[data-window-id=q2970]")');
-  await read('document.querySelector(".history-latest")?.click()');
+  holdLatest=true;
+  await read('document.querySelector(".history-latest").click()');
+  await wait(()=>typeof holdLatest==='function');
+  // The old viewport can reach its own bottom as virtual rows settle during a jump.
+  const jumpingReads=displayReads;
+  await read(`(async()=>{
+    const list=document.querySelector(".message-scroll");
+    list.scrollTop=list.scrollHeight;
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  })()`);
+  holdLatest();holdLatest=undefined;
   await until('!!document.querySelector("#message-a2999") && !document.querySelector(".history-latest")');
+  assert.equal(displayReads,jumpingReads,'automatic paging must not supersede an explicit jump');
   const usageStart=performance.now();
   const usage=await rpc('conversation.usage',{conversation_id:chat.id});
   const coldUsageMs=Math.round(performance.now()-usageStart);

@@ -1,9 +1,9 @@
 import {useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
-import {ArrowLeft, Check, Columns2, LoaderCircle, MousePointer2, Palette, MessageSquare, RefreshCw, RotateCcw, Ellipsis, History, Lightbulb, FlaskConical, Sparkles, PanelsTopLeft, Puzzle, X} from 'lucide-react';
+import {ArrowLeft, Check, ChevronDown, Columns2, Copy, LoaderCircle, MousePointer2, MessageSquare, RefreshCw, RotateCcw, History, Lightbulb, FlaskConical, PanelsTopLeft, Save, Table2, X} from 'lucide-react';
 import {useWorkbench} from '../../host/Host';
 import {useHostField} from '../../host/context';
 import type {Plugin} from '../../types';
-import PluginManager from '../PluginManager';
+import MoreActions,{type MenuAction} from '../../MoreActions';
 import {AppNameDialog} from '../AppLibrary';
 import {appDesign,isWorkbenchApp} from '../registry';
 import {useApps} from '../useApps';
@@ -22,14 +22,15 @@ const defaultStatus = '';
 
 export default function CreationWorkbench({children}:{children:ReactNode}) {
   const c = useWorkbench();
-  const {current,registry,creationTab:tab,setCreationTab:setTab,creationScope:scope,setCreationScope:setScope,selectedId} = c;
+  const {current,registry,creationTab:savedTab,setCreationTab:setTab,creationScope:scope,setCreationScope:setScope,selectedId} = c;
   const cid = current!.id;
   const apps=useApps();
   const [copying,setCopying]=useState(false);
   const designKey=apps.designKey(current?.meta.workbench_project_path);
   const editing=apps.list.find(a=>appDesign(a,designKey)?.id===cid);
   const project=designKey?c.settings?.projects.find(p=>apps.projectKey(p)===designKey):undefined;
-  const title=[project?.name,editing?.name||'创造模式'].filter(Boolean).join(' / ');
+  // Older saved sessions can still reference the retired plugin management tab.
+  const tab=savedTab==='plugins'?'design':savedTab;
   const [picking,setPicking] = useState(false);
   const [comparing,setComparing] = useState(false);
   const [busy,setBusy] = useState(false);
@@ -48,7 +49,7 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
   const [view,setView]=useHostField<'canvas'|'split'|'chat'|null>(c.host.sessionKey('creationLayout',cid),null);
   const [readFailure,setReadFailure]=useState('');
   const pending=useRef<Promise<void>|null>(null),again=useRef(false);
-  const menu=useRef<HTMLDivElement>(null);
+
   const plan=c.workspaceView.creationPlan||emptyPlan;
   const alive = useRef(true),generation = useRef(0),candidateIdentity = useRef('');
   const localPlugin = c.pluginPreview;
@@ -77,14 +78,6 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
   const mismatch=plan.cases.filter(item=>item.result?.target===target&&!item.result.ok).length;
   const confirmed=plan.rules.filter(r=>r.state==='confirmed'&&r.text.trim());
   const lab=useDesignLab(tab,next=>void selectTab(next));
-  const [more,setMore]=useState(false);
-  useEffect(()=>{
-    if(!more)return;
-    const close=(e:PointerEvent)=>{if(!menu.current?.contains(e.target as Node))setMore(false);};
-    const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'){setMore(false);menu.current?.querySelector('button')?.focus();}};
-    document.addEventListener('pointerdown',close);document.addEventListener('keydown',escape);
-    return ()=>{document.removeEventListener('pointerdown',close);document.removeEventListener('keydown',escape);};
-  },[more]);
   const [mute,setMute]=useHostField<boolean>('plugin-state:cowork.creation:mute',false);
   const repeated=confirmed.find((rule,i)=>confirmed.slice(0,i).some(x=>x.text.trim()===rule.text.trim()));
   const duplicate=repeated?'「'+repeated.text.trim().slice(0,50)+'」写了两次，放下一条就行。':'';
@@ -161,7 +154,7 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
     if (plugin?.contributes[0]?.kind === 'toolbar') setPreviewPage('对话');
   },[plugin?.hash]);
   useEffect(()=>{
-    if(localPlugin) {setTab('design');setView('canvas');}
+    if(localPlugin)void selectTab('design');
   },[localPlugin?.token]);
 
   async function perform(action:() => Promise<void>) {
@@ -178,7 +171,7 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
   }
   async function selectTab(next:string) {
     if (next === 'design' && c.route!=='chat' && !await c.goRoute('chat'))return;
-    if (enabled()) {setTab(next);setView('canvas');setPicking(false);setMore(false);}
+    if (enabled()) {setTab(next);setView('canvas');setPicking(false);}
   }
   async function discard() {
     await perform(async () => {
@@ -192,7 +185,7 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
         await refresh();
       }
       if (enabled()) {
-        setComparing(false);setStatus('候选已放弃，设计描述和生成文件已保留。');
+        setComparing(false);setStatus('已放弃预览，保留了对话和文件。');
       }
     });
   }
@@ -222,9 +215,15 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
   async function saveApp(open:boolean,copyName?:string){
     if(!plugin||!designingApp||!enabled())return;
     if(!copyName&&mismatch&&(await c.confirm('还有未通过的例子',mismatch+' 项检查不符合预期，仍要保存吗？',['返回','仍然保存'])!==1||!enabled()))return;
-    if(!copyName&&updateApp&&appDesign(updateApp,designKey)?.hash!==updateApp.versions[0].hash){
-      const choice=await c.confirm('这款应用已有其他更新','这份设计基于旧版。保存会更新所有使用此应用的项目。你也可以返回，选择「另存为新应用」。',['返回','仍然保存']);
-      if(choice!==1||!enabled())return;
+    if(!copyName&&updateApp){
+      const outdated=appDesign(updateApp,designKey)?.hash!==updateApp.versions[0].hash;
+      const links=Object.entries(registry.inventory.projectLinks||{}).filter(([,ids])=>ids.includes(updateApp.id));
+      if(outdated||links.some(([key])=>key!==designKey)){
+        const impact=links.length?'这会更新 '+links.length+' 个项目使用的「'+updateApp.name+'」。':'这会替换应用的当前版本。';
+        const choice=await c.confirm(outdated?'这份设计基于旧版':'更新共用的应用？',
+          impact+'想保留两个版本，可返回并从「⋯」另存为新应用。',['返回',outdated?'仍然保存':'保存更新']);
+        if(choice!==1||!enabled())return;
+      }
     }
     const exact=localPlugin||await call<Plugin>('creation.preview_use',{...session,hash:plugin.hash});
     try {
@@ -237,7 +236,7 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
     else await call('creation.preview_clear',{...session,hash:plugin.hash});
     if(enabled()){
       setComparing(false);
-      setStatus('已保存「'+(copyName||updateApp?.name||plugin.name)+'」。退出创造后可从「能力 → 应用」打开。');
+      setStatus('已保存「'+(copyName||updateApp?.name||plugin.name)+'」。');
     }
   }
   function seed(text:string, region=scope) {
@@ -250,7 +249,7 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
       const draft=c.draftRef.current.text;
       if(!draft.endsWith(text))c.setDraft(draft.trim()?draft+'\n\n'+text:text);
       setScope(region);setTab('design');setView('canvas');
-      setStatus('已填入请求。请核对内容，修改后发送。');
+      setStatus('');
       await c.saveDraft(cid);
       if(enabled())requestAnimationFrame(()=>{if(enabled())c.composer.current?.focus();});
     });
@@ -321,7 +320,7 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
   const external = shown && !toolbar;
   const locked = busy || registry.switching;
   const previewError = tab === 'design' && preview.error;
-  const notebook=!['design','themes','plugins'].includes(tab);
+  const notebook=tab!=='design'&&tab!=='themes';
   const empty=!editing&&!ready&&!hasInterface&&!c.current?.has_messages&&!c.messages.length&&!c.active&&!preview.checking&&!previewError;
   const layout=tab!=='design'?'canvas':view??(empty?'chat':ready||editing?'canvas':'split');
   useEffect(()=>{
@@ -339,7 +338,7 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
   useEffect(()=>{if(c.workspaceOpen)setView('split');},[c.workspaceOpen]);
   const toggleChat=()=>{
     if(tab!=='design'){setTab('design');setView('split');}
-    else setView(layout==='canvas'?'split':'canvas');
+    else setView(layout==='canvas'?(empty?null:'split'):'canvas');
   };
   const pickElement=useCallback((label:string)=>{
     setPicking(false);
@@ -348,32 +347,59 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
   const simplify=()=>seed([designRequest(plan,'simplify'),nudge?'重点核对：'+nudge:'',
     editing?'正在修改「'+editing.name+'」，已保存 '+editing.versions.length+' 个版本。优先考虑旧入口和使用习惯。':'',
     actions.length?'预览首屏的操作名称（仅供核对）：'+JSON.stringify([...new Set(actions)].slice(0,30)):''].filter(Boolean).join('\n'));
+  const canvas=tab==='design'&&layout!=='chat';
+  const title=[project?.name,editing?.name||plugin?.name||'创造模式'].filter(Boolean).join(' / ');
+  const compareLabel=comparing?'回到修改稿':editing?'对照已保存版本':'对照当前界面';
+  const actionsMenu:MenuAction[]=[];
+  if(canvas&&designingApp&&!comparing&&!locked&&!preview.checking){
+    if(updateApp)actionsMenu.push(['另存为新应用',Copy,async()=>setCopying(true)]);
+    else actionsMenu.push(['保存为应用',Save,()=>perform(()=>saveApp(false))]);
+  }
+  actionsMenu.push(['想法',Lightbulb,()=>selectTab('idea')],['验证',FlaskConical,()=>selectTab('checks')],
+    ['表格看板',Table2,()=>selectTab('options')],['重新开始',RotateCcw,()=>selectTab('restart')]);
+  if(!locked)actionsMenu.push(['恢复界面',RefreshCw,recover]);
+  if(c.route!=='chat')return <>{children}</>;
   return <div className={'creation-workbench design-'+layout+(empty?' design-empty':'')}>
     <header className="creation-header">
       <div className="creation-identity">
-        <button className="icon-button" aria-label="退出创造" title="退出创造" disabled={locked} onClick={()=>void perform(c.exitCreation)}><ArrowLeft size={17}/><span className="sr-only">退出创造</span></button>
+        <button className="icon-button" aria-label="退出创造" title="退出创造" disabled={locked} onClick={()=>void perform(c.exitCreation)}><ArrowLeft size={17}/></button>
         <strong className={editing?'editing-app-name':undefined} title={title}>{title}</strong>
       </div>
-      <nav className="creation-tabs" aria-label="创造工具类型">
-        <button className="creation-panel-toggle" aria-pressed={layout!=='canvas'} aria-label="设计对话" title="设计对话" onClick={toggleChat}>
-          <MessageSquare size={16}/>{c.active&&<LoaderCircle className="spin" size={12}/>}</button>
-        {([['design','预览',PanelsTopLeft],['idea','想法',Lightbulb],['checks','验证',FlaskConical],['versions','版本',History]] as const).map(([id,label,Icon])=>
-          <button key={id} aria-label={label} title={label} aria-pressed={tab===id&&layout!=='chat'} onClick={()=>void selectTab(id)}>
-            <Icon size={16}/><span className="sr-only">{label}</span>{id==='checks'&&mismatch>0&&<span aria-label={mismatch+' 项不符合预期'}>{mismatch}</span>}
-          </button>)}
-        <div ref={menu} className="creation-more">
-          <button aria-expanded={more} title="更多工具" aria-label="更多工具" onClick={()=>setMore(!more)}><Ellipsis size={17}/><span className="sr-only">更多工具</span></button>
-          {more&&<div className="creation-design-controls" onClick={e=>{if((e.target as Element).closest('button'))setMore(false);}}>
-            <button onClick={()=>void selectTab('options')}><Columns2 size={15}/>探索方案</button>
-            <button disabled={locked||c.active} onClick={simplify}><Sparkles size={15}/>整体优化</button>
-            <button onClick={()=>void selectTab('restart')}><RotateCcw size={15}/>重新开始</button>
-            <button disabled={locked||c.active} onClick={()=>seed('设计一个柔和、适合长时间阅读的主题。先生成候选供我预览。','主题')}><Palette size={15}/>AI 主题</button>
-            <button onClick={()=>void selectTab('themes')}><Palette size={15}/>主题</button>
-            <button onClick={()=>void selectTab('plugins')}><Puzzle size={15}/>插件</button>
-            <button disabled={locked} onClick={()=>void recover()}><RefreshCw size={15}/>恢复界面</button>
-          </div>}
-        </div>
+      <nav className="creation-tabs" aria-label="设计工具">
+        {(canvas||tab==='design'&&scope!=='整个界面')&&<div className="creation-target">
+          {canvas&&<button className="icon-button" aria-pressed={picking} disabled={c.active} aria-label="选择界面区域" title="选择界面区域" onClick={()=>setPicking(!picking)}>
+            <MousePointer2 size={16}/></button>}
+          <label title={'修改范围 · '+scope}>
+            {scope!=='整个界面'&&<span>{scope}</span>}<ChevronDown size={13}/>
+            <select aria-label="修改范围" value={scope} disabled={c.active} onChange={event=>{setScope(event.target.value);setPicking(false);}}>
+              {creationScopes.map(value=><option key={value}>{value}</option>)}
+            </select>
+          </label>
+        </div>}
+        {canvas&&hasInterface&&!plugin&&!preview.checking&&!previewError&&
+          <button className="icon-button" aria-label="试跑已有候选" title="试跑已有候选" disabled={locked} onClick={()=>void tryPreview()}><RefreshCw size={16}/></button>}
+        {layout!=='chat'&&<button className="icon-button creation-panel-toggle" aria-pressed={layout==='split'} aria-label="设计对话" title={layout==='split'?'收起对话':'设计对话'} onClick={toggleChat}>
+          {c.active?<LoaderCircle className="spin" size={16}/>:<MessageSquare size={16}/>}</button>}
+        {(!canvas||layout==='split')&&<button className="icon-button creation-show-preview" aria-label="预览" title="预览" onClick={()=>void selectTab('design')}><PanelsTopLeft size={16}/></button>}
+        {!!mismatch&&tab!=='checks'&&<button className="icon-button creation-mismatch" title={mismatch+' 项不符合预期，查看验证'} aria-label="查看未通过的验证"
+          onClick={()=>void selectTab('checks')}><FlaskConical size={16}/>{mismatch}</button>}
+        <button className="icon-button" title="版本" aria-label="版本" aria-pressed={tab==='versions'}
+          onClick={()=>void selectTab(tab==='versions'?'design':'versions')}><History size={16}/></button>
+        <MoreActions label="更多工具" actions={actionsMenu} error={setFailure}/>
       </nav>
+      {canvas&&ready&&<div className="creation-candidate">
+        {!plugin&&<input aria-label="主题名称" title="主题名称" placeholder="主题名称" value={candidateName} onChange={event=>setCandidateName(event.target.value)}/>}
+        <button className={comparing?'secondary':'icon-button'} title={compareLabel} aria-label={compareLabel}
+          aria-pressed={comparing} onClick={()=>setComparing(!comparing)}><Columns2 size={16}/>{comparing&&compareLabel}</button>
+        {!comparing&&<>
+          <button className="creation-discard" disabled={locked||preview.checking} onClick={()=>void discard()}>放弃</button>
+          <button className="primary" disabled={locked||preview.checking||(!plugin&&!candidateName.trim())}
+            onClick={()=>designingApp?void perform(()=>saveApp(!updateApp)):void apply()}>
+            {locked?<LoaderCircle size={14} className="spin"/>:<Check size={14}/>}{designingApp?updateApp?'保存更新':'保存并打开':'应用'}
+          </button>
+        </>}
+        {copying&&updateApp&&<AppNameDialog title="另存为新应用" initial={updateApp.name.slice(0,75)+' 副本'} submit="保存" onClose={()=>setCopying(false)} onSave={name=>saveApp(false,name)}/>}
+      </div>}
     </header>
     {c.interaction&&tab!=='design'&&<div className="creation-generated" role="status">需要你确认后才能继续
       <button className="secondary" onClick={toggleChat}>查看对话</button></div>}
@@ -386,70 +412,43 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
     </div>}
     <div className="creation-layout">
       <section className="creation-chat" aria-label="设计对话">
-        {nudge&&layout!=='canvas'&&<div className="creation-suggestion"><div><span>{nudge}</span>
-          <details><summary>影响和恢复方式</summary>
-            <p>{affected.length?'需要复查 '+affected.length+' 个相关例子。':'先在预览中检查操作入口和原有结果。'}
-              {repeated&&nudge===duplicate?'合并只调整笔记，可从「版本」恢复。':editing?'保存前不改变现有应用。保存后可从「历史版本」恢复。':'拟请求不会更改原版，试过后再决定是否保存。'}</p>
-            {!!plan.cases.length&&<button onClick={()=>void selectTab('checks')}>查看验证例子</button>}
-          </details></div>
-          {repeated&&nudge===duplicate?<button disabled={locked||c.active} onClick={()=>c.changeWorkspace({creationPlan:{...plan,
-            versions:[noteVersion(plan),...plan.versions||[]],rules:plan.rules.map(r=>r===repeated?{...r,state:'dropped'}:r)}})}>合并重复要求</button>:
-            <button disabled={locked||c.active} onClick={simplify}>帮我理顺</button>}
-          <button onClick={()=>setMute(true)}>关闭建议</button>
-          <button className="icon-button" aria-label="暂不提醒" onClick={()=>lab.ignore(nudge)}><X size={14}/></button>
-        </div>}
         <div className="creation-assistant">{children}</div>
       </section>
       <aside className="creation-tools" aria-label="创造工具">
         {preview.checking && <div className="creation-generated" role="status"><LoaderCircle size={14} className="spin"/>正在试跑新版本…</div>}
         <section className="creation-canvas" aria-label="界面设计预览" hidden={tab!=='design'&&tab!=='themes'}>
-        <div className="creation-preview-toolbar"><div>
-          {tab==='design'&&<>
-            <button aria-pressed={picking} disabled={c.active} aria-label="选择界面区域" title="选择界面区域" onClick={()=>setPicking(!picking)}>
-              <MousePointer2 size={15}/><span className={picking?'':'sr-only'}>{picking?'点击要修改的位置':'选择界面区域'}</span></button>
-            <select aria-label="修改范围" value={scope} disabled={c.active} onChange={event=>setScope(event.target.value)}>
-              {creationScopes.map(value=><option key={value}>{value}</option>)}
-            </select>
-          </>}
-          <span className="creation-preview-version">{showCandidate || !comparing && tab === 'design' && candidate ? '候选预览' : editing&&external?'已保存的版本':'工作台预览'}</span></div><div>
-          {showCandidate && plugin!.contributes.length > 1 && <select aria-label="候选预览区域" value={extension}
-            onChange={event => setExtension(Number(event.target.value))}>
-            {plugin!.contributes.map((item,i) => <option value={i} key={item.id}>{item.title || item.target}</option>)}
+        {(picking||!external||showCandidate&&plugin!.contributes.length>1)&&<div className="creation-preview-toolbar">
+          {picking&&<span role="status">点击要修改的位置</span>}
+          {showCandidate&&plugin!.contributes.length>1&&<select aria-label="候选预览区域" value={extension}
+            onChange={event=>setExtension(Number(event.target.value))}>
+            {plugin!.contributes.map((item,i)=><option key={i} value={i}>{item.title||item.target}</option>)}
           </select>}
-          {!external && previewPages.map(([page,label]) => <button key={page} aria-pressed={previewPage === page}
-            onClick={() => setPreviewPage(page)}>{label}</button>)}
-        </div></div>
+          {!external&&<div>{previewPages.map(([page,label,Icon])=><button key={page} className="icon-button" title={label} aria-label={label}
+            aria-pressed={previewPage===page} onClick={()=>setPreviewPage(page)}><Icon size={15}/></button>)}</div>}
+        </div>}
         <div className="creation-preview-content">
           {external ? <CandidateView picking={picking} onPick={pickElement} plugin={shown.plugin} extension={shown.extension} theme={theme} mode={c.theme}/>
             : <WorkbenchPreview theme={theme} page={previewPage} scope={scope} picking={picking} pick={pick}
                 toolbar={toolbar ? shown.extension : activeToolbar} changePage={setPreviewPage}/>}
         </div>
         </section>
-        {ready && tab === 'design' && <section className="creation-candidate">
-          <div className="creation-candidate-heading"><strong>{plugin ? (designingApp&&updateApp?.name)||plugin.name : candidate.preview.name}</strong>
-            <span>{plugin && !localPlugin ? '试跑通过' : '仅预览'}</span></div>
-          {!plugin && <label>主题名称<input aria-label="候选主题名称" value={candidateName} onChange={event => setCandidateName(event.target.value)}/></label>}
-          <div className="button-row">
-            <button className="secondary" onClick={() => setComparing(!comparing)}>{comparing ? '回到候选' : editing?'对照已保存版本':'对照当前界面'}</button>
-            {designingApp&&<button className="secondary" disabled={locked} onClick={()=>{
-              setView('split');requestAnimationFrame(()=>c.composer.current?.focus());
-            }}>继续调整</button>}
-            <button className="secondary" disabled={locked || preview.checking} onClick={() => void discard()}>放弃</button>
-            {designingApp?<><button className="secondary" disabled={locked||comparing||preview.checking}
-              onClick={()=>updateApp?setCopying(true):void perform(()=>saveApp(false))}>{updateApp?'另存为新应用':'保存为应用'}</button>
-              <button className="primary" disabled={locked||comparing||preview.checking} onClick={()=>void perform(()=>saveApp(!updateApp))}>
-                {locked?<LoaderCircle size={14} className="spin"/>:<Check size={14}/>}{updateApp?'保存更新':'保存并打开'}
-              </button></>:<button className="primary" disabled={locked || preview.checking || comparing || !plugin && !candidateName.trim()} onClick={() => void apply()}>
-              {locked ? <LoaderCircle size={14} className="spin"/> : <Check size={14}/>}应用
-            </button>}
-          </div>
-          {copying&&updateApp&&<AppNameDialog title="另存为新应用" initial={updateApp.name.slice(0,75)+' 副本'} submit="保存" onClose={()=>setCopying(false)} onSave={name=>saveApp(false,name)}/>}
-        </section>}
-        {tab === 'design' && hasInterface && !plugin && !preview.checking && !previewError && <div className="creation-generated">
-          <button className="secondary" disabled={locked} onClick={() => void tryPreview()}>试跑已有候选</button>
-        </div>}
         {notebook&&<DesignNotebook key={tab} tab={tab} extra={<>{lab.content}
-          {tab==='idea'&&<label className="studio-row"><input type="checkbox" checked={!mute} onChange={e=>setMute(!e.target.checked)}/>在创造模式中提示重复和冲突</label>}</>} busy={locked||lab.busy||preview.checking} target={target}
+          {tab==='idea'&&nudge&&<div className="creation-suggestion"><div><span>{nudge}</span>
+            <details><summary>影响和恢复方式</summary>
+              <p>{affected.length?'需要复查 '+affected.length+' 个相关例子。':'先在预览中检查操作入口和原有结果。'}
+                {repeated&&nudge===duplicate?'合并只调整笔记，可从「版本」恢复。':editing?'保存前不改变现有应用。保存后可从「历史版本」恢复。':'先预览，保存后才会生效。'}</p>
+              {!!plan.cases.length&&<button onClick={()=>void selectTab('checks')}>查看验证例子</button>}
+            </details></div>
+            {repeated&&nudge===duplicate?<button disabled={locked||c.active} onClick={()=>c.changeWorkspace({creationPlan:{...plan,
+              versions:[noteVersion(plan),...plan.versions||[]],rules:plan.rules.map(r=>r===repeated?{...r,state:'dropped'}:r)}})}>合并重复要求</button>:
+              <button disabled={locked||c.active} onClick={simplify}>帮我理顺</button>}
+            <button className="icon-button" title="暂不提醒" aria-label="暂不提醒" onClick={()=>lab.ignore(nudge)}><X size={14}/></button>
+          </div>}
+          {tab==='idea'&&<details className="creation-preferences">
+            <summary>设计偏好</summary>
+            <label className="studio-row"><input type="checkbox" checked={!!plan.autoStudy} onChange={e=>c.changeWorkspace({creationPlan:{...plan,autoStudy:e.target.checked}})}/>每轮结束后用模型整理待确认要求</label>
+            <label className="studio-row"><input type="checkbox" checked={!mute} onChange={e=>setMute(!e.target.checked)}/>提示重复和冲突</label>
+          </details>}</>} busy={locked||lab.busy||preview.checking} target={target}
           previewHash={localPlugin?undefined:preview.plugin?.hash} previousTheme={lastTheme}
           onTry={runExample} onDraft={text=>seed(text)} onRestart={restart} onTheme={restoreTheme}
           onPreview={previewPrevious} onTab={next=>void selectTab(next)}/>}
@@ -457,7 +456,6 @@ export default function CreationWorkbench({children}:{children:ReactNode}) {
           <Appearance settings={c.settings} updateSettings={c.setSettings} onError={setStatus} onDirty={()=>{}} confirm={c.confirm} kind="appearance"
             previewChanged={setSelectedTheme} applied={setLastTheme}/>
         </div>}
-        {tab === 'plugins' && <div className="creation-management"><PluginManager/></div>}
       </aside>
     </div>
     {status&&<div className="creation-tools-footer" role="status">{status}<button className="icon-button" aria-label="关闭提示" onClick={()=>setStatus('')}><X size={13}/></button></div>}

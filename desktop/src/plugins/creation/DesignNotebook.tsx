@@ -75,9 +75,9 @@ export function DesignNotebook({extra,tab,target,previewHash,busy,previousTheme,
   const title=(text:string)=><div className="creation-line"><h2>{text}</h2></div>;
   const lastReply=[...c.messages].reverse().find(m=>m.role==='assistant'&&!m.live&&messageText(m.content).trim());
   const proposed=suggestions(messageText(lastReply?.content)).filter(item=>{
-    if (tab==='options') return item.label==='方案'&&!directions.some(d=>d.text===item.text);
+    if (item.label==='方案')return !directions.some(d=>d.text===item.text);
     if(item.label==='目标')return item.text!==goal;
-    return item.label!=='方案'&&!rules.some(r=>r.text===item.text);
+    return !rules.some(r=>r.text===item.text);
   });
   const proposal=proposed.length>0&&<div className="creation-proposals">
     <h3>从上次回答选用</h3>
@@ -112,16 +112,16 @@ export function DesignNotebook({extra,tab,target,previewHash,busy,previousTheme,
     }
   }
   const canSave=Boolean(goal.trim()||rules.some(r=>r.text.trim())||directions.some(d=>d.text.trim())||cases.length||plan.study||plan.studyFile);
-  if(tab==='idea')return <section className="creation-notebook" aria-label="目前的想法">
-    <div className="creation-line"><h2>目前的想法</h2>
-      <button className="secondary" onClick={()=>chooseDraft('outline')}>拟整理请求</button></div>
-    {extra}
-    {proposal}
-    <label>想解决的问题<textarea rows={3} value={goal} onChange={e=>change({goal:e.target.value})}
-      placeholder="最想简化什么工作？在什么情况下用？"/></label>
-    <div className="creation-line"><h3>我的要求</h3>
-      <button className="secondary" onClick={()=>addRule()}><Plus size={14}/>添加要求</button></div>
-    {!rules.length&&<p>拿不准的事先留作待确认。放下的要求可以随时恢复。</p>}
+  const selected=directions.some(d=>d.selected&&d.text.trim());
+  if(tab==='idea')return <section className="creation-notebook" aria-label="想法">
+    <div className="creation-line"><h2>想法</h2>
+      <button className="secondary" disabled={!canSave} onClick={()=>void saveVersion({...plan,versions:[noteVersion(plan),...versions]})}>保存笔记版本</button>
+    </div>
+    {lastSaved&&<p role="status">{lastSaved}</p>}
+    <label>目标<textarea rows={2} value={goal} onChange={e=>change({goal:e.target.value})}
+      placeholder="想让哪件事更省心？"/></label>
+    <div className="creation-line"><h3>要求</h3>
+      <button className="icon-button" aria-label="添加要求" title="添加要求" onClick={()=>addRule()}><Plus size={16}/></button></div>
     {rules.map((rule,index)=><div className="creation-choice" key={rule.id}>
       <textarea aria-label={'要求 '+(index+1)} rows={2} placeholder="写下一条要求或疑问" value={rule.text}
         onChange={e=>change({rules:rules.map(r=>r===rule?{...r,text:e.target.value}:r)})}/>
@@ -131,25 +131,7 @@ export function DesignNotebook({extra,tab,target,previewHash,busy,previousTheme,
       </select>
       {!rule.text.trim()&&<button className="icon-button" aria-label="移除空要求" onClick={()=>change({rules:rules.filter(r=>r!==rule)})}><X size={14}/></button>}
     </div>)}
-    <p>笔记随设计会话保留。拟好请求后，你可以在输入框里修改，再决定是否发送。</p>
-    <div className="button-row">
-      <button className="primary" disabled={!goal.trim()&&!rules.some(r=>r.text.trim()&&r.state!=='dropped')}
-        onClick={()=>chooseDraft('design')}>按想法拟请求</button>
-      <button className="secondary" disabled={!canSave} onClick={()=>void saveVersion({...plan,versions:[noteVersion(plan),...versions]})}>保存笔记版本</button>
-    </div>
-    {lastSaved&&<p role="status">{lastSaved}</p>}
-  </section>;
-  if(tab==='options')return <section className="creation-notebook" aria-label="探索方案">
-    {title('换个方向')}
-    {extra}
-    <h3>其他方案</h3>
-    <p>让 AI 根据使用场景提出几种做法。可以选其中一种，也可以把想留下的部分组合起来。</p>
-    <div className="button-row">
-      <button className="secondary" onClick={()=>chooseDraft('explore')}>请 AI 提方案</button>
-      <button className="secondary" onClick={()=>chooseDraft('simplify')}>请 AI 做减法</button>
-    </div>
-    {proposal}
-    <div className="creation-line"><h3>想试的做法</h3><button className="secondary" onClick={()=>addDirection()}><Plus size={14}/>添加做法</button></div>
+    <div className="creation-line"><h3>想试的做法</h3><button className="icon-button" title="添加做法" aria-label="添加做法" onClick={()=>addDirection()}><Plus size={16}/></button></div>
     {directions.map((choice,index)=><div className="creation-choice" key={choice.id}>
       <input aria-label={'选用做法 '+(index+1)} type="checkbox" checked={choice.selected}
         onChange={e=>change({directions:directions.map(d=>d===choice?{...d,selected:e.target.checked}:d)})}/>
@@ -157,27 +139,32 @@ export function DesignNotebook({extra,tab,target,previewHash,busy,previousTheme,
         onChange={e=>change({directions:directions.map(d=>d===choice?{...d,text:e.target.value}:d)})}/>
       {!choice.text.trim()&&<button className="icon-button" aria-label="移除空做法" onClick={()=>change({directions:directions.filter(d=>d!==choice)})}><X size={14}/></button>}
     </div>)}
-    <div className="button-row"><button className="secondary" disabled={!directions.some(d=>d.selected&&d.text.trim())}
-      onClick={()=>chooseDraft('combine')}>按所选做法拟请求</button><button className="secondary" onClick={()=>onTab('restart')}>都不要，重新开始</button></div>
-  </section>;
-  if(tab==='restart')return <section className="creation-notebook" aria-label="重新开始">
-    {title('哪些想法值得留下？')}
-    <div className="studio-row">
-      <button className="secondary" onClick={()=>setKeep({goal:true,rules:true,cases:true})}>只换样子</button>
-      <button className="secondary" onClick={()=>setKeep({goal:true,rules:false,cases:true})}>换个做法</button>
-      <button className="secondary" onClick={()=>setKeep({goal:false,rules:false,cases:false})}>完全重来</button>
-    </div>
-    <p>开启独立的设计会话。旧对话、草稿和生成文件仍能打开，正在使用的工作台保持原样。</p>
-    {([['goal','当前目标',goal.trim()?1:0],['rules','已确定的要求',rules.filter(r=>r.state==='confirmed'&&r.text.trim()).length],
-      ['cases','验证用的例子',cases.length]] as const).map(([key,label,count])=>
-      <label className="creation-choice" key={key}><input type="checkbox" disabled={!count}
-        checked={Boolean(count&&keep[key])} onChange={e=>setKeep({...keep,[key]:e.target.checked})}/>{label} · {count}</label>)}
+    {proposal}
     <div className="button-row">
-      <button className="primary" disabled={busy} onClick={()=>onRestart(keep)}>开始新方案</button>
-
-      <button className="secondary" onClick={()=>onTab('design')}>取消</button>
+      <button className="primary" disabled={!selected&&!goal.trim()&&!rules.some(r=>r.text.trim()&&r.state!=='dropped')}
+        onClick={()=>chooseDraft(selected?'combine':'design')}>填入对话</button>
     </div>
+    {extra}
   </section>;
+  if(tab==='options')return <section className="creation-notebook" aria-label="表格看板">
+    {title('表格看板')}
+    {extra}
+  </section>;
+  if(tab==='restart'){
+    const options=([['goal','当前目标',goal.trim()?1:0],['rules','已确定的要求',rules.filter(r=>r.state==='confirmed'&&r.text.trim()).length],
+      ['cases','验证用的例子',cases.length]] as const).filter(([,,count])=>count>0);
+    return <section className="creation-notebook" aria-label="重新开始">
+      {title('重新开始')}
+      <p>{options.length?'勾选想带走的内容。':'从空白开始。'}旧设计、对话和文件都会保留。</p>
+      {options.map(([key,label,count])=>
+        <label className="creation-choice" key={key}><input type="checkbox" checked={keep[key]}
+          onChange={e=>setKeep({...keep,[key]:e.target.checked})}/>{label} · {count}</label>)}
+      <div className="button-row">
+        <button className="primary" disabled={busy} onClick={()=>onRestart(keep)}>开始新方案</button>
+        <button className="secondary" onClick={()=>onTab('design')}>取消</button>
+      </div>
+    </section>;
+  }
   if(tab==='versions')return <section className="creation-notebook" aria-label="版本与恢复">
     {title('版本与恢复')}
     {extra}

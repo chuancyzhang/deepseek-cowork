@@ -1,8 +1,8 @@
 import {useEffect,useState,type ReactNode} from 'react';
-import {Check,Columns2,History,MessageSquare,PanelRight,Pencil,SquarePen,X} from 'lucide-react';
+import {Check,Columns2,History,MessageSquare,Pencil,SquarePen,X} from 'lucide-react';
 import {useWorkbench} from '../host/Host';
 import {appChatMatches} from '../projects';
-import {AppSwitcher,LocationSwitcher} from './AppNavigation';
+import {AppSwitcher} from './AppNavigation';
 import BuiltinWorkbench from './BuiltinWorkbench';
 import type {AppLayout} from './registry';
 import {useApps} from './useApps';
@@ -47,11 +47,10 @@ export default function AppSurface({children}:{children:ReactNode}){
   return <div className="app-surface">
     <header className="app-bar">
       <AppSwitcher/>
-      <LocationSwitcher/>
       <button className="icon-button" title="调整布局" aria-label="调整布局" aria-pressed={!!preview}
         onClick={()=>choose(preview?undefined:original)}><Columns2 size={16}/></button>
       <button className="icon-button" title={open?'收起对话':'展开对话'} aria-label="应用对话" aria-expanded={open}
-        onClick={()=>setOverride(!open)}><PanelRight size={16}/></button>
+        onClick={()=>setOverride(!open)}><MessageSquare size={16}/></button>
       {c.registry.inventory.modes?.some(item=>item.mode==='creation'&&item.enabled)&&
         <button className="icon-button" title="继续设计" aria-label="继续设计" disabled={apps.busy} onClick={()=>void apps.run(()=>apps.design(app))}><Pencil size={15}/></button>}
     </header>
@@ -62,9 +61,9 @@ export default function AppSurface({children}:{children:ReactNode}){
     </div>
     {preview&&<div className="layout-tray">
       <div className="layout-choices">
-        {(Object.keys(labels) as AppLayout[]).map(name=><button key={name} aria-pressed={preview===name&&!compare}
+        {(Object.keys(labels) as AppLayout[]).map(name=><button key={name} aria-label={labels[name]} title={labels[name]} aria-pressed={preview===name&&!compare}
           disabled={apps.busy} onClick={()=>choose(name)}>
-          <span className={'layout-sketch sketch-'+name} aria-hidden="true"/>{labels[name]}</button>)}
+          <span className={'layout-sketch sketch-'+name} aria-hidden="true"/></button>)}
       </div>
       <div className="layout-actions">
         {history.length>1&&<label><History size={14}/><select aria-label="布局历史" value="" disabled={apps.busy}
@@ -72,7 +71,7 @@ export default function AppSurface({children}:{children:ReactNode}){
           <option value="" disabled>历史</option>
           {history.slice(1).map((value,i)=><option key={i} value={i+1}>{i===0?'上一版':i+1+' 版前'} · {labels[value]}</option>)}
         </select></label>}
-        <button className="secondary" disabled={apps.busy} aria-pressed={compare} onClick={()=>{setCompare(!compare);setOverride(undefined);}}>{compare?'看修改':'看原版'}</button>
+        {preview!==original&&<button className="secondary" disabled={apps.busy} aria-pressed={compare} onClick={()=>{setCompare(!compare);setOverride(undefined);}}>{compare?'看修改':'看原版'}</button>}
         <button className="primary" disabled={apps.busy||compare||preview===original} onClick={()=>void apps.run(save)}><Check size={14}/>{project?'仅用于此项目':'用于独立版'}</button>
         <button className="icon-button" title="取消调整" aria-label="取消调整" disabled={apps.busy} onClick={()=>choose()}><X size={15}/></button>
       </div>

@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import {FileText, LoaderCircle, Paperclip, X} from 'lucide-react';
+import {Copy, Cpu, FileText, Folder, History, LoaderCircle, Paperclip, Sparkles, WandSparkles, X} from 'lucide-react';
 import Dialog from './Dialog';
 import {useFormDraft} from './Management';
 import {operation,rpc} from './managementApi';
@@ -269,43 +269,42 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
     set('name',candidate);
   }
   const filePicker=<div className="reusable-files">
-    <div><strong>这次使用的资料</strong>
-      <button type="button" className="secondary" onClick={()=>void choose()}><Paperclip size={15}/>选择文件</button></div>
-    {!paths.length?<small>{needsFiles?'请先选择新文件，原附件不会带入。':'可以直接运行，也可以添加新文件。'}</small>
-      :paths.map(path=><div key={path} title={path}><FileText size={15}/><span>{path.split(/[\\/]/).pop()}</span>
+    <button type="button" className="secondary" onClick={()=>void choose()}><Paperclip size={15}/>选择文件</button>
+    {!paths.length&&needsFiles&&<small>每次使用新文件</small>}
+    {paths.map(path=><div key={path} title={path}><FileText size={15}/><span>{path.split(/[\\/]/).pop()}</span>
         <button type="button" className="icon-button" aria-label={'移除 '+path} onClick={()=>setPaths(paths.filter(item=>item!==path))}><X size={14}/></button></div>)}
   </div>;
   return <Dialog className={'reusable-task'+(reviewed?' trial-open':'')} title={current?current.name:'下次照这样做'} onClose={()=>void cancel()}>
     <form onSubmit={event=>{event.preventDefault();void submit();}}>
       <fieldset disabled={busy||saved.saving}>
-        {current&&!fork?<><div className="trial-toolbar"><small>{updating?'先试用，确认后才影响后续任务':'将在「'+scope+'」新开聊天'}</small>
-          <button className="text-link" type="button" onClick={()=>past?setPast(undefined):void inspect('versions')}>历史版本</button>
-          <button className="text-link" type="button" onClick={()=>{rename();setFork(true);}}>另存一份</button></div>
+        {current&&!fork?<><div className="trial-toolbar">
+          <span className="task-location"><Folder size={15}/>{scope}</span>
+          <button className="icon-button" title="历史版本" aria-label="历史版本" aria-expanded={!!past} type="button" onClick={()=>past?setPast(undefined):void inspect('versions')}><History size={16}/></button>
+          <button className="icon-button" title="另存一份" aria-label="另存一份" type="button" onClick={()=>{rename();setFork(true);}}><Copy size={16}/></button>
+        </div>
           {past&&<div className="trial-history">{!past.length?<small>还没有旧版。</small>:past.map(v=><details key={v.revision}>
             <summary>第 {v.revision} 版 · {new Date(v.updated_at*1000).toLocaleDateString()} · {v.prompt.slice(0,24)}</summary>
             <p>{v.prompt}</p><button className="secondary" type="button" onClick={()=>{form.change({...value,prompt:v.prompt,requires_files:!!v.requires_files});setFuture(true);setPast(undefined);}}>作为草稿恢复</button>
           </details>)}</div>}
           {filePicker}
         </>:<label>任务名称<input autoFocus required value={value.name} placeholder="给这项做法起个名字" onChange={e=>set('name',e.target.value)}/></label>}
-        <label>{current&&!fork?'这次怎么做':'下次保留的做法'}
-          <textarea required rows={5} value={value.prompt} placeholder="写下要完成的工作、判断标准和输出格式" onChange={e=>{setUndoClean('');set('prompt',e.target.value);}}/>
-          {!current&&<small>请核对要求。附件和原回答不会保存到任务里。</small>}
-        </label>
-        {request.kind==='answer'&&<div className="trial-history">
-          <button type="button" className="text-link" onClick={()=>void inspect('extract')}>请 AI 从成品中提炼做法</button>
-          <small>使用「{label}」处理选中回答及之前的相关对话，最多 12 条。</small>
-          {proposed&&<><p>{proposed}</p><button type="button" className="secondary" onClick={()=>{set('prompt',proposed);setProposed('');}}>用作草稿</button></>}
-        </div>}
-        {current&&<div className="trial-history">
-          <div className="trial-toolbar"><button type="button" className="text-link" title="仅把上面的做法交给当前模型" disabled={!prompt}
-            onClick={()=>void inspect('simplify')}>帮我理顺做法</button>
-            {undoClean&&<button type="button" className="text-link" onClick={()=>{set('prompt',undoClean);setUndoClean('');}}>撤销精简</button>}</div>
-          {clean&&clean.source===prompt&&<>
+        <div className="task-prompt">
+          <div className="trial-toolbar">
+            <label htmlFor="task-reuse-instructions">{current&&!fork?(changed&&future?'以后怎么做':'这次怎么做'):'下次保留的做法'}</label>
+            {request.kind==='answer'&&<button type="button" className="text-link" title="用当前模型整理选中回答和之前的相关对话，最多 12 条" onClick={()=>void inspect('extract')}><Sparkles size={14}/>提炼做法</button>}
+            {current&&<button type="button" className="icon-button" aria-label="帮我理顺做法" title="帮我理顺做法" disabled={!prompt}
+              onClick={()=>void inspect('simplify')}><WandSparkles size={15}/></button>}
+            {undoClean&&<button type="button" className="text-link" onClick={()=>{set('prompt',undoClean);setUndoClean('');}}>撤销精简</button>}
+          </div>
+          <textarea id="task-reuse-instructions" required rows={4} value={value.prompt} placeholder="要做什么，有哪些要求？" onChange={e=>{setUndoClean('');set('prompt',e.target.value);}}/>
+          {!current&&<small>只保存做法，不含附件和原回答。</small>}
+        </div>
+        {proposed&&<div className="trial-history"><p>{proposed}</p><button type="button" className="secondary" onClick={()=>{set('prompt',proposed);setProposed('');}}>用作草稿</button></div>}
+        {clean&&clean.source===prompt&&<div className="trial-history">
             <strong>建议修改 · 请核对例外和限制</strong><p>{clean.changes}</p><p>{clean.prompt}</p>
             <div className="trial-toolbar"><button type="button" className="secondary" disabled={clean.prompt===prompt}
               onClick={()=>{setUndoClean(prompt);set('prompt',clean.prompt);setClean(undefined);}}>先用这版草稿</button>
               <button type="button" className="text-link" onClick={()=>setClean(undefined)}>保留原文</button></div>
-          </>}
         </div>}
         {current&&!fork&&changed&&<div className="reusable-choice" role="group" aria-label="改动适用范围">
           <label><input type="radio" name="scope" checked={!future} onChange={()=>setFuture(false)}/>仅这次</label>
@@ -328,7 +327,8 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
         {updating&&inherited&&<small>定时计划{inherited.enabled?'已启用':'已暂停'}。{inherited.prompt_mode==='custom'?'计划使用独立说明，不受影响。':'之后将按新版执行。'}历史结果保留。</small>}
         {!current&&updating&&filePicker}
         <details className="trial-history" open={updating&&!paths.length||undefined}>
-          <summary>试用样例与预期{examples.length?' · '+examples.length+' 个例子':''}</summary>
+          <summary>试用与例子{examples.length?'（'+examples.length+'）':''}</summary>
+          <small>只读试用会读取样例和所选文件的文字，表格只读第一张表。不调用工具、发消息或启动计划。</small>
           {saveCopy&&!updating&&filePicker}
           <label>样例<textarea aria-label="试用样例" rows={2} placeholder="粘贴一小段业务数据，或使用选中的文件" value={sample} onChange={e=>setSample(e.target.value)}/></label>
           <label>期望结果<input aria-label="期望结果" value={expected} onChange={e=>setExpected(e.target.value)} placeholder="例如，退款合计 200 元"/></label>
@@ -358,8 +358,8 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
             </details>)}
             {batchError&&<small role="status">{batchError}</small>}
           </>}</>}
+          {(!updating||reviewed)&&<button type="button" className="secondary" disabled={busy||!prompt} onClick={()=>void inspect('trial')}>{reviewed?'重新试用':'只读试用'}</button>}
         </details>
-        <small>试用只读取做法、样例和所选文件的文字。表格读取第一张表。不会调用工具、发消息或启动计划。</small>
         {reviewed&&<section ref={resultRef} className="trial-result" aria-label="试用结果">
           <strong>只读试用 · {reviewed.source}</strong>
           <div>{reviewed.before&&<article><strong>原版</strong><p>{reviewed.before}</p></article>}
@@ -371,9 +371,8 @@ function TaskForm({request, tasks, suggestion, task, close, openConversation}: L
       {failure&&<div role="alert"><p className="error-text">{failure}</p>
         <button type="button" className="text-link" disabled={busy} onClick={()=>void refresh()}>读取最新版本并保留输入</button></div>}
       <div className="button-row">
+        <small title={'试用和运行 · '+label} className="task-recipient"><Cpu size={14} aria-label="模型"/>{label}</small>
         <button type="button" className="secondary" disabled={busy} onClick={()=>void cancel()}>取消</button>
-        <small title={label} className="task-recipient">试用和运行 · {label}</small>
-        {(!updating||reviewed)&&<button type="button" className="secondary" disabled={busy||!prompt} onClick={()=>void inspect('trial')}>{reviewed?'重新试用':'只读试用'}</button>}
         <button type="submit" className="primary" disabled={!ready}>{busy&&<LoaderCircle className="spin" size={16}/>}
           {updating ? reviewed?'确认采用新版':'对比试用' : saveCopy?'保存做法':'开始运行'}</button>
       </div>

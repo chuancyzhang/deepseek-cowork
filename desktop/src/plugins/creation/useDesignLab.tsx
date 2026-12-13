@@ -67,7 +67,7 @@ export function useDesignLab(tab:string,visit:(tab:string)=>void){
     return perform('正在整理目标、疑问和方案…',async signal=>{
       const messages=visible
         .slice(-10).map(m=>[m.role,messageText(m.meta?.display_content||m.content).slice(0,1250)]);
-      if(!plan.goal.trim()&&!messages.length&&!plan.rules.length)throw Error('先写一句困扰，或在左边聊聊目标。');
+      if(!plan.goal.trim()&&!messages.length&&!plan.rules.length)throw Error('先写下想解决的问题，或在设计对话里说说想法。');
       const brief=JSON.stringify({目标:plan.goal,要求:plan.rules.map(r=>[r.state,r.text]),
         设计对话:messages,当前视图:board?.options,已放下的建议:ignored});
       const result:Study=await operation('studio.plan',{brief,notes_only:notesOnly,columns:grid?.columns||[],conversation_id:cid,model_id:c.current?.meta.selected_model_id||c.settings?.selected_model_id},undefined,signal);
@@ -141,12 +141,13 @@ export function useDesignLab(tab:string,visit:(tab:string)=>void){
   </>;
   let content;
   if(tab==='idea')content=<>
-    <label className="studio-row"><input type="checkbox" checked={!!plan.autoStudy} onChange={e=>change({autoStudy:e.target.checked})}/>每轮设计结束后用模型整理待确认要求</label>
-    <small>只在这个设计会话内整理最近 10 条对话。不会自动确认或应用。</small>
-    <button className="secondary" disabled={busy||c.active} onClick={()=>void generate(true)}>从设计对话提炼</button>
+    {turn&&<div className="studio-row">
+      <button className="secondary" disabled={busy||c.active} onClick={()=>void generate(true)}>从设计对话提炼</button>
+      <small>只用最近 10 条，提炼后由你确认。</small>
+    </div>}
     {outline&&outline.goal!==plan.goal&&<div className="studio-tip">AI 理解的目标 · {outline.goal}
       <button className="text-link" onClick={()=>change({goal:outline.goal})}>采用目标</button></div>}
-    {study&&<button className="text-link" onClick={()=>visit('options')}>继续试用方案</button>}
+    {study&&<button className="text-link" onClick={()=>visit('options')}>继续编辑看板</button>}
   </>;
   if(tab==='options')content=<>
     <label>希望解决什么问题<textarea rows={2} value={plan.goal} disabled={busy}
@@ -176,7 +177,13 @@ export function useDesignLab(tab:string,visit:(tab:string)=>void){
           {changes.slice(0,20).map(({row,change},i)=><small key={i}>{change} · {row.slice(0,3).join(' / ')}</small>)}</>}</>}
       {issues.map(issue=><p role="alert" key={issue}>{issue}</p>)}
       <div className="studio-row">
-        <button className="secondary" disabled={!views.length} onClick={()=>change({directions:[...plan.directions||[],...views.map(v=>({id:crypto.randomUUID(),text:v.title+' · '+v.why,selected:true}))]})}>加入下方做法</button>
+        <button className="secondary" disabled={!views.length} onClick={()=>{
+          const existing=plan.directions||[];
+          const ideas=views.map(v=>v.title+' · '+v.why);
+          change({directions:[...existing.map(d=>ideas.includes(d.text)?{...d,selected:true}:d),
+            ...ideas.filter(text=>!existing.some(d=>d.text===text)).map(text=>({id:crypto.randomUUID(),text,selected:true}))]});
+          visit('idea');
+        }}>加入想法</button>
         <button className="primary" disabled={!scope||!shelf.ready||!views.length||!!issues.length} onClick={()=>void pin()}>应用到{name}首页</button>
       </div>
       {!scope&&<small>{originError||'未找到来源项目，请从原项目重新进入。'}</small>}</>:<p>当前数据与方案列名不同，请重新生成或换回原表。</p>}

@@ -1,5 +1,5 @@
 import {useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent} from 'react';
-import {ArrowUp, ChartColumn, Folder, Puzzle, Square} from 'lucide-react';
+import {ArrowUp, ChartColumn, Folder, House, MessageSquare, PanelRight, Puzzle, Settings2, Square} from 'lucide-react';
 import Sidebar from '../../Sidebar';
 import Usage, {UsageToolbarButton, type UsageView} from '../../Usage';
 import {StoreContext} from '../../host/context';
@@ -11,7 +11,7 @@ import PluginFrame from '../PluginFrame';
 import MoreActions from '../../MoreActions';
 import './creation.css';
 
-export const previewPages = [['对话','对话'], ['首页布局','首页'], ['工作区','工作区'], ['管理页面','管理页面']] as const;
+export const previewPages = [['对话','对话',MessageSquare], ['首页布局','首页',House], ['工作区','工作区',PanelRight], ['管理页面','管理页面',Settings2]] as const;
 const conversation: Conversation = {...previewSnapshot('light').conversation, updated_at:0};
 const sampleAccount = {state:{}, statusFailure:'', signedIn:false, loggingOut:false, busy:false, activeAction:null, job:null, failure:'', act:async()=>{}, reopenLogin:async()=>{}, cancelLogin:async()=>{}, logout:async()=>{}};
 const sampleRun = 'preview';

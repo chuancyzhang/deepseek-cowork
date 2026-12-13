@@ -274,6 +274,8 @@ export function useWorkbenchController() {
   async function pageHistory(direction:'older'|'newer', manual=false) {
     const chat = stateRef.current.current, id = chat?.id;
     if (!chat || !id || paging.current || (direction==='older' ? !chat.has_more : !chat.has_newer)) return;
+    // Reflow in the old viewport must not supersede an in-flight history jump.
+    if (!manual && host.get<number>(host.sessionKey('windowReads',id),0)) return;
     const cursor = direction==='older' ? {before:chat.before} : {after:chat.after};
     const key = id+direction+JSON.stringify(cursor);
     if (pageError.current===key && !manual) return;
@@ -322,7 +324,8 @@ export function useWorkbenchController() {
   async function jumpHistory(messageId?:string) {
     const id=selectedId.current;
     if (!id) return;
-    setFollowing(!messageId);
+    // Resume following only when loadConversation has installed the latest page.
+    if (messageId) setFollowing(false);
     try {await loadConversation(id,true,messageId || 'latest');} catch(failure){error((failure as Error).message);}
   }
   function draftSummaries(items: Conversation[]) {

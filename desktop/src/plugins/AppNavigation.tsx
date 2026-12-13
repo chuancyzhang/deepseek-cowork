@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState,type MouseEvent} from 'react';
 import {createPortal} from 'react-dom';
-import {ArrowLeft,Check,ChevronDown,Ellipsis,History,PanelsTopLeft,Pencil,Pin,PinOff,Plus,Settings2,Sparkles,Star,Folder,FolderPlus,Link2} from 'lucide-react';
+import {ArrowLeft,Check,ChevronDown,ChevronRight,Ellipsis,History,MessageSquare,PanelsTopLeft,Pencil,Pin,PinOff,Plus,Settings2,Sparkles,Star,Folder,FolderPlus,Link2} from 'lucide-react';
 import SidebarMenu,{type MenuAnchor} from '../SidebarMenu';
 import {useWorkbench} from '../host/Host';
 import type {SavedApp} from './registry';
@@ -78,19 +78,19 @@ export function AppSwitcher(){
   const project=apps.activeProject,title=active.name;
   return <div className="workbench-switch">
     <button aria-label={project?'返回项目':'返回 Cowork'} title={project?'返回项目':'返回 Cowork'} disabled={apps.busy}
-      onClick={()=>act(project?()=>apps.showProject(project):apps.back)}><ArrowLeft size={15}/><span>{project?'项目':'Cowork'}</span></button>
+      onClick={()=>act(project?()=>apps.showProject(project):apps.back)}><ArrowLeft size={16}/><span className="sr-only">{project?'项目':'Cowork'}</span></button>
+    <LocationSwitcher/>
+    <ChevronRight size={13} aria-hidden="true" className="app-path-divider"/>
     <button className="active-workbench" title={title} disabled={apps.busy} aria-haspopup="menu" aria-expanded={!!pos}
-      onClick={event=>setPos(pos?undefined:anchor(event))}><PanelsTopLeft size={16}/><span>{title}</span><ChevronDown size={14}/></button>
+      onClick={event=>setPos(pos?undefined:anchor(event))}><span>{title}</span><ChevronDown size={14}/></button>
     {pos&&createPortal(<SidebarMenu anchor={pos} onClose={close} label="切换应用" className="switch-app-menu" first={<>
-      <button role="menuitem" onClick={()=>act(apps.back)}><ArrowLeft size={15}/>返回 Cowork</button>
-      <div className="sidebar-menu-separator"/>
+      {project&&<button role="menuitem" onClick={()=>act(apps.back)}><ArrowLeft size={15}/>返回 Cowork</button>}
       <button role="menuitem" onClick={()=>act(async()=>{
         await apps.back();await apps.newChat(project);
-      })}><PanelsTopLeft size={15}/>普通聊天</button>
+      })}><MessageSquare size={15}/>普通聊天</button>
       {apps.list.map(app=><button key={app.id} role="menuitem" title={app.name} onClick={()=>act(()=>apps.open(app,project))}>
         {active.id===app.id?<Check size={15}/>:<PanelsTopLeft size={15}/>}<span>{app.name}</span></button>)}
       <div className="sidebar-menu-separator"/>
-      <button role="menuitem" onClick={()=>act(()=>apps.design(active))}><Sparkles size={15}/>继续设计</button>
       <button role="menuitem" onClick={()=>{close();apps.setDialog({kind:'versions',app:active});}}><History size={15}/>历史版本</button>
       <button role="menuitem" onClick={()=>act(()=>apps.change('startup',apps.startup===active.id?'home':active.id))}>
         <Star size={15}/>{apps.startup===active.id?'启动时返回首页':'设为启动应用'}</button>
@@ -99,7 +99,7 @@ export function AppSwitcher(){
   </div>;
 }
 
-export function LocationSwitcher(){
+function LocationSwitcher(){
   const c=useWorkbench(),apps=useApps(),app=apps.active,project=apps.activeProject;
   const [pos,setPos]=useState<MenuAnchor>();
   if(!app)return null;
@@ -120,7 +120,6 @@ export function LocationSwitcher(){
       <div className="sidebar-menu-separator"/>
       <button role="menuitem" onClick={()=>{close();apps.setDialog({kind:'link',app});}}><FolderPlus size={15}/>新建项目</button>
       {project&&<>
-        <button role="menuitem" onClick={()=>{close();void apps.run(()=>apps.showProject(project));}}><Folder size={15}/>打开当前项目</button>
         <button role="menuitem" onClick={()=>{close();apps.setDialog({kind:'link',app,project});}}><Link2 size={15}/>移入独立对话</button>
         <button role="menuitem" onClick={()=>{close();apps.setDialog({kind:'project',project});}}><Settings2 size={15}/>管理关联</button>
       </>}

@@ -150,6 +150,36 @@ class ConfigQuickstartTests(unittest.TestCase):
             self.addCleanup(active.stop)
         return ConfigManager()
 
+    def test_desktop_fast_setup_never_publishes_secrets_and_preserves_configuration_on_failure(self):
+        from threading import Event
+        from core.desktop_models import DesktopModels
+        from core.desktop_jobs import JobCancelled
+
+        config = self._config()
+        cancelled, messages = Event(), []
+        jobs = SimpleNamespace(submit=lambda title, run: run(cancelled, messages.append))
+        api = DesktopModels(SimpleNamespace(config=config, jobs=jobs, publish=messages.append))
+        def connect():
+            return api.dispatch("models.quickstart", {"api_key":"test-only-key", "base_url":"https://ignored.invalid"})
+        with patch.object(model_catalog, "list_available_models") as discover:
+            discover.side_effect = ModelCatalogError("拒绝 test-only-key")
+            with self.assertRaisesRegex(ValueError, "拒绝") as failure:
+                connect()
+            self.assertNotIn("test-only-key", str(failure.exception))
+            self.assertFalse(config.has_usable_model_profile())
+            discover.side_effect = None
+            discover.return_value = [{"id": "deepseek-v4-flash"}]
+            cancelled.set()
+            with self.assertRaises(JobCancelled):
+                connect()
+            self.assertFalse(config.has_usable_model_profile())
+            cancelled.clear()
+            self.assertEqual(connect(), {"saved": True})
+            discover.assert_called_with("openai", model_catalog.DEEPSEEK_OFFICIAL_BASE_URL, "test-only-key")
+        self.assertTrue(config.has_usable_model_profile())
+        self.assertNotIn("test-only-key", str(messages))
+        self.assertEqual(messages.count({"event":"settings_changed"}), 1)
+
     def test_quickstart_populates_empty_config_and_selects_recommendation(self):
         config = self._config()
         config.set_model_channels([], "")

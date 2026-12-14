@@ -14,6 +14,7 @@ from .security import PlatformError, digest, encode, equal
 MODEL_OPTIONS = {"supports_vision", "supports_image_generation", "stream_usage_enabled", "deepseek_thinking_enabled",
                  "reasoning_effort", "reasoning_efforts", "prompt_cache_key_param", "context_window_tokens",
                  "max_output_tokens", "anthropic_auth"}
+DEFAULT_MODEL_AUTHORIZATION = {"duration_seconds": 3600, "renew_percent": 50, "allow_offline": True, "revision": 0}
 
 
 def configured_bootstrap_admin(db, settings):
@@ -41,7 +42,8 @@ def member_view(member):
 
 def model_view(model, *, admin=False):
     result = {"id": model.id, "name": model.name, "provider": model.provider, "protocol": model.protocol,
-              "model_name": model.model_name, "options": model.options, "base_url": model.base_url, "revision": model.revision}
+              "model_name": model.model_name, "options": model.options, "base_url": model.base_url, "revision": model.revision,
+              "delivery": model.delivery}
     if admin:
         result.update(available_to_all=model.available_to_all, base_url=model.base_url, enabled=model.enabled, revision=model.revision, department_ids=model.department_ids,
                       tested=model.tested_revision == model.revision, has_key=bool(model.secret))
@@ -197,6 +199,54 @@ class Management:
             db.execute(text("BEGIN IMMEDIATE"))
         return db.scalar(select(Platform).where(Platform.id == 1).with_for_update())
 
+    def model_authorization(self):
+        with self.database.transaction() as db:
+            return {**DEFAULT_MODEL_AUTHORIZATION, **db.get(Platform, 1).model_authorization}
+
+    def set_model_authorization(self, payload, actor):
+        seconds, renewal = payload.get("duration_seconds"), payload.get("renew_percent")
+        if type(seconds) is not int or not 300 <= seconds <= 86400 or seconds % 60:
+            raise PlatformError("invalid_duration", "请填写 5 至 1440 分钟的整数有效期。")
+        if type(renewal) is not int or not 10 <= renewal <= 90 or type(payload.get("allow_offline")) is not bool:
+            raise PlatformError("invalid_renewal", "请核对续期比例和后台失联时的使用方式。")
+        with self.database.transaction() as db:
+            platform = self._lock_model_settings(db)
+            revision = platform.model_authorization.get("revision", 0)
+            if payload.get("revision") != revision:
+                raise PlatformError("conflict", "模型授权设置已变化，请刷新后核对。", 409)
+            result = {"duration_seconds": seconds, "renew_percent": renewal,
+                      "allow_offline": payload["allow_offline"], "revision": revision + 1}
+            platform.model_authorization = result
+            self.database.audit(db, "model.authorization_changed", member_id=actor, target=str(revision + 1))
+            return result
+
+    def desktop_authorizations(self, token, payload):
+        """Only a desktop session can renew its own enabled, explicitly direct models."""
+        from .data_security import SecurityPolicy
+        now = int(time.time())
+        with self.database.transaction() as db:
+            session = db.get(LoginSession, digest(token)) if token else None
+            if not session or session.kind != "desktop" or session.expires_at <= time.time():
+                raise PlatformError("authentication_required", "请重新登录企业客户端。", 401)
+            member = db.get(Member, session.member_id)
+            if not member or not member.enabled:
+                raise PlatformError("member_disabled", "此成员已停用，请联系管理员。", 403)
+            policy = db.get(SecurityPolicy, 1)
+            security_revision = policy.revision if policy else 0
+            models = [m for m in available_models(db, member.id, enabled_only=True) if m.delivery == "direct"]
+            if (payload.get("platform_id") != self.settings.platform_id or payload.get("member_id") != member.id
+                    or payload.get("data_security_revision") != security_revision
+                    or payload.get("models") != {m.id: m.revision for m in models}):
+                raise PlatformError("authorization_changed", "企业授权已更新，请刷新授权。", 409)
+            policy = {**DEFAULT_MODEL_AUTHORIZATION, **db.get(Platform, 1).model_authorization}
+            expires = min(now + policy["duration_seconds"], int(session.expires_at))
+            self.database.audit(db, "model.authorization_issued", member_id=member.id, target=str(len(models)))
+            return {"issued_at": now, "expires_at": expires, "renew_percent": policy["renew_percent"],
+                    "allow_offline": policy["allow_offline"],
+                    "models": {m.id: {"revision": m.revision, "base_url": m.base_url, "protocol": m.protocol,
+                                      "model_name": m.model_name, "api_key": self.vault.open(m.secret)["api_key"]}
+                               for m in models}}
+
     def set_employee_models(self, payload, actor):
         ids = payload.get("model_ids")
         if not isinstance(ids, list) or not all(isinstance(key, str) for key in ids):
@@ -249,12 +299,18 @@ class Management:
                 raise PlatformError("not_found", "模型不存在。", 404)
             if model and payload.get("revision") != model.revision:
                 raise PlatformError("conflict", "模型配置已变化，请刷新核对。", 409)
+            delivery = payload.get("delivery", model.delivery if model else "gateway")
+            if delivery not in ("gateway", "direct"):
+                raise PlatformError("invalid_delivery", "请选择有效的模型调用方式。")
+            if delivery == "direct" and not self.settings.development and (
+                    not self.settings.secure_cookie or not address.startswith("https://")):
+                raise PlatformError("https_required", "客户端直连需要企业平台和模型服务均使用 HTTPS。")
             old_key = self.vault.open(model.secret)["api_key"] if model else ""
             key = payload.get("api_key") or old_key
             if not isinstance(key, str) or not key.strip() or len(key) > 10000:
                 raise PlatformError("key_required", "请填写模型服务密钥。")
             fields = dict(name=payload["name"].strip(), provider=payload["provider"], protocol=payload["protocol"],
-                          model_name=payload["model_name"].strip(), base_url=address, options=options)
+                          model_name=payload["model_name"].strip(), base_url=address, options=options, delivery=delivery)
             if model is None:
                 model = Model(revision=1, tested_revision=0)
                 db.add(model)

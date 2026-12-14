@@ -22,14 +22,14 @@ def test_platform_folder_runs_on_its_own(tmp_path):
     migrated = subprocess.run([sys.executable, "-m", "server", "migrate"], cwd=deployment, env=env,
                               capture_output=True, text=True, encoding="utf-8", timeout=20)
     assert migrated.returncode == 0, migrated.stdout + migrated.stderr
-    assert "数据库结构版本 11 已就绪" in migrated.stdout
+    assert "数据库结构版本 12 已就绪" in migrated.stdout
     assert not (deployment / ".env.local").exists()
     code = """
 from fastapi.testclient import TestClient
 from server.app import create_app
 with TestClient(create_app(), base_url='http://localhost:8789') as client:
     assert client.get('/healthz').json()['status'] == 'ok'
-    assert client.get('/healthz').json()['schema_version'] == 11
+    assert client.get('/healthz').json()['schema_version'] == 12
     assert client.get('/api/v1/platform-info').json()['platform_id'] == 'isolated-deployment'
     assert client.get('/api/v1/platform-info').json()['client_distribution']['app_layouts'] == ['electron']
     assert client.get('/api/v1/client-releases/recommended?app_layout=qt').status_code == 410

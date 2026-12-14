@@ -341,7 +341,8 @@ const modelSelection = id => "/app/models?selected=" + encodeURIComponent(id);
 async function models(selectedId=new URLSearchParams(location.search).get("selected"), assigning=false){
   const [catalog, memberList, units] = await Promise.all([api("/admin/models"), api("/admin/members"),api("/admin/departments")]);
   heading("模型");
-  content.querySelector(".page-title").insertAdjacentHTML("beforeend", adminViewLink("/app/models/new", "添加模型", true));
+  content.querySelector(".page-title").insertAdjacentHTML("beforeend", '<div class="actions-row">' +
+    adminViewLink("/app/models/authorization", "模型授权设置") + adminViewLink("/app/models/new", "添加模型", true) + '</div>');
   const selected = catalog.items.find(model => model.id === selectedId) || catalog.items[0];
   if (assigning && selected?.id !== selectedId) throw new Error("模型不存在，请返回列表。");
   if (!selected) {
@@ -362,7 +363,7 @@ async function models(selectedId=new URLSearchParams(location.search).get("selec
   ).join("") + '</div>';
   const path = "/app/models/" + encodeURIComponent(selected.id);
   const fields = adminFields([["接入方式", modelProviders[selected.provider] || selected.provider],
-    ["模型标识", selected.model_name], ["基础地址", selected.base_url], ["授权范围", scope(selected)]]);
+    ["调用方式", selected.delivery === "direct" ? "客户端直连" : "企业后台转发"], ["模型标识", selected.model_name], ["基础地址", selected.base_url], ["授权范围", scope(selected)]]);
   const detailHead = '<div class="admin-detail-head"><h2>' + esc(selected.name) + '</h2></div>';
   const summary = '<div class="admin-detail-section">' + fields + '</div><div class="admin-record-actions">' +
     adminViewLink(path + "/grants", "分配部门或成员") + adminViewLink(path, "配置模型") + '</div>';
@@ -474,13 +475,71 @@ function modelGrants(id, employees, units, previousUnits){
     });
   };
 }
+async function modelAuthorization() {
+  const {authorization: policy} = await api("/admin/models");
+  const minutes = policy.duration_seconds / 60;
+  const presets = [30, 60, 240, 480, 1440];
+  heading("模型授权设置", "", "/app/models");
+  content.insertAdjacentHTML("beforeend", `<form class="form" id="model-authorization">
+    <p>仅适用于客户端直连的企业模型。员工无需手动续期。</p>
+    <div class="row">
+      <label>授权有效期<select name="duration">
+        ${presets.map(n=>`<option value="${n}" ${n===minutes?"selected":""}>${n===30?"30 分钟":n/60+" 小时"}</option>`).join("")}
+        <option value="custom" ${presets.includes(minutes)?"":"selected"}>自定义</option>
+      </select></label>
+      <label>剩余多少时自动续期（%）<input type="number" name="renew" required min="10" max="90" value="${policy.renew_percent}"></label>
+    </div>
+    <label id="custom-duration">自定义有效期（5–1440 分钟）<input type="number" name="minutes" min="5" max="1440" value="${minutes}" required></label>
+    <label>企业后台暂时不可达时<select name="offline">
+      <option value="yes" ${policy.allow_offline?"selected":""}>在授权有效期内继续使用</option>
+      <option value="no" ${policy.allow_offline?"":"selected"}>暂停调用，每次请求前确认授权</option>
+    </select></label>
+    <p class="help">下次签发或续期时生效，不能超过员工登录有效期。失联时，撤权可能要到下次同步或本次授权到期时生效。</p>
+    <div class="actions-row"><button class="primary">保存设置</button></div>
+  </form>`);
+  const form = document.getElementById("model-authorization");
+  const fields = form.elements;
+  function showDuration() {
+    const custom = fields.duration.value === "custom";
+    fields.minutes.disabled = !custom;
+    form.querySelector("#custom-duration").hidden = !custom;
+  }
+  showDuration();
+  fields.duration.onchange = showDuration;
+  watchForm(form);
+  form.onsubmit = event => {
+    event.preventDefault();
+    action(async () => {
+      const duration = fields.minutes.disabled ? fields.duration : fields.minutes;
+      const body = {duration_seconds:Number(duration.value)*60, renew_percent:Number(fields.renew.value),
+        allow_offline:fields.offline.value === "yes", revision:policy.revision};
+      const controls = Array.from(fields).filter(field => !field.disabled);
+      controls.forEach(field => field.disabled = true);
+      try {
+        const saved = await api("/admin/settings/model-authorization", {method:"PUT",body});
+        policy.revision = saved.revision;
+        dirty = false;
+        message("模型授权设置已保存。", "success");
+      } finally { controls.forEach(field => field.disabled = false); }
+    });
+  };
+}
+
 function editModel(model, successor){
   const changeNotice = model?.enterprise_default
     ? (successor ? `保存配置或停用后，企业默认将改为「${successor.name}」。` : "保存配置或停用后，企业默认将清空。")
     : model?.available_to_all ? "保存配置或停用将移出全员可用范围。" : "";
   heading(model?"配置模型":"添加模型","",model?modelSelection(model.id):"/app/models");
-  content.insertAdjacentHTML("beforeend",`<form class="form" id="model-form"><div class="row"><label>显示名称<input required name="name" maxlength="128" value="${esc(model?.name)}"></label><label>模型标识<input required name="model_name" value="${esc(model?.model_name)}" placeholder="模型服务提供的模型 ID"></label></div><div class="row"><label>服务类型<select name="provider">${["openai","moonshot","anthropic"].map(v=>`<option value="${v}" ${model?.provider===v?"selected":""}>${{openai:"OpenAI 兼容",moonshot:"Moonshot / Kimi",anthropic:"Anthropic"}[v]}</option>`).join("")}</select></label><label>API 协议<select name="protocol">${["chat_completions","responses","anthropic"].map(v=>`<option value="${v}" ${model?.protocol===v?"selected":""}>${v}</option>`).join("")}</select></label></div><label>服务基础地址<input type="url" required name="base_url" placeholder="https://models.example.com/v1" value="${esc(model?.base_url)}"></label><label>服务密钥<input type="password" name="api_key" autocomplete="new-password" ${model?"":"required"} placeholder="${model?"留空保留现有密钥":"仅保存到中心"}"></label><details><summary>能力与高级参数</summary><textarea name="options" class="code">${esc(JSON.stringify(model?.options||{supports_vision:false,stream_usage_enabled:true},null,2))}</textarea></details><p class="help">${esc(changeNotice)}配置变更后需重新测试，启用后才可供员工调用。</p><div class="actions-row"><button class="primary">保存配置</button><button type="button" id="test-model" ${model&&!dirty?"":"disabled"}>测试调用</button><button type="button" id="toggle-model" ${model?"":"disabled"}>${model?.enabled?"停用":"启用"}</button></div></form>`);
+  content.insertAdjacentHTML("beforeend",`<form class="form" id="model-form"><div class="row"><label>显示名称<input required name="name" maxlength="128" value="${esc(model?.name)}"></label><label>模型标识<input required name="model_name" value="${esc(model?.model_name)}" placeholder="模型服务提供的模型 ID"></label></div><div class="row"><label>服务类型<select name="provider">${["openai","moonshot","anthropic"].map(v=>`<option value="${v}" ${model?.provider===v?"selected":""}>${{openai:"OpenAI 兼容",moonshot:"Moonshot / Kimi",anthropic:"Anthropic"}[v]}</option>`).join("")}</select></label><label>API 协议<select name="protocol">${["chat_completions","responses","anthropic"].map(v=>`<option value="${v}" ${model?.protocol===v?"selected":""}>${v}</option>`).join("")}</select></label></div><label>服务基础地址<input type="url" required name="base_url" placeholder="https://models.example.com/v1" value="${esc(model?.base_url)}"></label><label>调用方式<select name="delivery"><option value="gateway">企业后台转发</option><option value="direct" ${model?.delivery==="direct"?"selected":""}>客户端直连</option></select></label>
+    <p id="delivery-help" class="help"></p><label>服务密钥<input type="password" name="api_key" autocomplete="new-password" ${model?"":"required"} placeholder="${model?"留空保留现有密钥":"输入模型服务的 API Key"}"></label><details><summary>能力与高级参数</summary><textarea name="options" class="code">${esc(JSON.stringify(model?.options||{supports_vision:false,stream_usage_enabled:true},null,2))}</textarea></details><p class="help">${esc(changeNotice)}配置变更后需重新测试，启用后才可供员工调用。</p><div class="actions-row"><button class="primary">保存配置</button><button type="button" id="test-model" ${model&&!dirty?"":"disabled"}>测试调用</button><button type="button" id="toggle-model" ${model?"":"disabled"}>${model?.enabled?"停用":"启用"}</button></div></form>`);
   const form=document.getElementById("model-form");watchForm(form);form.elements.provider.onchange=()=>{form.elements.protocol.value=form.elements.provider.value==="anthropic"?"anthropic":"chat_completions";dirty=true;};
+  const explain = () => {
+    form.querySelector("#delivery-help").textContent = form.elements.delivery.value === "direct"
+      ? "员工设备会接收固定密钥并在本机加密保存。正式部署需使用 HTTPS，员工网络须能访问该模型服务。授权到期后客户端停止调用，供应商密钥仍有效。"
+      : "密钥仅保存在企业中心，所有请求由企业后台转发。";
+  };
+  form.elements.delivery.onchange = explain;
+  explain();
   const payload=enabled=>{const v=formData(form);return {...v,options:JSON.parse(v.options),revision:model?.revision,enabled};};
   form.onsubmit=e=>{e.preventDefault();action(async()=>{model=await api("/admin/models"+(model?"/"+model.id:""),{method:model?"PUT":"POST",body:payload(false)});dirty=false;history.replaceState({}, "", base + "/app/models/" + encodeURIComponent(model.id));editModel(model);message("配置已保存。"+model.scope_notice+"请测试实际调用。","success");});};
   document.getElementById("test-model").onclick=()=>action(async()=>{if(dirty)throw new Error("请先保存修改，再测试。");await api("/admin/models/"+model.id+"/test",{method:"POST"});model.tested=true;message("实际调用测试通过，可以启用并分配给成员。","success");});
@@ -947,9 +1006,9 @@ function renderReleaseDetail(r,catalog) {
   const actions=document.getElementById("release-actions");
   const mutate=async(action,extra={})=>{await api("/admin/client-releases/"+id+"/"+action,{method:"POST",body:{operation_id:operationId(),catalog_revision:catalog.catalog_revision,...extra}});await releaseDetail(id);message("发布目录已更新。","success");};
   if(["draft","failed"].includes(r.state)&&(r.state==="failed"||!["receive","import_pending"].includes(r.stage))){
-    pane.insertAdjacentHTML("beforeend", '<form id="upload-form" class="form admin-detail-section"><label>标准客户端 ZIP<input name="archive" type="file" accept=".zip" required></label><label>更新清单或打包检查报告<input name="report" type="file" accept=".json" required></label><progress id="upload-progress" value="0" max="100" hidden></progress><div class="actions-row"><button class="' +
+    pane.insertAdjacentHTML("beforeend", '<form id="upload-form" class="form admin-detail-section"><label>标准客户端 ZIP（最大 ' + (catalog.max_archive_bytes / 1048576) + ' MiB）<input name="archive" type="file" accept=".zip" required></label><label>更新清单或打包检查报告<input name="report" type="file" accept=".json" required></label><progress id="upload-progress" value="0" max="100" hidden></progress><div class="actions-row"><button class="' +
       (r.source_sha256 ? "" : "primary") + '">上传文件</button><button type="button" id="cancel-upload" hidden>取消上传</button></div></form>');
-    const form=document.getElementById("upload-form");watchForm(form);form.onsubmit=e=>{e.preventDefault();action(async()=>{const zip=form.elements.archive.files[0],report=form.elements.report.files[0];if(!zip||!report)throw new Error("请选择标准 ZIP 和更新清单或检查报告。");if(report.size>1024*1024)throw new Error("检查报告超过 1 MiB。");await api("/admin/client-releases/"+id+"/report",{method:"PUT",body:JSON.parse(await report.text())});const progress=document.getElementById("upload-progress"),cancel=document.getElementById("cancel-upload");progress.hidden=false;cancel.hidden=false;form.querySelector("button").disabled=true;try{await new Promise((resolve,reject)=>{const xhr=new XMLHttpRequest();xhr.open("PUT",base+"/api/v1/admin/client-releases/"+id+"/source");xhr.setRequestHeader("X-CSRF-Token",csrf());xhr.upload.onprogress=event=>{if(event.lengthComputable)progress.value=event.loaded/event.total*100;};xhr.onload=()=>{try{resolve(parseApiResponse(xhr.responseText,xhr.status));}catch(error){reject(error);}};xhr.onerror=()=>reject(new Error("上传连接中断，文件选择已保留，请重试。"));xhr.onabort=()=>reject(new Error("上传已取消，可重新上传。"));cancel.onclick=()=>xhr.abort();xhr.send(zip);});dirty=false;await releaseDetail(id);message("源文件已完整接收，可以开始校验与封装。","success");}finally{cancel.hidden=true;form.querySelector("button").disabled=false;}});};
+    const form=document.getElementById("upload-form");watchForm(form);form.onsubmit=e=>{e.preventDefault();action(async()=>{const zip=form.elements.archive.files[0],report=form.elements.report.files[0];if(!zip||!report)throw new Error("请选择标准 ZIP 和更新清单或检查报告。");if(zip.size>catalog.max_archive_bytes)throw new Error("客户端 ZIP 超过上传上限（"+(catalog.max_archive_bytes/1048576)+" MiB）。");if(report.size>1024*1024)throw new Error("检查报告超过 1 MiB。");await api("/admin/client-releases/"+id+"/report",{method:"PUT",body:JSON.parse(await report.text())});const progress=document.getElementById("upload-progress"),cancel=document.getElementById("cancel-upload");progress.hidden=false;cancel.hidden=false;form.querySelector("button").disabled=true;try{await new Promise((resolve,reject)=>{const xhr=new XMLHttpRequest();xhr.open("PUT",base+"/api/v1/admin/client-releases/"+id+"/source");xhr.setRequestHeader("X-CSRF-Token",csrf());xhr.upload.onprogress=event=>{if(event.lengthComputable)progress.value=event.loaded/event.total*100;};xhr.onload=()=>{try{resolve(parseApiResponse(xhr.responseText,xhr.status));}catch(error){reject(error);}};xhr.onerror=()=>reject(new Error("上传连接中断，文件选择已保留，请重试。"));xhr.onabort=()=>reject(new Error("上传已取消，可重新上传。"));cancel.onclick=()=>xhr.abort();xhr.send(zip);});dirty=false;await releaseDetail(id);message("源文件已完整接收，可以开始校验与封装。","success");}finally{cancel.hidden=true;form.querySelector("button").disabled=false;}});};
     if(r.source_sha256)actions.append(button("校验并生成企业包",async()=>{await api("/admin/client-releases/"+id+"/prepare",{method:"POST"});await releaseDetail(id);},{primary:true}));
   }
   if(r.state==="processing"||(r.state!=="failed"&&["receive","import_pending"].includes(r.stage))){actions.append(button("取消处理",async()=>{await api("/admin/client-releases/"+id+"/cancel",{method:"POST"});await releaseDetail(id);}));const generation=routeGeneration;releasePoll=setTimeout(()=>{if(generation===routeGeneration)action(()=>releaseDetail(id));},1500);}
@@ -1005,7 +1064,7 @@ async function overview(){
     ["企业能力",caps.items.filter(c=>c.enabled).length+" 项","已发布并启用","capabilities"],
     ["推荐客户端",recommended?.app_version||"暂无","Windows x64","releases"]];
   const peak=Math.max(1,...usage.items.map(d=>d.requests));
-  const chart=`<section class="usage"><h2>近七天模型调用</h2><div class="bars">${usage.items.map(d=>`<div title="${esc(d.day)} · ${d.requests} 次"><strong>${d.requests}</strong><svg aria-hidden="true" viewBox="0 0 36 74"><rect x="1" y="${72-Math.max(2,Math.round(70*d.requests/peak))}" width="34" height="${Math.max(2,Math.round(70*d.requests/peak))}" rx="3"/></svg><small>${esc(d.day.slice(5))}</small></div>`).join("")}</div></section>`;
+  const chart=`<section class="usage"><h2>近七天后台转发的模型调用</h2><div class="bars">${usage.items.map(d=>`<div title="${esc(d.day)} · ${d.requests} 次"><strong>${d.requests}</strong><svg aria-hidden="true" viewBox="0 0 36 74"><rect x="1" y="${72-Math.max(2,Math.round(70*d.requests/peak))}" width="34" height="${Math.max(2,Math.round(70*d.requests/peak))}" rx="3"/></svg><small>${esc(d.day.slice(5))}</small></div>`).join("")}</div></section>`;
   const enabledModels=models.items.filter(model=>model.enabled);
   const coverage=`<section><h2>企业模型覆盖率</h2>${enabledModels.map(model=>{
     const count=model.available_to_all ? employees.length : employees.filter(m=>m.model_ids.includes(model.id)||m.inherited_model_ids.includes(model.id)).length;
@@ -1036,6 +1095,7 @@ async function render(){
     const id = decodeURIComponent(modelId);
     if (panel === "grants") return models(id, true);
     if (id === "new") return editModel(null);
+    if (id === "authorization") return modelAuthorization();
     const data = await api("/admin/models");
     const item = data.items.find(model => model.id === id);
     if (!item) throw new Error("模型不存在，请返回列表。");

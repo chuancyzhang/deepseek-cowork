@@ -681,6 +681,7 @@ export function useWorkbenchController() {
     let mounted = true;
     call('app.bootstrap').then(async value => {
       if (!mounted) return;
+      host.set('setup:newInstallation', Boolean(value.new_installation));
       setSettings(value.settings); setConversations(draftSummaries(value.conversations));
       setSidebarConversations(draftSummaries(value.sidebar_conversations || []));
       receiveSidebar(value.sidebar);

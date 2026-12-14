@@ -1,4 +1,5 @@
 import {useEnterpriseAccount} from '../host/EnterpriseAccount';
+import ModelSetup from '../ModelSetup';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, lazy, Suspense, useSyncExternalStore } from 'react';
 import HomeWorkspace from '../HomeWorkspace';
 import {SlidersHorizontal, ArrowLeft, ChartColumn, ChevronDown, Copy, ExternalLink, FileDiff, Folder, History, LoaderCircle, PanelRight, RefreshCw, Sparkles, X} from 'lucide-react';
@@ -312,6 +313,7 @@ const fileTools = editor && current && <>{editor.file.payload.untitled?<input cl
   ]} error={error}/></>;
 
 return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`}>
+    {!embedded && <ModelSetup/>}
     {sidebar&&!embedded&&!creationOpen && <Sidebar
       chooseApp={project=>apps.setDialog({kind:'project',project})}
       projectApp={project=>({
@@ -447,6 +449,7 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
           {current?.meta.ppt_agent_mode && <p className="muted" role="status">PPT 助手已下线，历史与文件保留。后续消息将通过普通对话处理。</p>}
           <Composer drafts={drafts} useAction={usePluginAction} modes={registry.inventory.modes} creation={creationOpen && Boolean(current?.meta.creation_session)} enterCreation={embedded&&apps.active?()=>apps.run(()=>apps.design(apps.active)):enterCreation} exitCreation={exitCreation} conversation={current} conversations={conversations} settings={settings} text={draft} setText={setDraft} attachments={attachments} setAttachments={setAttachments} skills={selectedSkills} active={active} sending={sending} textarea={composer} ensureConversation={ensureConversation} preferences={preferences} send={send} stop={stop} attach={attach} browseLibrary={browseLibrary} openFile={path => void openFile(path).catch(error)} route={async next => {if (next === 'settings') setSettingsTab('models'); await goRoute(next);}} error={error}
             home={home}
+            setupModel={() => host.set('setup:open', true)}
             selectModel={async id => {await preferences({selected_model_id: id}); setSettings(await call('settings.select_model', {model_id: id}));}}
             permission={async enabled => {setSettings(await call('settings.permission', {enabled}));}}/>
           {home && !embedded && <HomeComposerFooter key={current?.id} conversation={current} projects={settings?.projects || []}

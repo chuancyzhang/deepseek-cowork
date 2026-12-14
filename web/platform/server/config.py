@@ -38,7 +38,7 @@ class Settings:
     session_seconds: int | None = None
     max_model_concurrency: int = 64
     max_request_bytes: int = 32 * 1024 * 1024
-    max_archive_bytes: int = 512 * 1024 * 1024
+    max_archive_bytes: int = 1024 * 1024 * 1024
     max_unpacked_bytes: int = 2 * 1024 * 1024 * 1024
     cleanup_seconds: int = 60
     model_read_timeout: int = 660

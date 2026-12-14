@@ -10,7 +10,7 @@ from sqlalchemy import Boolean, Float, Integer, JSON, String, Text, UniqueConstr
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 log = logging.getLogger(__name__)
 
 
@@ -30,6 +30,7 @@ class Platform(Base):
     public_url: Mapped[str] = mapped_column(Text)
     config_version: Mapped[int] = mapped_column(default=1)
     session_seconds: Mapped[int | None] = mapped_column(Integer)
+    model_authorization: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     default_model_id: Mapped[str] = mapped_column(String(32), default="", server_default="")
     catalog_revision: Mapped[int] = mapped_column(default=0)
     schema_version: Mapped[int] = mapped_column(default=1)
@@ -160,6 +161,7 @@ class LoginSession(Base):
 
 
 class Model(Base):
+    delivery: Mapped[str] = mapped_column(String(12), default="gateway", server_default="gateway")
     available_to_all: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     department_ids: Mapped[list] = mapped_column(JSON, default=list)
     __tablename__ = "models"
@@ -279,6 +281,8 @@ class Database:
             Base.metadata.create_all(connection, tables=[t for t in Base.metadata.sorted_tables if t not in SPACE_TABLES])
             for table, column, definition in [
                 ("platform", "session_seconds", "INTEGER"),
+                ("platform", "model_authorization", "JSON NOT NULL DEFAULT '{}'"),
+                ("models", "delivery", "VARCHAR(12) NOT NULL DEFAULT 'gateway'"),
                 ("platform", "default_model_id", "VARCHAR(32) NOT NULL DEFAULT ''"),
                 ("client_releases", "brand_snapshot", "JSON NOT NULL DEFAULT '{}'"),
                 ("members", "department_id", "VARCHAR(32) NOT NULL DEFAULT ''"),

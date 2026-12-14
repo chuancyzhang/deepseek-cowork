@@ -30,9 +30,47 @@ class Connections:
         from core.enterprise_chat_audit import start_sync
         start_sync(self.enterprise.store)
         self.branding.start()
-        threading.Thread(target=self._sync_authorization, name="enterprise-startup", daemon=True).start()
+        self._closed = threading.Event()
+        self._wake = threading.Event()
+        self._worker = threading.Thread(target=self._authorization_loop, name="enterprise-authorization", daemon=True)
+        self._worker.start()
+
+    def close(self):
+        self._closed.set()
+        self._wake.set()
+        self._worker.join(timeout=1)
+
+    def _authorization_loop(self):
+        self._sync_authorization()
+        failures = 0
+        while not self._closed.is_set():
+            self._wake.clear()
+            delay = None
+            try:
+                self.enterprise.store.purge_expired_direct()
+                state = self.enterprise.store.read()
+                now = time.time()
+                if state.get("member") and state.get("expires_at", 0) > now:
+                    status = self.enterprise.store.direct_status(state)
+                    if status:
+                        delay = status["renew_at"] - now
+                        if delay <= 0:
+                            if self._sync_authorization():
+                                failures = 0
+                                continue
+                            failures = min(failures + 1, 5)
+                            delay = min(10 * 2 ** (failures - 1), 60)
+                        elif status["expires_at"] >= int(state["expires_at"]):
+                            delay = state["expires_at"] - now
+            except Exception as exc:
+                logging.getLogger(__name__).warning("enterprise.renewal_check_failed reason=%s", type(exc).__name__)
+                delay = 60
+            if not self._closed.is_set():
+                self._wake.wait(None if delay is None else max(1, min(60, delay)))
 
     def _authorization_changed(self, models, member):
+        if models and getattr(self, "_worker", None) and threading.current_thread() != self._worker:
+            self._wake.set()
         if models:
             self.s.publish({"event": "settings_changed"})
         if member:
@@ -44,8 +82,10 @@ class Connections:
             if state.get("member"):
                 self.enterprise.refresh(menu_generation=state["generation"],
                     on_change=self._authorization_changed)
+            return True
         except Exception as exc:
-            logging.getLogger(__name__).warning("enterprise.startup_sync_failed reason=%s", type(exc).__name__)
+            logging.getLogger(__name__).warning("enterprise.authorization_sync_failed reason=%s", type(exc).__name__)
+            return False
 
     def dispatch(self, method, p):
         action = method.split(".")[1]
@@ -237,23 +277,27 @@ class Connections:
                 elif action == "login":
                     # Publish the public login URL; the authenticated host owns
                     # opening the system browser, never the worker thread.
-                    self.enterprise.login(p.get("provider"), cancelled,
-                        lambda url: progress("请在浏览器完成登录", url=url), username=p.get("username", ""), password=p.get("password", ""))
+                    try:
+                        self.enterprise.login(p.get("provider"), cancelled,
+                            lambda url: progress("请在浏览器完成登录", url=url), username=p.get("username", ""), password=p.get("password", ""))
+                    finally:
+                        self._authorization_changed(True, True)
                 elif action == "refresh":
                     # Manual refresh also reloads the enterprise capability catalog.
-                    self.enterprise.refresh(on_change=lambda models, member: self._authorization_changed(models, False))
+                    try:
+                        self.enterprise.refresh(on_change=lambda models, member: self._authorization_changed(models, False))
+                    finally:
+                        self.s.publish({"event": "enterprise_changed"})
                     self.branding.start()
-                    self.s.publish({"event": "enterprise_changed"})
                 elif action == "logout":
                     try:
                         self.enterprise.logout()
                     finally:
-                        self.s.publish({"event": "enterprise_changed"})
-                        self.s.publish({"event": "settings_changed"})
+                        self._authorization_changed(True, True)
                 if action in {"bind", "login"}:
                     self.branding.start()
-                    self.s.publish({"event": "enterprise_changed"})
-                    self.s.publish({"event": "settings_changed"})
+                    if action == "bind":
+                        self._authorization_changed(True, True)
                 return self.enterprise.store.connection_status()  # never persist bearer tokens in job results
             return self.s.jobs.submit("企业连接", operation)
         client = TeamSpaceClient(self.enterprise.store)

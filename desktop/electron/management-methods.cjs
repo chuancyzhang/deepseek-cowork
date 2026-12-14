@@ -6,7 +6,7 @@ module.exports = [
   "settings.page_save",
   "settings.action",
   "im.verify",
-  "models.discover", "models.test", "models.account_open", "models.account_close", "models.account_login",
+  "models.quickstart", "models.discover", "models.test", "models.account_open", "models.account_close", "models.account_login",
   "models.account_verify", "models.account_keys", "models.account_create_key", "models.account_reconcile", "models.account_discover", "models.account_save",
   "skillhub.search",
   "skillhub.detail",

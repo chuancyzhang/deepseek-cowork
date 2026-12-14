@@ -440,7 +440,20 @@ def create_app(settings=None, *, transport=None):
     @app.get("/api/v1/admin/models")
     def models(request: Request):
         principal(request, admin=True)
-        return {"items": management.models()}
+        return {"items": management.models(), "authorization": management.model_authorization()}
+
+    @app.put("/api/v1/admin/settings/model-authorization")
+    async def set_model_authorization(request: Request):
+        actor = principal(request, admin=True)
+        return management.set_model_authorization(await read_json(request, 4096), actor["id"])
+
+    @app.post("/api/v1/desktop/model-authorizations")
+    async def desktop_authorizations(request: Request):
+        authorization = request.headers.get("authorization", "")
+        token = authorization[7:] if authorization.lower().startswith("bearer ") else ""
+        payload = await read_json(request)
+        result = await asyncio.to_thread(management.desktop_authorizations, token, payload)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/v1/admin/models")
     async def create_model(request: Request):
@@ -688,7 +701,7 @@ def create_app(settings=None, *, transport=None):
             query = select(ClientRelease).where(ClientRelease.app_layout == "electron",
                 ClientRelease.state == "deleted" if deleted else ClientRelease.state != "deleted")
             return {"items": [public_release(r, admin=True) for r in db.scalars(query.order_by(ClientRelease.created_at.desc()))],
-                    "catalog_revision": db.get(Platform, 1).catalog_revision}
+                    "catalog_revision": db.get(Platform, 1).catalog_revision, "max_archive_bytes": settings.max_archive_bytes}
 
     @app.post("/api/v1/admin/client-releases")
     async def release_create(request: Request):
@@ -718,6 +731,9 @@ def create_app(settings=None, *, transport=None):
     @app.put("/api/v1/admin/client-releases/{release_id}/source")
     async def release_upload(release_id: str, request: Request):
         actor = principal(request, admin=True)
+        length = request.headers.get("content-length", "")
+        if length.isdecimal():
+            releases.check_archive_size(int(length))
         # Report is a separate administrator JSON request, not a large header.
         with database.transaction() as db:
             item = db.get(ClientRelease, release_id)
@@ -730,6 +746,7 @@ def create_app(settings=None, *, transport=None):
     async def release_report(release_id: str, request: Request):
         principal(request, admin=True)
         report = normalize_report(await read_json(request, 1024 * 1024))
+        releases.check_archive_size(report.get("zip_bytes"))
         with database.transaction() as db:
             item = db.scalar(select(ClientRelease).where(ClientRelease.id == release_id).with_for_update())
             if not item or item.app_layout != "electron" or item.state not in {"draft", "failed"} or (item.stage in {"receive", "import_pending"} and item.state != "failed"):

@@ -10,7 +10,7 @@ log = logging.getLogger("desktop.models")
 
 
 class DesktopModels:
-    methods = frozenset({"models.discover", "models.test", "models.account_open", "models.account_close", "models.account_login",
+    methods = frozenset({"models.quickstart", "models.discover", "models.test", "models.account_open", "models.account_close", "models.account_login",
         "models.account_verify", "models.account_keys", "models.account_create_key", "models.account_reconcile", "models.account_discover", "models.account_save"})
 
     def __init__(self, service):
@@ -31,6 +31,26 @@ class DesktopModels:
         return {**value, "api_key": value.get("api_key") or previous.get("api_key", "")}
 
     def dispatch(self, method, p):
+        if method == "models.quickstart":
+            from core.llm.model_catalog import DEEPSEEK_OFFICIAL_BASE_URL, list_available_models, _safe_error_message
+            key = str(p.get("api_key") or "").strip()
+            if not key:
+                raise ValueError("请填写 DeepSeek API Key。")
+            def quickstart(cancelled, progress):
+                progress("正在验证并获取可用模型…")
+                try:
+                    records = list_available_models("openai", DEEPSEEK_OFFICIAL_BASE_URL, key)
+                    if cancelled.is_set():
+                        raise JobCancelled("已取消连接，模型配置保持不变。")
+                    self.s.config.apply_deepseek_quickstart(key, records)
+                except JobCancelled:
+                    raise
+                except Exception as exc:
+                    raise ValueError(_safe_error_message(exc, key)) from None
+                self.s.publish({"event": "settings_changed"})
+                # Job results are durable and visible in operation history.
+                return {"saved": True}
+            return self.s.jobs.submit("连接 DeepSeek 官方服务", quickstart)
         if method in {"models.discover", "models.test"}:
             channel = self.channel(p.get("channel") or {})
             if not channel.get("api_key") or not channel.get("base_url"):

@@ -268,10 +268,10 @@ class PlatformTests(unittest.TestCase):
             self.assertTrue(result.json()["tested"])
         self.assertEqual(self.requests, [])
 
-    def model(self, member_id):
+    def model(self, member_id, delivery="gateway"):
         response = self.client.post("/api/v1/admin/models", headers=self.headers(), json={
             "name": "企业测试模型", "provider": "openai", "protocol": "chat_completions", "model_name": "test-model",
-            "base_url": "http://localhost/v1", "api_key": "vendor-secret", "options": {}, "enabled": False})
+            "base_url": "http://localhost/v1", "api_key": "vendor-secret", "options": {}, "enabled": False, "delivery": delivery})
         self.assertEqual(response.status_code, 200, response.text)
         item = response.json()
         response = self.client.post(f"/api/v1/admin/models/{item['id']}/test", headers=self.headers())
@@ -283,6 +283,88 @@ class PlatformTests(unittest.TestCase):
             "revision": member["revision"], "model_ids": [item["id"]], "default_model_id": item["id"]})
         self.assertEqual(response.status_code, 200, response.text)
         return item["id"]
+
+    def test_desktop_model_authorization_scope_expiry_and_revocation(self):
+        self.web_login()
+        desktop = self.desktop_login("employee")
+        other = self.desktop_login("other")
+        member = self.client.get("/api/v1/me", headers=desktop).json()["member"]["id"]
+        direct = self.model(member, "direct")
+        gateway = self.model(member)
+        user = next(m for m in self.client.get("/api/v1/admin/members").json()["items"] if m["id"] == member)
+        self.client.put("/api/v1/admin/members/" + member, headers=self.headers(), json={
+            "revision":user["revision"], "model_ids":[direct,gateway], "default_model_id":direct}).raise_for_status()
+        admin = "/api/v1/admin/settings/model-authorization"
+        policy = self.client.get("/api/v1/admin/models").json()["authorization"]
+        self.assertEqual(policy["duration_seconds"], 3600)
+        self.assertEqual(self.client.put(admin, json=policy, headers=desktop).status_code, 403)
+        for invalid in (0, 86401, 361, True):
+            self.assertEqual(self.client.put(admin, json={**policy,"duration_seconds":invalid}, headers=self.headers()).status_code, 400)
+        edited = {**policy, "duration_seconds":1800, "allow_offline":False, "renew_percent":30}
+        self.client.put(admin, json=edited, headers=self.headers()).raise_for_status()
+        self.assertEqual(self.client.put(admin, json=edited, headers=self.headers()).status_code, 409)
+        me = self.client.get("/api/v1/me", headers=desktop).json()
+        self.assertNotIn("vendor-secret", json.dumps(me))
+        self.assertNotIn("vendor-secret", self.client.get("/api/v1/admin/models").text)
+        self.assertEqual(len(me["models"]), 2)
+        path = "/api/v1/desktop/model-authorizations"
+        body = {"member_id":member, "platform_id":"test-company", "models":{direct:1}, "data_security_revision":0}
+        self.assertEqual(self.client.post(path,json=body,headers=self.headers()).status_code,401)
+        self.assertEqual(self.client.post(path,json=body,headers=other).status_code,409)
+        response = self.client.post(path,json=body,headers=desktop)
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertIn("no-store",response.headers["Cache-Control"])
+        grant = response.json()
+        self.assertEqual(list(grant["models"]),[direct])
+        self.assertEqual(grant["models"][direct]["api_key"],"vendor-secret")
+        self.assertEqual(grant["expires_at"]-grant["issued_at"],1800)
+        self.assertFalse(grant["allow_offline"])
+        self.assertEqual(grant["renew_percent"],30)
+        with self.db.transaction() as db:
+            expiry = int(time.time())+50
+            db.get(LoginSession,digest(desktop["Authorization"][7:])).expires_at = expiry
+        self.assertEqual(self.client.post(path,json=body,headers=desktop).json()["expires_at"],expiry)
+        with self.db.transaction() as db:
+            db.get(Model,direct).enabled = False
+        self.assertEqual(self.client.post(path,json=body,headers=desktop).status_code,409)
+
+    def test_migration_from_v11_retains_forwarding_until_an_admin_chooses_direct(self):
+        from sqlalchemy import text
+        model = self.model(self.web_login()["member"]["id"])
+        with self.db.engine.begin() as db:
+            db.execute(text("ALTER TABLE models DROP COLUMN delivery"))
+            db.execute(text("ALTER TABLE platform DROP COLUMN model_authorization"))
+            db.execute(text("UPDATE platform SET schema_version=11"))
+        self.db.migrate(self.settings)
+        result = self.client.get("/api/v1/admin/models").json()
+        self.assertEqual(result["authorization"]["duration_seconds"],3600)
+        self.assertEqual(result["items"][0]["delivery"],"gateway")
+        self.assertTrue(result["items"][0]["enabled"])
+        path = "/api/v1/admin/models/"+model
+        edited = {**result["items"][0], "delivery":"direct"}
+        self.assertEqual(self.client.put(path,headers=self.headers(),json=edited).json()["error"]["code"],"test_required")
+        updated = self.client.put(path,headers=self.headers(),json={**edited,"enabled":False}).json()
+        self.assertEqual(updated["delivery"],"direct")
+        self.assertFalse(updated["tested"])
+
+    def test_desktop_archive_one_gibibyte_boundary(self):
+        actor = self.web_login()["member"]["id"]
+        limit = 1024**3
+        release = self.app.state.releases.create({"app_version":"5.3.0"},actor)
+        path = "/api/v1/admin/client-releases/" + release["id"]
+        report = {"app_version":"5.3.0", "app_layout":"electron", "zip_bytes":limit, "zip_sha256":"0"*64,
+                  "supported_connection_schemas":[1], "supported_platform_api_versions":[1]}
+        self.assertEqual(self.client.get("/api/v1/admin/client-releases").json()["max_archive_bytes"],limit)
+        self.client.put(path+"/report", json=report, headers=self.headers()).raise_for_status()
+        self.assertEqual(self.client.put(path+"/report",json={**report,"zip_bytes":limit+1},headers=self.headers()).status_code,413)
+        self.assertEqual(self.client.put(path+"/source",content=b"x",headers={**self.headers(),"Content-Length":str(limit+1)}).status_code,413)
+        from dataclasses import replace
+        self.app.state.releases.settings = replace(self.settings, max_archive_bytes=8)
+        data = b"12345678"
+        report.update(zip_bytes=len(data),zip_sha256=hashlib.sha256(data).hexdigest())
+        self.client.put(path+"/report",json=report,headers=self.headers()).raise_for_status()
+        self.assertEqual(self.client.put(path+"/source",content=iter([data,b"x"]),headers=self.headers()).status_code,413)
+        self.client.put(path+"/source",content=data,headers=self.headers()).raise_for_status()
 
     def test_shared_models_for_new_employee_switch_remove_and_disable(self):
         owner = self.web_login()["member"]["id"]
@@ -1084,7 +1166,7 @@ class PlatformTests(unittest.TestCase):
         self.assertIsNone(self.client.get("/api/v1/client-releases/recommended").json()["release"])
         self.assertIsNone(self.client.get("/api/v1/client-releases/recommended?app_layout=electron").json()["release"])
         with self.db.transaction() as db:
-            self.assertEqual(db.get(Platform, 1).schema_version, 11)
+            self.assertEqual(db.get(Platform, 1).schema_version, 12)
             self.assertEqual(db.get(Platform, 1).catalog_revision, 1)
             self.assertIsNotNone(db.get(Member, actor))
             record = db.get(ClientRelease, release["id"])
@@ -1152,7 +1234,7 @@ class PlatformTests(unittest.TestCase):
             CapabilityVersion.__table__.drop(connection)
             Capability.__table__.drop(connection)
         self.db.migrate(self.settings)
-        self.assertEqual(self.client.get("/healthz").json()["schema_version"], 11)
+        self.assertEqual(self.client.get("/healthz").json()["schema_version"], 12)
         self.assertEqual(self.client.get("/api/v1/admin/capabilities").json()["items"], [])
         with self.db.transaction() as db:
             self.assertEqual(db.get(Platform, 1).catalog_revision, 2)

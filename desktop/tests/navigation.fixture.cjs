@@ -32,6 +32,9 @@ let window,backend,slowSearch,fastSearch,searchFailure=false,taskReadRelease,sto
 let preparingSearch=false, retryRequested=false;
 let enterpriseSignedIn=false, enterpriseCredential=false, deferEnterpriseCatalog=false, staleEnterpriseCatalog;
 let enterpriseLoginStatus=null, enterpriseLoginJob=null, methodSpace=null;
+const setup=process.env.COWORK_TEST_SETUP;
+let setupSends=0;
+if(setup==='enterprise')enterpriseLoginStatus={connection_source:'package',connection:{platform_name:'星河科技',platform_url:'https://enterprise.example.test'}};
 const businessCapabilities=[
   {id:'analysis',kind:'skill',name:'经营数据分析规范',description:'按销售、成本与利润三项指标完成经营分析。',version:2,selection_key:'enterprise.demo.analysis'},
   {id:'sales',kind:'mcp',name:'经营数据服务',description:'读取销售、成本和费用明细。',version:1,selection_key:'mcp-server-enterprise_demo_sales',requires_credential:true,endpoint_host:'data.example.test'},
@@ -46,6 +49,13 @@ const {BrowserHost}=require('../electron/browser.cjs'),originalShow=BrowserHost.
 BrowserHost.prototype.show=function(params){browserHost=this;return originalShow.call(this,params);};
 Backend.prototype.call=async function(method,p={}){
   backend=this;
+  if(setup && method==='conversation.send'){setupSends++;throw Error('配置完成前不应发出消息');}
+  if(setup && method==='models.quickstart'){
+    assert.equal(setup,'personal');
+    if(p.api_key!=='sample-key')throw Error('验证失败，请核对 API Key。');
+    await originalCall.call(this,'settings.save_model',{name:'测试服务',api_key:'local-only',model_name:'demo',base_url:'http://127.0.0.1:1/v1'});
+    return {saved:true};
+  }
   if(modelSyncProbe && method==='enterprise.sync_models')return modelSyncProbe.sync(p.generation);
   if(method==='conversation.get' && p.display_window)displayReads++;
   if(method==='home.propose' && p.request==='改成单列，其他不动') {
@@ -1786,9 +1796,59 @@ DesktopStore(storage).accept({"conversation_id":sys.argv[1],"request_id":sys.arg
     coldUsageMs,warmUsageMs,nextTurnUsageMs,inputP95:percentile(inputTimes),stopMs,memory,zoom:window.webContents.getZoomFactor(),scale:screen.getPrimaryDisplay().scaleFactor}));
 
 }
+async function checkFirstUse(){
+  await until('!!document.querySelector(".model-setup[open]")');
+  window.setSize(1100,800);
+  if(setup==='enterprise'){
+    window.webContents.send('cowork:events',[{event:'branding_applied',data:{name:'星河科技',light:'',dark:'',revision:2}}]);
+    await until('document.querySelector(".model-setup h3").textContent.includes("星河科技")');
+    assert.equal(await read('document.querySelectorAll(".model-setup input").length'),0);
+    await snap('setup-enterprise','.model-setup');
+    await clickText('.model-setup button','登录企业账号');
+    await wait(()=>openedBrowserUrls.length===1);
+    assert.equal(openedBrowserUrls[0],'https://enterprise.example.test/auth/start/fixture');
+    enterpriseLoginStatus={...enterpriseLoginStatus,member:{name:'测试成员'},expires_at:Date.now()/1000+3600};
+    enterpriseLoginJob={...enterpriseLoginJob,status:'completed',result:enterpriseLoginStatus};
+    window.webContents.send('cowork:events',[{event:'job',data:enterpriseLoginJob},{event:'enterprise_changed'}]);
+    await until('document.querySelector(".model-setup")?.textContent.includes("联系管理员")');
+    modelSyncProbe={models:[{id:'enterprise:company:test',label:'企业模型',configured:true,chat_supported:true}]};
+    window.webContents.send('cowork:events',[{event:'settings_changed'}]);
+  }else{
+    await until('!!document.querySelector("#setup-api-key")');
+    await snap('setup-personal','.model-setup');
+    await clickText('.model-setup button','稍后配置');
+    await fill('.composer textarea','对比这两份方案');
+    await read('document.querySelector(".send-button").click()');
+    await until('!!document.querySelector("#setup-api-key")');
+    await fill('#setup-api-key','invalid');
+    await clickText('.model-setup button','验证并连接');
+    await until('document.querySelector(".model-setup [role=alert]")?.textContent.includes("验证失败")');
+    assert.equal(await read('document.querySelector("#setup-api-key").value'),'invalid');
+    window.setSize(900,680);window.webContents.setZoomFactor(1.25);
+    await rpc('settings.theme',{theme:'dark'});await delay(400);
+    assert.ok(await read('document.querySelector(".model-setup").scrollWidth<=document.querySelector(".model-setup").clientWidth+1'));
+    await snap('setup-dark');
+    await fill('#setup-api-key','sample-key');
+    await clickText('.model-setup button','验证并连接');
+  }
+  await until('!document.querySelector(".model-setup")');
+  if(setup==='personal')assert.equal(await read('document.querySelector(".composer textarea").value'),'对比这两份方案');
+  assert.equal(setupSends,0);
+  assert.deepEqual(errors,[]);
+  console.log('SETUP_OK '+JSON.stringify({setup,scale:screen.getPrimaryDisplay().scaleFactor,zoom:window.webContents.getZoomFactor(),size:window.getSize()}));
+}
 async function run(){
   await until('!!document.querySelector(".new-chat")');
-  if(process.env.COWORK_TEST_LONG_HISTORY){await checkLongHistory();assert.deepEqual(errors,[]);return;}
+  if(setup)return checkFirstUse();
+  if((await rpc('app.bootstrap')).new_installation){
+    await until('!!document.querySelector(".setup-later")');
+    await read('document.querySelector(".setup-later").click()');
+  }
+  if(process.env.COWORK_TEST_LONG_HISTORY){
+    await rpc('settings.save_model',{name:'本地模拟服务',model_name:'demo',api_key:'local-only',base_url:'http://127.0.0.1:1/v1'});
+    window.webContents.send('cowork:events',[{event:'settings_changed'}]);
+    await checkLongHistory();assert.deepEqual(errors,[]);return;
+  }
   if(process.env.COWORK_TEST_SIDEBAR_RUNS){await checkSidebarRuns();assert.deepEqual(errors,[]);console.log('SIDEBAR_RUNS_OK');return;}
   if(process.env.COWORK_TEST_SETTINGS){await checkSettings();assert.deepEqual(errors,[]);console.log('SETTINGS_OK');return;}
   if(process.env.COWORK_TEST_TASK_NOTICES){await checkTaskNotifications();console.log('TASK_NOTICES_OK');return;}

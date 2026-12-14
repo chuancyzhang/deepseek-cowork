@@ -20,7 +20,7 @@ Documented version: **5.4.5** · [Version notes](docs/releases/5.4.5.md) · [Rel
 ## Get started
 
 1. Extract the complete `cowork-desktop-vVERSION-windows-x64.zip` archive and launch `deepseek-cowork.exe` inside the extracted `Cowork` folder.
-2. Click **Account & Settings** in the bottom-left corner, open **Settings → Models & Services** to add an API Key or provider account, or select **Enterprise Account** to sign in and use organization-assigned resources. Upgrades reuse your existing local configuration, chat database, attachments, and workspaces automatically.
+2. On first launch, paste your DeepSeek API key and click **Verify and connect**, choose another provider, import settings, or connect to your organization. Enterprise builds start with **Sign in to your organization**. If you skip setup, you can resume it from the chat composer. Upgrades keep your local settings and history.
 3. Start a new chat. Pick a project below the composer when working on existing local folders (single or multi-folder), attach your reference files, and describe what you want produced.
 4. Follow the execution timeline, add follow-up instructions if needed, and click any generated file to inspect, edit, and save it in the right-hand workspace.
 

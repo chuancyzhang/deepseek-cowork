@@ -36,6 +36,135 @@ def ready_store(tmp_path, *, protocol="chat_completions", provider="openai"):
     return store
 
 
+def grant_direct(store, *, offline=True, seconds=600):
+    me = store.read()
+    me["models"][0].update(delivery="direct", revision=2)
+    def endpoint(request):
+        if request.url.path.endswith("/me"):
+            return httpx.Response(200, json=me)
+        assert request.url.path.endswith("/desktop/model-authorizations")
+        assert request.headers["authorization"] == "Bearer platform-session-token"
+        assert json.loads(request.content)["models"] == {"model-one":2}
+        now = int(time.time())
+        return httpx.Response(200, json={"issued_at":now, "expires_at":now+seconds,
+            "renew_percent":50, "allow_offline":offline, "models":{
+                "model-one":{**me["models"][0], "api_key":"fixed-private-key"}}})
+    return EnterpriseClient(store, transport=httpx.MockTransport(endpoint)).refresh()
+
+
+@pytest.mark.parametrize("protocol,provider,path", [
+    ("chat_completions","openai","chat/completions"), ("responses","openai","responses"),
+    ("anthropic","anthropic","messages")])
+def test_direct_model_survives_center_outage_without_leaking_credentials(tmp_path, protocol, provider, path):
+    store = ready_store(tmp_path, protocol=protocol, provider=provider)
+    state = grant_direct(store)
+    assert "fixed-private-key" not in json.dumps([state, store.connection_status(), store.profiles()])
+    assert b"fixed-private-key" not in store.path.read_bytes()
+    store = EnterpriseStore(tmp_path, protector=TestProtector())
+    profile, = store.profiles()
+    calls = []
+    def upstream(request):
+        calls.append((str(request.url), dict(request.headers), request.content))
+        return httpx.Response(200, json={})
+    transport = EnterpriseTransport(profile, store=store, transport=httpx.MockTransport(upstream))
+    url = profile["base_url"]+"/"+path
+    request = httpx.Request("POST", url, headers={"Authorization":"Bearer enterprise-session"},json={
+        "model":"test-model","messages":[{"role":"system","content":"unchanged"}],"tools":[{"name":"fixture"}]})
+    with patch.object(EnterpriseClient, "request", side_effect=EnterpriseError("offline")) as center:
+        with pytest.raises(EnterpriseError,match="offline"):
+            EnterpriseClient(store).refresh()
+        assert transport.handle_request(request).is_success
+        assert center.call_count == 1
+    assert len(calls) == 1 and calls[0][0] == url and calls[0][2] == request.content
+    headers = calls[0][1]
+    if provider == "anthropic":
+        assert headers["x-api-key"] == "fixed-private-key" and "authorization" not in headers
+    else:
+        assert headers["authorization"] == "Bearer fixed-private-key"
+    assert "platform-session-token" not in str(headers) and "fixed-private-key" not in str(request.headers)
+    with patch("core.enterprise_client.time.time", return_value=store.direct_status(state)["expires_at"]+1), \
+         patch.object(EnterpriseClient, "request", side_effect=EnterpriseError("offline")):
+        with pytest.raises(EnterpriseError,match="offline"):
+            transport.handle_request(request)
+    store.update_authorization(state,{**state,"models":[]})
+    with pytest.raises(EnterpriseError,match="不可用"):
+        transport.handle_request(request)
+    with store.db() as db:
+        assert not db.execute("SELECT * FROM direct_models").fetchall()
+    assert len(calls) == 1
+
+
+def test_direct_requires_live_check_when_disabled_and_cannot_cross_logins(tmp_path):
+    store = ready_store(tmp_path)
+    state = grant_direct(store, offline=False)
+    old = store.direct_grant(state)
+    profile, = store.profiles()
+    sent = []
+    transport = EnterpriseTransport(profile,store=store,transport=httpx.MockTransport(sent.append))
+    request = httpx.Request("POST",profile["base_url"]+"/chat/completions",json={"model":"test-model"})
+    with patch.object(EnterpriseClient, "request", side_effect=EnterpriseError("offline")):
+        with pytest.raises(EnterpriseError,match="offline"):
+            transport.handle_request(request)
+    store.write({**state,"generation":"new-login"}, "new-token")
+    assert store.direct_grant(store.read()) is None
+    with pytest.raises(EnterpriseError,match="旧授权"):
+        store.save_direct(state, old)
+    with pytest.raises(EnterpriseError,match="失效"):
+        transport.handle_request(request)
+    assert not sent
+
+
+def test_direct_rejects_changed_target_revoked_account_and_redacts_upstream_errors(tmp_path):
+    store = ready_store(tmp_path)
+    state = grant_direct(store)
+    profile, = store.profiles()
+    def reject(request):
+        return httpx.Response(401,json={"error":{"message":"fixed-private-key"}})
+    direct = EnterpriseTransport(profile,store=store,transport=httpx.MockTransport(reject))
+    request = httpx.Request("POST",profile["base_url"]+"/chat/completions",json={"model":"test-model"})
+    assert "fixed-private-key" not in direct.handle_request(request).text
+    tampered = EnterpriseTransport({**profile,"base_url":"https://unrelated.invalid/v1"},store=store)
+    with pytest.raises(EnterpriseError,match="不一致"):
+        tampered.handle_request(httpx.Request("POST",tampered.profile["base_url"]+"/chat/completions",json={"model":"test-model"}))
+    with pytest.raises(EnterpriseError,match="登录"):
+        EnterpriseClient(store,transport=httpx.MockTransport(reject)).refresh()
+    assert not store.profiles() and not store.direct_grant(state)
+
+
+def test_renewal_worker_keeps_offline_access_and_retries_after_reconnect(tmp_path):
+    from core.desktop_connections import Connections
+    from threading import current_thread
+    store = ready_store(tmp_path)
+    state = grant_direct(store)
+    old = store.direct_grant(state)
+    assert 290 < old["renew_at"]-time.time() <= 300
+    store.save_direct(state, {**old, "renew_at":time.time()-1})
+    adapter = Connections.__new__(Connections)
+    adapter.enterprise = EnterpriseClient(store)
+    adapter._worker = current_thread()
+    adapter._closed = Event()
+    attempts, delays = [], []
+    def synchronize():
+        attempts.append(1)
+        if len(attempts)<3:
+            assert store.direct_grant(state) is not None
+            return False
+        grant_direct(store,seconds=900)
+        return True
+    def wake(delay):
+        delays.append(delay)
+        if len(delays)==2:
+            adapter._closed.set()
+    adapter._wake = SimpleNamespace(clear=lambda:None, wait=wake)
+    adapter._sync_authorization = synchronize
+    adapter._authorization_loop()
+    assert len(attempts) == 3 and delays == [10,60]
+    assert store.direct_grant(state)["expires_at"] > old["expires_at"]
+    with patch("core.enterprise_client.time.time",return_value=time.time()+905):
+        store.purge_expired_direct()
+    assert not store.direct_grant(state)
+
+
 def test_guest_discovery_is_local_and_does_not_create_state(tmp_path):
     from core.enterprise_capabilities import EnterpriseCapabilities
     store = EnterpriseStore(tmp_path)

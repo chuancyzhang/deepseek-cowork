@@ -1,4 +1,4 @@
-"""Optional enterprise access. Package discovery is local; credentials use DPAPI."""
+"""Optional enterprise access. Credentials stay in the native protected store."""
 from __future__ import annotations
 
 import base64
@@ -23,6 +23,19 @@ from core.enterprise_connection import read_connection, validate_connection, che
 log = logging.getLogger(__name__)
 MODEL_PREFIX = "enterprise:"
 _ANY_GENERATION = object()
+_GRANTS = "/api/v1/desktop/model-authorizations"
+
+
+def _direct_models(state):
+    return {m["id"]: m for m in state.get("models", []) if m.get("delivery") == "direct"}
+
+
+def _grant_scope(state):
+    connection = state.get("connection") or {}
+    fields = [connection.get("platform_id"), connection.get("platform_url"), state.get("generation"),
+              (state.get("member") or {}).get("id"), state.get("expires_at"), state.get("data_security"),
+              _direct_models(state)]
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 
 def _same_platform(left, right):
@@ -45,6 +58,10 @@ class EnterpriseLoginExpired(EnterpriseError):
     pass
 
 
+class EnterpriseGrantChanged(EnterpriseError):
+    pass
+
+
 class EnterpriseStore:
     def __init__(self, data_dir=None, protector=None):
         if data_dir is None:
@@ -59,6 +76,8 @@ class EnterpriseStore:
         db = sqlite3.connect(self.path, timeout=10)
         try:
             db.execute("CREATE TABLE IF NOT EXISTS connection (id INTEGER PRIMARY KEY, public TEXT NOT NULL, secret BLOB)")
+            db.execute("""CREATE TABLE IF NOT EXISTS direct_models (
+                id INTEGER PRIMARY KEY, scope TEXT, renew_at REAL, expires_at REAL, protected BLOB)""")
             db.execute("BEGIN IMMEDIATE")
             yield db
             db.commit()
@@ -70,9 +89,54 @@ class EnterpriseStore:
 
     def crypt(self):
         if self.protector is None:
-            from core.variable_store import WindowsDpapiProtector
-            self.protector = WindowsDpapiProtector()
+            from core.credential_protection import create_credential_protector
+            self.protector = create_credential_protector(self.path.parent)
         return self.protector
+
+    def save_direct(self, state, grant):
+        scope = _grant_scope(state)
+        protected = self.crypt().protect(json.dumps({**grant, "scope": scope}).encode())
+        with self.db() as db:
+            row = db.execute("SELECT public FROM connection WHERE id=1").fetchone()
+            if not row or _grant_scope(json.loads(row[0])) != scope:
+                raise EnterpriseError("企业账号或授权已变化，旧授权未保存。")
+            db.execute("INSERT OR REPLACE INTO direct_models VALUES(1,?,?,?,?)",
+                       (scope, grant["renew_at"], grant["expires_at"], protected))
+        log.info("enterprise.direct_renewed models=%d expires=%s", len(grant["models"]), grant["expires_at"])
+
+    def direct_status(self, state):
+        if not _direct_models(state) or not self.path.exists():
+            return None
+        with self.db() as db:
+            row = db.execute("SELECT renew_at,expires_at FROM direct_models WHERE scope=?",
+                             (_grant_scope(state),)).fetchone()
+        return {"renew_at": row[0], "expires_at": row[1]} if row else {"renew_at": 0, "expires_at": 0}
+
+    def purge_expired_direct(self):
+        if self.path.exists():
+            with self.db() as db:
+                db.execute("DELETE FROM direct_models WHERE expires_at <= ?", (time.time(),))
+
+    def invalidate_direct(self, state, *, expired=False):
+        with self.db() as db:
+            row = db.execute("SELECT public FROM connection WHERE id=1").fetchone()
+            if row and _grant_scope(json.loads(row[0])) == _grant_scope(state):
+                db.execute("DELETE FROM direct_models")
+                if expired:
+                    db.execute("UPDATE connection SET public=json_set(public,'$.expires_at',0),secret=NULL WHERE id=1")
+
+    def direct_grant(self, state):
+        with self.db() as db:
+            row = db.execute("SELECT protected FROM direct_models WHERE id=1").fetchone()
+        if not row:
+            return None
+        try:
+            grant = json.loads(self.crypt().unprotect(row[0]))
+        except Exception:
+            raise EnterpriseError("无法读取本机企业授权，请在企业账号中刷新授权。") from None
+        if grant["scope"] != _grant_scope(state) or grant["expires_at"] <= time.time():
+            return None
+        return grant
 
     @cached_property
     def package_connection(self):
@@ -129,6 +193,8 @@ class EnterpriseStore:
                 raise EnterpriseError("企业连接已改变，请重新操作。")
             db.execute("INSERT OR REPLACE INTO connection VALUES(1,?,?)",
                        (json.dumps(value, ensure_ascii=False), encrypted))
+            if not token or current_generation != value.get("generation"):
+                db.execute("DELETE FROM direct_models")
             if row and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_audit_pending'").fetchone():
                 identity = ((value.get("connection") or {}).get("platform_id"), (value.get("member") or {}).get("id"),
                             value.get("generation"))
@@ -162,6 +228,8 @@ class EnterpriseStore:
                        "models": me["models"], "data_security": policy,
                        "chat_audit_version": me.get("chat_audit_version", 0)}
             if updated != current:
+                if _grant_scope(current) != _grant_scope(updated):
+                    db.execute("DELETE FROM direct_models")
                 db.execute("UPDATE connection SET public=? WHERE id=1", (json.dumps(updated, ensure_ascii=False),))
             previous_member = current.get("member") or {}
             account_changed = previous_member != updated["member"] or previous != policy
@@ -195,7 +263,9 @@ class EnterpriseStore:
         connection = state["connection"]
         binding = {"platform_id": connection["platform_id"], "member_id": state["member"]["id"],
                    "generation": state["generation"], "data_dir": str(self.path.parent)}
+        status = self.direct_status(state)
         return [{**m.get("options", {}), "id": MODEL_PREFIX + connection["platform_id"] + ":" + m["id"],
+                 **({"authorization_until": status["expires_at"]} if m.get("delivery") == "direct" else {}),
                  "display_name": m["name"], "model_name": m["model_name"], "provider": m["provider"],
                  "provider_type": m["provider"], "channel_id": MODEL_PREFIX + connection["platform_id"],
                  "member_default": m["id"] == state["member"].get("default_model_id"),
@@ -232,18 +302,57 @@ class EnterpriseClient:
                               trust_env=not loopback) as client:
                 response = client.request(method, connection["platform_url"].rstrip("/") + path, json=payload,
                                           headers={"Authorization": "Bearer " + token} if token else {})
-            if response.status_code == 401 and path == "/api/v1/me":
+            if response.status_code in (401, 403) and path in ("/api/v1/me", _GRANTS):
                 raise EnterpriseLoginExpired("企业登录已失效，请重新登录。")
+            if path == _GRANTS and response.status_code == 409:
+                raise EnterpriseGrantChanged("企业授权已变化，请刷新授权。")
             data = response.json()
         except (httpx.HTTPError, ValueError) as exc:
             log.warning("enterprise.request_failed method=%s loopback=%s reason=%s", method, loopback, type(exc).__name__)
             raise EnterpriseError("暂时无法连接企业平台，请检查网络后重试。") from None
         if not response.is_success:
+            if path == _GRANTS:
+                raise EnterpriseError("无法获取企业模型授权，请刷新授权。")
             if (data.get("error") or {}).get("code") == "data_security_changed":
                 from core.data_security import PolicyChanged
                 raise PolicyChanged()
             raise EnterpriseError(str((data.get("error") or {}).get("message") or "企业平台未完成请求，请重试。"))
         return data
+
+    def renew_direct(self, state, token):
+        models = _direct_models(state)
+        if not models:
+            return
+        payload = {"platform_id": state["connection"]["platform_id"], "member_id": state["member"]["id"],
+                   "models": {key: m.get("revision", 1) for key, m in models.items()},
+                   "data_security_revision": (state.get("data_security") or {}).get("revision")}
+        start = time.time()
+        try:
+            data = self.request(state["connection"], "POST", _GRANTS, token=token, payload=payload)
+        except (EnterpriseLoginExpired, EnterpriseGrantChanged) as exc:
+            self.store.invalidate_direct(state, expired=isinstance(exc, EnterpriseLoginExpired))
+            raise
+        try:
+            supplied = data["models"]
+            lifetime = data["expires_at"] - data["issued_at"]
+            percent = data["renew_percent"]
+            if (not 0 < lifetime <= 86400 or not 10 <= percent <= 90 or type(data["allow_offline"]) is not bool
+                    or set(models) != set(supplied)):
+                raise ValueError()
+            for key, model in models.items():
+                entry = supplied[key]
+                if (not isinstance(entry["api_key"], str) or not entry["api_key"].strip()
+                        or any(entry[name] != model[name] for name in ("base_url", "model_name", "protocol", "revision"))):
+                    raise ValueError()
+            expires = min(start + lifetime, state["expires_at"], data["expires_at"])
+            if expires <= time.time():
+                raise ValueError()
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise EnterpriseError("企业模型授权无效，请刷新授权。") from None
+        # A renewal cannot extend the login itself. Avoid repeated renewals just before logout.
+        renew_at = expires if expires >= int(state["expires_at"]) else start + (expires - start) * (100 - percent) / 100
+        self.store.save_direct(state, {"models": supplied, "expires_at": expires,
+                                       "renew_at": renew_at, "allow_offline": data["allow_offline"]})
 
     def inspect(self, connection):
         connection = validate_connection(connection)
@@ -352,6 +461,8 @@ class EnterpriseClient:
         except Exception:
             self.request(connection, "POST", "/api/v1/auth/logout", token=token)
             raise
+        if _direct_models(state):
+            self.renew_direct(state, token)
         if link:
             from core.knowledge_library import KnowledgeError
             if library is None:
@@ -386,14 +497,23 @@ class EnterpriseClient:
         try:
             log.info("enterprise.refresh_started source=%s", source)
             me = self.request(state["connection"], "GET", "/api/v1/me", token=token)
+            if me.get("platform_id", state["connection"]["platform_id"]) != state["connection"]["platform_id"] or me["member"]["id"] != state["member"]["id"]:
+                raise EnterpriseLoginExpired("企业身份已变化，请重新登录。")
             updated, models_changed, member_changed = self.store.update_authorization(state, me)
-            if on_change:
-                on_change(models_changed, member_changed)
+            try:
+                self.renew_direct(updated, token)
+            finally:
+                if on_change:
+                    on_change(models_changed or bool(_direct_models(updated)), member_changed)
             log.info("enterprise.refresh_completed source=%s models=%d changed=%s",
                      source, len(updated["models"]), models_changed)
             future.set_result(updated)
             return updated
         except Exception as exc:
+            if isinstance(exc, EnterpriseLoginExpired) and _direct_models(state):
+                self.store.invalidate_direct(state, expired=True)
+                if on_change:
+                    on_change(True, True)
             log.warning("enterprise.refresh_failed source=%s reason=%s", source, type(exc).__name__)
             future.set_exception(exc)
             raise

@@ -282,6 +282,13 @@ class Releases:
             result = public_release(item, admin=True)
         return result
 
+    def check_archive_size(self, size):
+        if type(size) is not int or size < 0:
+            raise PlatformError("incompatible_report", "请核对客户端 ZIP 的文件大小。")
+        if size > self.settings.max_archive_bytes:
+            limit = self.settings.max_archive_bytes // (1024 * 1024)
+            raise PlatformError("archive_too_large", f"客户端 ZIP 超过上传上限（{limit} MiB）。", 413)
+
     async def upload(self, release_id, stream, report, actor, *, expected_stage=None, expected_generation=None):
         return await self._upload(release_id, stream, normalize_report(report), actor,
                                   expected_stage=expected_stage, expected_generation=expected_generation)
@@ -290,6 +297,7 @@ class Releases:
         required = {"app_version", "zip_sha256", "zip_bytes", "supported_connection_schemas", "supported_platform_api_versions"}
         if not isinstance(report, dict) or not required <= set(report):
             raise PlatformError("incompatible_report", "检查报告缺少版本、摘要、大小或兼容性字段。")
+        self.check_archive_size(report["zip_bytes"])
         for key in ("supported_connection_schemas", "supported_platform_api_versions"):
             if not isinstance(report[key], list) or not report[key] or any(type(v) is not int for v in report[key]) or 1 not in report[key]:
                 raise PlatformError("incompatible_report", "需要支持企业连接 v1 与中心 API v1 的标准包。")
@@ -317,8 +325,7 @@ class Releases:
             with temporary.open("xb") as handle:
                 async for block in stream:
                     count += len(block)
-                    if count > self.settings.max_archive_bytes:
-                        raise PlatformError("archive_too_large", "标准 ZIP 超过上传上限。", 413)
+                    self.check_archive_size(count)
                     hasher.update(block)
                     handle.write(block)
             if count != report["zip_bytes"] or hasher.hexdigest() != str(report["zip_sha256"]).lower():

@@ -52,6 +52,7 @@ class DesktopService:
             publish(event)
         self.publish = publish_workspace_event
         database = existing_database(get_app_data_dir())
+        self.new_installation = not database.exists() and not (Path(get_app_data_dir()) / "config.json").exists()
         startup("正在恢复设置与历史…")
         # The host resolves the existing production directory before startup.
         # Development directories must never import a user's history implicitly.
@@ -162,7 +163,8 @@ class DesktopService:
         for profile in self.config.iter_model_profiles():
             usage = self.media.model_usage(profile)
             models.append({key: profile.get(key) for key in ("id", "display_name", "model_name", "channel_id", "channel_display_name", "provider_type", "base_url", "reasoning_effort", "reasoning_efforts")}
-                          | {"configured": bool(profile.get("api_key")), "label": self.config.get_model_label(profile["id"]), "connection_test": self.media.connection_test(profile), **usage})
+                          | {"configured": bool(profile.get("api_key")), "label": self.config.get_model_label(profile["id"]), "connection_test": self.media.connection_test(profile),
+                             "authorization_until": profile.get("authorization_until"), **usage})
             if profile.get("member_default") and usage["chat_supported"] is not False:
                 enterprise_default = profile["id"]
         selected = self.config.get_selected_model_id()
@@ -306,7 +308,7 @@ class DesktopService:
                 return domain.dispatch(method, p)
         cid = str(p.get("conversation_id") or "")
         if method == "app.bootstrap":
-            return {"protocol": PROTOCOL_VERSION, "settings": self.public_settings(),
+            return {"protocol": PROTOCOL_VERSION, "settings": self.public_settings(), "new_installation": self.new_installation,
                     **self.sidebar.conversation_page(include_sidebar=True),
                     "active_runs": [self.public_run(run) for run in self.store.active_runs()],
                     "last_conversation": self.store.get_state("last_conversation", ""),
@@ -344,6 +346,7 @@ class DesktopService:
                     raise RuntimeError(settled.get("error") or "后台任务尚未完成保存，请稍后再退出。")
                 self.updates.close()
                 self.scheduler.close()
+                self.connections.close()
                 self.messaging.close()
                 self.workbench.close()
                 self.app_backend.close()

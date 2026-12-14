@@ -1,12 +1,15 @@
-"""Gateway routing around existing SDK transports; provider prompts stay unchanged."""
+"""Route enterprise calls at the HTTP boundary without changing provider prompts."""
 from contextvars import ContextVar
 import json
+import logging
 import types
 import uuid
 
 import httpx
 
-from core.enterprise_client import EnterpriseError, EnterpriseStore, questions_for_binding
+from core.enterprise_client import EnterpriseClient, EnterpriseError, EnterpriseStore, questions_for_binding
+
+log = logging.getLogger(__name__)
 
 
 class EnterpriseTransport(httpx.BaseTransport):
@@ -14,7 +17,7 @@ class EnterpriseTransport(httpx.BaseTransport):
         self.profile = profile
         self.binding = profile["enterprise"]
         self.store = store or EnterpriseStore(self.binding.get("data_dir"))
-        self.session = self.store.bound_session(self.binding)
+        self.store.bound_session(self.binding)
         self.transport = transport or httpx.HTTPTransport(retries=0)
         self.context = ContextVar("enterprise_request", default={})
 
@@ -31,6 +34,65 @@ class EnterpriseTransport(httpx.BaseTransport):
         context = self.context.get()
         body = json.loads(request.read())
         questions = questions_for_binding(context.get("enterprise_questions", []), self.binding)
+        model = next(m for m in state["models"] if m["id"] == self.binding["model_id"])
+        if model.get("delivery") == "direct":
+            response = self._direct(request, body, state, model, context)
+        else:
+            response = self._gateway(request, body, state, context, questions, path)
+        if response.is_success and "pending_capture" in context:
+            from core.request_snapshot import capture_provider_request
+            params, capture_protocol = context.pop("pending_capture")
+            capture_provider_request(params, capture_protocol, context)
+        if response.is_success and callable(context.get("enterprise_accepted")):
+            context["enterprise_accepted"]({q["id"] for q in questions})
+        return response
+
+    def _direct(self, request, body, state, model, context):
+        if (model["base_url"] != self.profile["base_url"] or model["protocol"] != self.profile["api_protocol"]
+                or body.get("model") != model["model_name"] or "_cowork" in body):
+            raise EnterpriseError("企业模型与当前授权不一致，请刷新授权。")
+        grant = self.store.direct_grant(state)
+        if not grant or not grant["allow_offline"]:
+            # A fresh desktop authorization also checks revocation and the security revision.
+            EnterpriseClient(self.store).renew_direct(state, state["access_token"])
+            state = self.store.bound_session(self.binding)
+            grant = self.store.direct_grant(state)
+        if not grant or model["id"] not in grant["models"]:
+            raise EnterpriseError("企业模型授权已到期，请在企业账号中刷新授权。")
+        run = context.get("security_run")
+        policy = state.get("data_security") or {}
+        if (policy.get("enabled") and run is None) or (run and run.policy["revision"] != policy.get("revision")):
+            from core.data_security import PolicyChanged
+            raise PolicyChanged()
+        key = grant["models"][model["id"]]["api_key"].strip()
+        if not key.isascii() or not key.isprintable():
+            raise EnterpriseError("企业模型的服务密钥格式无效，请联系管理员。")
+        headers = {name: value for name, value in request.headers.items()
+                   if name.lower() in {"accept", "content-type", "anthropic-version", "anthropic-beta"}}
+        if model["protocol"] == "anthropic" and model.get("options", {}).get("anthropic_auth") != "bearer":
+            headers["x-api-key"] = key
+        else:
+            headers["authorization"] = "Bearer " + key.removeprefix("Bearer ")
+        # Keep credentials off the SDK's request, snapshots, responses and exceptions.
+        routed = httpx.Request("POST", request.url, headers=headers, content=request.content, extensions=request.extensions)
+        log.info("enterprise.direct_start model=%s run=%s", model["id"], context.get("run_id"))
+        try:
+            response = self.transport.handle_request(routed)
+        except httpx.HTTPError as exc:
+            log.warning("enterprise.direct_failed model=%s reason=%s", model["id"], type(exc).__name__)
+            raise
+        finally:
+            routed.headers.pop("x-api-key", None)
+            routed.headers.pop("authorization", None)
+        log.info("enterprise.direct_response model=%s status=%s", model["id"], response.status_code)
+        if response.is_success:
+            return response
+        # Vendor error details can echo credentials or private source text.
+        response.close()
+        return httpx.Response(response.status_code, json={"error": {
+            "message": "企业模型服务未完成请求，请稍后重试或联系管理员。"}})
+
+    def _gateway(self, request, body, state, context, questions, path):
         body["_cowork"] = {"client_id": state["client_id"], "run_id": context.get("run_id") or uuid.uuid4().hex,
                            "model_revision": self.binding.get("model_revision", 1),
                            "questions": questions}
@@ -51,14 +113,7 @@ class EnterpriseTransport(httpx.BaseTransport):
         headers["Authorization"] = "Bearer " + state["access_token"]
         routed = httpx.Request("POST", state["connection"]["platform_url"] + "/api/v1/gateway/models/" + self.binding["model_id"] + "/" + path,
                                headers=headers, json=body, extensions=request.extensions)
-        response = self.transport.handle_request(routed)
-        if response.is_success and "pending_capture" in context:
-            from core.request_snapshot import capture_provider_request
-            params, capture_protocol = context.pop("pending_capture")
-            capture_provider_request(params, capture_protocol, context)
-        if response.is_success and callable(context.get("enterprise_accepted")):
-            context["enterprise_accepted"]({q["id"] for q in questions})
-        return response
+        return self.transport.handle_request(routed)
 
     def close(self):
         self.transport.close()

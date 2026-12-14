@@ -16,16 +16,18 @@ if str(ROOT) not in sys.path:
 from core.app_version import APP_VERSION
 
 CURRENT_DOCS = tuple(ROOT / name for name in (
-    "README.md", "README_CN.md", "docs/user-guide.md",
+    "README.md", "README_CN.md", "docs/README.md",
+    "docs/user-guide.md", "docs/creation-mode.md",
     "docs/technical-design.md", "docs/enterprise/README.md",
     "docs/enterprise/employee-guide.md", "docs/enterprise/admin-guide.md",
     "docs/enterprise/deployment.md",
+    "desktop/sdk/README.md", "desktop/sdk/live-preview.md",
 ))
 
 COMPATIBILITY_DOCS = ("web/platform/README.md",)
 
 MAINTENANCE_DOCS = (
-    "AGENTS.md", "desktop/sdk/README.md",
+    "AGENTS.md",
     "local_development_notes/CONVERSATION_FIRST_PRINCIPLES.md",
     "local_development_notes/REPOSITORY_HYGIENE.md",
     "local_development_notes/UI_PERFORMANCE_PRINCIPLES.md",

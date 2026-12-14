@@ -1,17 +1,17 @@
 # DeepSeek Cowork 技术文档
 
-文档适用版本：**5.4.5**
+文档适用版本：**5.4.6** · [文档首页](README.md) · [本版说明](releases/5.4.6.md) · [用户手册](user-guide.md) · [企业部署指南](enterprise/deployment.md)
 
-本文面向核心开发者与扩展维护者，从全局视角说明 DeepSeek Cowork 如何接收任务、构造模型请求、调度工具、持久化运行事实并在桌面与企业端交付成果。日常桌面操作见[用户手册](user-guide.md)，界面插件开发见 [UI SDK](../desktop/sdk/README.md)，企业服务端安装见[企业部署指南](enterprise/deployment.md)，历次版本演进见[发布记录](releases/index.md)。
+本文面向开发者和扩展维护者。可以从一次任务在桌面端的入口出发，沿着宿主、Python 服务和持久化记录定位实现。
 
-全文按自顶向下的**六层架构**组织：
-
-1. [系统全景与架构不变量](#系统全景与架构不变量)：进程拓扑、源码职责地图、三层状态归属与跨平台系统边界
-2. [Electron 宿主、会话运行与持久化链路](#electron-宿主会话运行与持久化链路)：宿主生命周期、Agent Loop、上下文缓存、有序账本（WAL）与实时观测
-3. [Skill 与 MCP 开发](#skill-与-mcp-开发)：统一工具注册与授权、能力包快照与安装、长期记忆/经验系统与多媒体异步任务
-4. [工作区、编辑器与交付物引擎](#工作区编辑器与交付物引擎)：文件事务保存、Office/PDF 渲染与独立审稿、本轮文件记录 vs Git 差异、网页/终端/沙箱表面
-5. [自动化调度与企业协同平台](#自动化调度与企业协同平台)：常用任务调度、IM 渠道网关、资料库适配与企业中心（部门授权、能力分发、合规审计）
-6. [构建与发布](#构建与发布)：开发与 Windows 打包审计、增量更新与安装器回滚事务、退役兼容边界与分类测试矩阵
+| 要查的问题 | 阅读入口 |
+| --- | --- |
+| 哪个进程持有哪些状态 | [系统全景与架构不变量](#系统全景与架构不变量) · [平台适配](#平台适配边界) |
+| 消息如何提交、执行和恢复 | [宿主与运行链路](#electron-宿主会话运行与持久化链路) · [上下文与缓存](#上下文与缓存) · [消息账本](#3-消息账本runtimeledger与界面投影) |
+| 如何扩展工作台并保留原有会话 | [创造模式与应用运行](#创造模式与应用运行) · [UI SDK](../desktop/sdk/README.md) · [实时预览](../desktop/sdk/live-preview.md) |
+| 如何接入工具、审阅草稿和交付文件 | [Skill 与 MCP 开发](#skill-与-mcp-开发) · [回答草稿](#3-长期记忆自主经验与回答草稿) · [工作区与编辑器](#工作区编辑器与交付物引擎) |
+| 定时计划如何选模型，企业如何分配授权 | [自动化调度与企业协同平台](#自动化调度与企业协同平台) · [管理员指南](enterprise/admin-guide.md) |
+| 如何在本地验证并生成发行包 | [构建与发布](#构建与发布) · [开发与测试](#3-开发与测试验证) · [发布记录](releases/index.md) |
 
 ---
 
@@ -30,6 +30,7 @@ flowchart TB
     Channel["IM 渠道守护进程 (core/daemon.py)"] --> Core
     Scheduler["定时调度器 (TaskAutomationService)"] --> Core
     IPC <-->|"JSONL RPC v2"| Service["领域服务分发 (core/desktop_service.py)"]
+    Service -->|"已授权的应用调用"| Backend["应用后台 (独立 Python 进程)"]
     Service --> Core["RuntimeCoordinator"]
     Core --> Worker["LLMWorker + Run Context"]
     Catalog["Skill Catalog 快照"] --> Worker
@@ -49,6 +50,8 @@ flowchart TB
 | | `desktop/electron/main.cjs`、`desktop/electron/browser.cjs` | 原生窗口、单实例锁、受控协议（`cowork-local:` / `cowork-plugin:` / `cowork-editor:`）与内置网页视图 |
 | | `desktop/src/host/`、`desktop/src/plugins/` | 稳定状态持有、草稿与表单恢复协调、UI SDK 2 宿主实现与内置工作台插件 |
 | | `desktop/src/Workspace.tsx`、`web/editors/` | 统一工作区标签、文件/任务/子任务分栏，以及随包分发的离线富文本/表格编辑器 |
+| | `core/desktop_creation.py`、`core/desktop_studio.py`、`core/desktop_app_backend.py` | 设计会话、规则试算与按版本授权的应用后台 |
+| | `core/desktop_reviews.py`、`core/desktop_scheduler.py` | 回答草稿审阅、常用任务保存与执行 |
 | | `core/theme_package.py`、`core/theme_service.py` | 声明式主题包校验、字体/Token 映射与预览激活事务 |
 | **运行调度与持久化** | `core/desktop_service.py` | 本地认证 JSONL RPC 生命周期与领域模块（会话、工作台、设置、连接、更新）装配 |
 | | `core/runtime_coordinator.py`、`core/runtime_tasks.py` | 多入口任务提交、取消令牌、终态收敛、长上下文整理回执与原生线程生命周期 |
@@ -113,15 +116,21 @@ flowchart TB
 ### 1. 数据目录、启动时序与宿主恢复
 
 - **原位复用数据目录**：正式安装包启动时自动定位本机原数据目录（便携模式优先使用可执行文件同级的 `user_data`，源码开发默认使用隔离目录，可通过 `--data-dir` 或 `COWORK_APP_DATA_DIR` 指定）。直接原位读写既有 `config.json`、SQLite 会话库、附件与工作区，不新建 `desktop-v2` 副本或重写历史路径。启动时获取数据目录独占锁，新旧版本切换须先正常退出原进程。
-- **非阻塞启动与技能预热**：服务在耗时初始化前先公布认证控制端点并实时上报 `starting` 阶段，数据库与运行账本恢复完毕后发出 `ready`。窗口启动进入新聊天首页（同窗口重载则恢复当前会话），首帧绘制完成后在后台异步预热 `SkillCatalogService`（首次触发技能菜单或发任务也会按需共享同一次加载快照），大幅缩短首屏等待。
+- **启动与技能预热**。服务在耗时初始化前先公布认证控制端点并上报 `starting`，数据库与运行账本恢复后发出 `ready`。启动默认进入新聊天首页，也可以按偏好打开应用。同窗口重载恢复当前会话。首帧绘制后在后台预热 `SkillCatalogService`，首次打开技能菜单或发任务可共享这次加载的快照。
 - **本机输入恢复与附件隔离**：未发送的文字和附件由 Electron 宿主按会话保存在本机恢复存储中（新建聊天自动携带未发草稿，切换已有聊天恢复各自输入，收到服务端接收回执后仅清空本次已提交部分）。新上传、拖入或粘贴的附件统一复制到聊天历史目录下的 `attachments/<conversation_id>/uploads`，不再向用户的项目工作目录写入 `attachments` 文件夹；历史旧附件原路径继续兼容可读。表单恢复副本通过系统凭据接口加密暂存，与正式点击“保存”的配置严格区分。
 - **多文件夹项目与会话目录快照**：单个项目可关联多个本地文件夹并指定一个主文件夹（终端启动与 Git 差异默认指向主文件夹）；每条聊天在创建时记录各自的目录快照，后续调整项目文件夹列表只作用于新聊天，不破坏已有会话的文件路径上下文。多文件夹会话在“请求批准”模式下写入工作区外路径时，单次审批仅放行当前卡片声明的具体操作。
 - **工作区任务与子任务分栏**：工作区将主运行详情（`任务`标签）与子 Agent 协作（`子任务`标签）拆分为独立视图状态。主对话时间线中的子任务分组由既有协作工具调用投影生成；子任务详情复用 `AssistantTurn` 组合 `agent.get` 的工具活动与保存消息，支持通过 `SubagentControl` 独立发送补充（失败重试复用原 `message_id` 防重）、停止或继续，关闭标签不终止后台执行。
-- **UI SDK 2 与创造模式试跑**：`hostApi: 2` 插件运行在无联网、无 Node 权限的沙箱 `iframe` 中，整包内容计算指纹（扩展点覆盖 `workbench:main`、`page:<id>`、`panel:<id>`、`editor:<type>`、`toolbar:chat` 及 `command / menu`）。创造模式在独立设计会话中向 `interface/` 提交补丁后，宿主在隐藏预览环境中绑定包指纹完成渲染、交互检查与截图并回传给同一轮任务；用户点击“应用”时通过宿主保存协调器原子切换，失败保留原界面，独立恢复入口始终可用。详见 [UI SDK](../desktop/sdk/README.md)。
+
+### 创造模式与应用运行
+
+设计取舍见[创造模式设计理念](creation-mode.md)，用户操作见[创建与恢复应用](user-guide.md#把完整工作台存到我的应用)。开发时需要分别处理预览快照、应用版本、设计对话和运行数据。
+
+- **界面与试跑**。`hostApi: 2` 插件运行在无联网、无 Node 权限的沙箱 `iframe` 中。贡献点包括 `workbench:main`、`page:<id>`、`panel:<id>`、`editor:<type>`、`toolbar:chat`、命令和菜单。设计会话向 `interface/` 提交补丁后，宿主对整包计算指纹，在隔离环境中完成渲染、交互检查与截图，把结果回传给同一轮任务。用户确认后，宿主协调保存并切换到已试跑的快照，失败时保留原界面。见[预览协议](../desktop/sdk/live-preview.md)。
 - **应用与项目**。应用索引独立保存项目的关联列表、默认应用、最近对话和布局历史。旧的默认应用自动成为关联项。项目概览通过 `conversation.scope_list` 读当前和曾用目录的对话，运行中的应用按当前位置筛选。独立使用时，聊天按应用标识隔离。只有用户选中的对话才通过 `conversation.move_to_project` 在同一事务中改归属，保留原工作目录、文件和消息。
-- 应用在独立使用时沿用 `designId`，在项目中按项目最初的目录分别记录 `projectDesigns`。创建前保留入口项目和当前对话。设计对话用 `workbench_project_path` 归入项目，消息、草稿和文件留在自己的会话与目录。项目概览显式请求 `include_designs`，应用内的聊天选择和检索排除设计对话。保存时对照设计所用的版本，其他位置已更新同一应用时先让用户确认。
+- **设计对话**。独立使用时沿用 `designId`，在项目中按项目最初的目录分别记录 `projectDesigns`。创建前保留入口项目和当前对话。设计对话用 `workbench_project_path` 归入项目，消息、草稿和文件留在自己的会话与目录。项目概览显式请求 `include_designs`，应用内的聊天选择和检索排除设计对话。保存时对照设计所用的版本，其他位置已更新同一应用时先让用户确认。
 - **设计预览**。以设计会话为单位订阅，合并工具事件引起的刷新，同一时刻只进行一轮读取。输入草稿不会触发读取。选取界面元素只在设计预览的沙箱中启用，选中后交给用户编辑和发送。
-- **可选的应用后台**。完整工作台声明 `backend` 并提供 `backend.py`。预览只检查语法和函数入口。正式调用 `cowork.backend.call(params)` 时，由 SDK 校验活动实例，Electron 从已保存的应用包取出代码，[后台运行入口](../core/desktop_app_backend.py) 核对应用编号、当前位置与版本授权，用独立 Python 进程执行 `main(params, secrets)`。数据通过标准输入和 JSON 返回值传递，不经过聊天或模型。默认工作目录按应用和项目最初的目录标识划分，独立使用另存。目录用于组织数据，进程仍有当前系统账号的权限。凭据由系统保护，授权和数据都保留在应用包外。停用会停止对应进程并清除该位置的授权和凭据。分享、复制、恢复版本均不搬移运行数据。
+- **可选的应用后台**。完整工作台声明 `backend` 并提供 `backend.py`。预览只检查语法和函数入口。正式调用 [`cowork.backend.call(params)`](../desktop/sdk/README.md#应用后台) 时，SDK 校验活动实例，Electron 从已保存的应用包取出代码。[后台运行入口](../core/desktop_app_backend.py) 核对应用编号、当前位置与版本授权，用独立 Python 进程执行 `main(params, secrets)`。数据通过标准输入和 JSON 返回值传递，无需经由聊天或模型。
+- **运行数据与权限**。默认工作目录按应用和项目最初的目录标识划分，独立使用另存。目录用于组织数据，进程仍有当前系统账号的权限。凭据由系统保护，授权和数据都保留在应用包外。停用会停止对应进程并清除该位置的授权和凭据。分享、复制、恢复版本均不搬移运行数据。
 
 ### 2. Agent Loop 与多协议适配
 
@@ -301,18 +310,22 @@ example-skill/
 
 ### 1. 常用任务调度、消息网关与资料库
 
+- **任务模型与计划模型**。从回答保存的任务记录来源模型 `model_id`。`core/desktop_studio.py` 试用时核对模型，`core/desktop_scheduler.py` 正式启动前校验可用性。定时执行时 `schedule.model_id` 优先，否则沿用任务模型。计划说明和模型分别配置。参见[常用任务的选模规则](user-guide.md#任务和定时计划用哪个模型)。
 - **持久防重调度（`TaskAutomationService`）**：`task-automation` 的 7 个工具、`favorites.*` 桌面 RPC 与后台 `DesktopScheduler` 共用同一服务实例，通过 `revision` 拦截并发编辑冲突。定时点到达时，先原子写入 `task_id + scheduled_at` 领取记录，再创建独立会话走标准提交流程（应用重启后核对真实状态，绝不重放结果未明的外部任务）。新计划保存标准 IANA 时区（随包携带 `tzdata`，正确处理夏令时跳过、重复时刻单次执行与月末天数对齐，旧计划兼容保留 `local`）。任务完成后，消息渠道通知进入独立的持久化投递队列分段发送，任务终态与投递终态分开记录。
 - **跨进程 IM 渠道与子任务**：`core/im_gateway_registry.py` 通过 `ProviderSpec` 统一注册飞书、钉钉、企业微信、QQ 与微信渠道，由 `core/daemon.py` 经认证本地接口转发至同一 `RuntimeCoordinator`；`SessionAgentManager` 为子任务维护独立上下文与收件队列，父会话只接收精炼汇总，子会话保留完整工具轨迹。
 - **本地与云端资料库**：`core/local_library.py` 管理独立于项目的公共资料库（含应用内回收站整批还原）并按规范路径去重汇总未归档项目目录；WeKnora、腾讯文档与腾讯乐享适配器在任务提交时绑定账号身份与选定范围，缓存按授权代次严格隔离。
 
 ### 2. 企业管理中心、部门授权与合规审计
 
-独立部署在 Linux 服务器上的企业中心（`web/platform/`，基于 FastAPI + PostgreSQL）统一承载身份认证（本地账号密码 / OIDC / OAuth2 / LDAP）、多级部门授权、模型代理、企业能力仓库、合规审计、团队空间与客户端分发：
+企业中心（`web/platform/`）在 Linux 上独立部署，使用 FastAPI 和 PostgreSQL，支持平台账号密码、OIDC、OAuth2 和 LDAP。服务端先[迁移数据库](enterprise/deployment.md#数据存储与迁移说明)，再[分发桌面客户端](enterprise/admin-guide.md#客户端分发)。
 
 - **模型调用方式**。数据库结构版本 12 为模型增加 `delivery`，原模型默认 `gateway`。仅管理员启用的 `direct` 模型允许桌面会话通过 `POST /api/v1/desktop/model-authorizations` 取得固定密钥。每次签发核对登录、成员、授权范围、模型版本及数据安全策略版本。普通模型列表、管理页读取和桌面 RPC 均不返回企业模型密钥。
 - **本机授权与续期**。`core/enterprise_client.py` 使用系统凭据保护接口加密本机副本，绑定企业、员工、登录代次、服务地址、模型配置和数据安全策略。登录到期与模型授权到期取较早者。连接中断保留有效授权，明确拒绝、退出或变更身份会使旧授权不可用。`core/desktop_connections.py` 在后台按服务端比例续期。要求在线校验时每次直连前重新确认授权。
 - **请求路径**。`core/llm/enterprise.py` 在 HTTP 传输层区分直连和转发。直连保留 SDK 生成的请求正文及工具顺序，向指定模型服务发送供应商认证头，不附加企业平台令牌或内部网关字段。两种方式沿用本机脱敏和审计队列。企业能力与团队空间的实时检查保持生效。普通聊天在企业中心失联时可以沿用仍有效且允许失联使用的直连授权。
-- **部门树并集授权与能力分发**：`web/platform/server/departments.py` 计算多级部门继承关系，员工可用模型与能力取**个人直接授权与所在部门、全部上级部门授权的并集**。管理员上传的 Skill / 专家 ZIP 由 `web/platform/server/capability_packages.py` 在内存中完成无解压安全校验（拒绝路径穿越、符号链接、加密包、私钥凭据及超过 `4 MiB` 的内容，专家包支持随附 1–8 个关联 Skill 草稿）。发送消息时，`core/enterprise_capabilities.py` 锁定本轮已发布能力版本并由 `core/enterprise_capability_runtime.py` 注入运行环境；企业 Streamable HTTP MCP 的员工个人 Bearer 令牌仅加密保存在桌面本机。
+- **授权范围**。`web/platform/server/departments.py` 计算多级部门继承。员工可用的资源包括全员开放、个人直接授权、所在部门和全部上级部门授权的资源。管理员可在多个全员模型中[指定一个默认模型](enterprise/admin-guide.md#选择全员模型和默认模型)。
+- **能力分发**。管理员上传的 Skill / 专家 ZIP 由 `web/platform/server/capability_packages.py` 在内存中完成无解压安全校验（拒绝路径穿越、符号链接、加密包、私钥凭据及超过 `4 MiB` 的内容，专家包支持随附 1–8 个关联 Skill 草稿）。发送消息时，`core/enterprise_capabilities.py` 锁定本轮已发布能力版本并由 `core/enterprise_capability_runtime.py` 注入运行环境。企业 Streamable HTTP MCP 的员工个人 Bearer 令牌仅加密保存在桌面本机。
+- **企业数据安全**。`web/platform/server/data_security.py` 管理策略，`core/data_security.py` 按当前企业身份和策略处理受保护的请求。企业模型以及使用企业能力或团队空间的自配模型任务适用[企业脱敏规则](enterprise/admin-guide.md#配置数据安全)。普通个人聊天使用自配模型时不执行企业脱敏。聊天审计单独配置。
+- **团队共享**。团队空间用 `content_type` 区分成果与做法。工作台应用使用 `cowork.shared.v1` 的 `app` 类别和版本化附件。接收人先检查示例和权限，确认后才写入本机应用。详见[应用的分享与接收](user-guide.md#分享和接收工作台应用)。
 - **脱敏最新请求审计**：`core/enterprise_chat_audit.py` 在客户端请求发出前剥离认证凭据、密钥文本与所有内嵌文件/媒体二进制数据（单条净化后上限 `4 MiB`，超限仅上报元数据并标记正文未保存），写入本地加密 SQLite 待传队列（最多缓存 64 个会话，按指数退避重试，**队列只重传审计副本，绝不重放模型推理请求**，且严格校验企业身份代次防串号）。服务端 `web/platform/server/chat_audit.py` 按“成员 + 会话”保留最新一条记录 **30 天**，平台管理操作记录独立保留 **90 天**，支持多维检索、JSON 正文折叠复制与 Excel 导出。
 - **企业品牌、登录有效期与 LDAP 资料库联动**：管理员发布的企业名称与标准化 PNG（浅/深色 Logo）保存在平台数据库并拥有独立品牌修订号，随企业客户端封装写入离线品牌种子（已有客户端联网按修订号增量同步，个人标准版桌面始终隔离不换标）。平台登录有效期由后台配置覆盖默认环境变量并自下次登录生效；LDAP 认证支持 `ldaps` / `starttls` / `plain` 及可选的 WeKnora v0.9.1 联动（建连失败不阻断企业登录，账号切换或退出时同步清理关联的资料库连接）。
 
@@ -363,6 +376,7 @@ Remove-Item Env:COWORK_TEST_DESKTOP_SERVICE
 - **公共源与企业源更新隔离**：
   - 个人标准包优先查询公共更新地址（`updates/desktop-windows-x64/latest.json`），网络不可达时回退 GitHub Releases（共享最多 5 次网络重试，版本、字节数与 SHA-256 严格锁定，清单或哈希不符立即中止）。
   - 企业客户端根据安装目录内的 `enterprise_connection.json` 锁定更新源（免登录检查下载，安装前二次向企业中心确认该推荐版本未被撤下，失败绝不串入公共源）。企业后台离线部署包由 `scripts/package_enterprise.py` 独立构建 Linux `amd64` 镜像并生成 `deployment.json` 与 `SHA256SUMS`。
+  - 管理员上传标准客户端 ZIP 的上限为 `1 GiB`。测试链接由 `web/platform/server/releases.py` 签发，绑定可发布的构建记录，24 小时内有效。测试包通过[独立的安装入口](enterprise/employee-guide.md#更新企业客户端)校验并准备，可重装同版本，不会改动全员推荐版本。
 - **增量准备与独立安装器回滚状态机**：
   1. `core/desktop_update_payload.py` 对比目标 ZIP 清单与本地现存文件，仅解压准备有差异的文件并持久化缓存（重启后自动核验复用；选择同版本本地 ZIP 则逐项校验修复损坏文件）。
   2. 用户点击“重启并更新”后，宿主生成安装事务 ID，保存全部草稿与恢复副本，关闭新任务入口并启动独立安装器窗口。宿主每 `250 ms` 轮询握手，**最多等待 30 秒确认更新窗口就绪**后才退出旧版（超时或用户取消则安全终止准备进程并恢复旧版使用；更新期间重复启动应用会直接唤回已有更新窗口）。
@@ -402,6 +416,7 @@ $env:COWORK_QA_ROOT = $taskRoot
 | 验证领域 | 测试入口 |
 | --- | --- |
 | **文档版本、链接、配图与源码路径** | `scripts/check_docs.py`、`test/test_documentation.py` |
+| **回答草稿、创造模式与应用后台** | `test/test_desktop_reviews.py`、`test/test_desktop_studio.py`、`test/test_desktop_app_backend.py` |
 | **会话运行、账本与子任务可靠性** | `test/test_desktop_service.py`、`test/test_desktop_reconnect.py`、`test/test_runtime_tasks.py`、`test/test_runtime_ledger.py`、`test/test_subagent_reliable_runtime.py` |
 | **草稿恢复、宿主状态与 UI 插件** | `test/test_desktop_upgrade.py`、`desktop/tests/drafts.test.mjs`、`desktop/tests/runtime.test.mjs`、`desktop/tests/host.test.mjs`、`desktop/tests/plugins.test.mjs`、`desktop/tests/plugin-page.test.mjs` |
 | **工作区文件、差异、阅读器与网页** | `test/test_desktop_workbench.py`、`test/test_document_render.py`、`test/test_document_review.py`、`desktop/tests/files.test.mjs`、`desktop/tests/turn-files.test.mjs`、`desktop/tests/pdf-reader.test.mjs`、`desktop/tests/editor-bridge.test.mjs`、`desktop/tests/browser.test.mjs` |

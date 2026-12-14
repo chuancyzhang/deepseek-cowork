@@ -1,12 +1,12 @@
 # DeepSeek Cowork
 
-[中文](README_CN.md) | [English](README.md) | [用户手册](docs/user-guide.md) | [企业版介绍](docs/enterprise/README.md) | [技术文档](docs/technical-design.md)
+[中文](README_CN.md) | [English](README.md) | [文档首页](docs/README.md) | [用户手册](docs/user-guide.md) | [企业版介绍](docs/enterprise/README.md) | [技术文档](docs/technical-design.md)
 
 DeepSeek Cowork 是面向 Windows 的本地桌面 Agent 工作台，把对话提问、项目文件读写、代码与工具执行、专业技能和成果编辑放在同一个窗口里。你只需说明目标、提供资料，就可以边看执行过程边在右侧工作区检查、修改并保存生成的文件。
 
 本项目为个人独立开发项目，与 DeepSeek 官方无隶属关系。
 
-文档适用版本：**5.4.5** · [本版说明](docs/releases/5.4.5.md) · [发布记录](docs/releases/index.md)
+文档适用版本：**5.4.6** · [本版说明](docs/releases/5.4.6.md) · [发布记录](docs/releases/index.md)
 
 ## 核心能力
 
@@ -15,7 +15,7 @@ DeepSeek Cowork 是面向 Windows 的本地桌面 Agent 工作台，把对话提
 - **数据分析、图表与多媒体**：随包内置 Python 数据分析与 Notebook 执行环境，支持对话内 Mermaid 流程图、Visualize 交互图表、HTML/JavaScript 沙箱预览，以及独立配置的图片生成/编辑与视频生成/理解。
 - **资料库与能力扩展**：集中管理本地公共资料与项目资料，支持连接 WeKnora（企业版支持 LDAP 账号联动）、腾讯文档、腾讯乐享；内置常用办公与分析技能，支持从 SkillHub 或本地包安装扩展技能、接入 MCP 服务、切换专家角色，以及使用内置网页或外部 Chrome / Edge 完成浏览器自动化。
 - **定时任务与企业协作**：支持保存常用任务、设置定时计划并在“运行记录”集中查看结果，可通过飞书、钉钉、企业微信、QQ 或微信收发任务与结果；企业版提供部门层级授权、统一分发模型与 Skill/MCP/专家、企业品牌定制（名称与 Logo）、登录有效期配置、团队空间协作及聊天请求合规审计。
-- **个性化与经验积累**：支持多套主题、即时生效的阅读排版与字段级设置搜索，支持创造模式（让 AI 设计界面并在隔离预览中试跑确认）与 [UI SDK](desktop/sdk/README.md) 插件扩展，并跨会话沉淀长期记忆与可复用经验。
+- **从回答到自己的工作台**。把满意的回答生成文件、存为常用任务或做成技能。在[创造模式](docs/user-guide.md#创造模式界面主题与插件)里用自然语言设计应用，试用后再保存。应用可独立使用、关联多个项目，也可按需启用 Python 后台。
 
 ## 开始使用
 
@@ -58,18 +58,12 @@ npm --prefix desktop run package:win
 ## 设计理念
 
 - **Everything is Tool**：所有可执行动作统一走 Tool 注册、权限审批、执行记录与结果回传；Skill 组织工作方法与参考资源，专家组合角色提示词与可用能力。
-- **AI 可设计界面**：无论是调整主题还是通过创造模式与 [UI SDK](desktop/sdk/README.md) 定制工作台，都会先在示例环境中隔离试跑，确认无误后再应用，后台任务与未保存草稿不受影响。
+- **边用边改**。从一次任务开始，先用示例试一版，再决定保留哪些做法、界面和主题。详见[创造模式设计理念](docs/creation-mode.md)。
 - **经验系统而非微调**：完整历史保留真实过程，长期记忆沉淀跨会话事实，经验记录已验证的可复用做法，Skill 固化成套专业流程。
 
 ## 文档导航
 
-| 你想了解什么 | 推荐入口 |
-| --- | --- |
-| 日常任务操作、功能配置与问题排查 | [用户手册](docs/user-guide.md) |
-| 企业版角色分工、权限分配、审计与客户端更新 | [企业版介绍](docs/enterprise/README.md) |
-| 部署运维与管理企业后台 | [部署指南](docs/enterprise/deployment.md) · [管理员指南](docs/enterprise/admin-guide.md) |
-| 系统架构、Skill / 插件开发、测试与打包发布 | [技术文档](docs/technical-design.md) · [UI SDK](desktop/sdk/README.md) |
-| 历次版本功能演进 | [发布记录](docs/releases/index.md) |
+[文档首页](docs/README.md)按任务和角色整理了所有指南。也可以直接进入[日常操作](docs/user-guide.md)、[企业员工指南](docs/enterprise/employee-guide.md)、[管理员指南](docs/enterprise/admin-guide.md)、[部署指南](docs/enterprise/deployment.md)或 [UI SDK](desktop/sdk/README.md)。
 
 ## 许可证
 

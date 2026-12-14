@@ -1,12 +1,12 @@
 # DeepSeek Cowork
 
-[中文](README_CN.md) | [English](README.md) | [User guide](docs/user-guide.md) | [Enterprise overview](docs/enterprise/README.md) | [Technical guide](docs/technical-design.md)
+[中文](README_CN.md) | [English](README.md) | [Documentation](docs/README.md) | [User guide](docs/user-guide.md) | [Enterprise overview](docs/enterprise/README.md) | [Technical guide](docs/technical-design.md)
 
 DeepSeek Cowork is a local Windows desktop agent workspace that brings conversations, project files, code and tool execution, specialized skills, and deliverable editing into one window. State your goal, attach source files, follow each step live, and review or edit the resulting files right beside the chat.
 
 This is an independent personal project, unaffiliated with DeepSeek.
 
-Documented version: **5.4.5** · [Version notes](docs/releases/5.4.5.md) · [Release history](docs/releases/index.md)
+Documented version: **5.4.6** · [Version notes](docs/releases/5.4.6.md) · [Release history](docs/releases/index.md)
 
 ## Key capabilities
 
@@ -15,7 +15,7 @@ Documented version: **5.4.5** · [Version notes](docs/releases/5.4.5.md) · [Rel
 - **Data analysis, charts, and media**: run data analysis and Jupyter notebooks with bundled Python libraries, render Mermaid diagrams, interactive Visualize views, and sandboxed HTML/JavaScript previews, and configure dedicated models for image and video generation or video understanding.
 - **Knowledge libraries and extensibility**: organize public and project files locally, connect WeKnora (with LDAP single-login integration in the enterprise edition), Tencent Docs, and Lexiang, install Skills from SkillHub or local packages, connect MCP servers, switch conversation experts, and automate either the built-in browser or an external Chrome / Edge browser.
 - **Schedules and enterprise collaboration**: save recurring tasks with schedules and review execution results in centralized Run History, connect Feishu, DingTalk, WeCom, QQ, or WeChat for remote triggers and result delivery, and use the enterprise edition for department-based access control, shared Skills/MCP/experts, custom enterprise branding (name and logo), configurable login lifetimes, team spaces, and chat-request compliance auditing.
-- **Personalization and experience**: customize themes, instant reading typography, and field-level settings search, design and test workspace changes safely in Creation Mode or via the [UI SDK](desktop/sdk/README.md), and accumulate long-term memory and reusable experience across sessions.
+- **From a reply to a workspace of your own**. Turn a reply into a file, reusable task, or Skill. In [Creation Mode](docs/user-guide.md#创造模式界面主题与插件), describe an app, try the preview, and save it when it works for you. Use it on its own or across projects, with an optional Python backend.
 
 ## Get started
 
@@ -58,20 +58,12 @@ Packaging outputs the runnable directory, `cowork-desktop-vVERSION-windows-x64.z
 ## Design principles
 
 - **Everything is Tool**: executable actions share one tool registration, authorization, execution, and result pipeline; Skills package workflows and references, while experts combine roles with selected capabilities.
-- **AI-designed UI**: declarative themes, Creation Mode candidates, and [UI SDK](desktop/sdk/README.md) plugins are tested in isolated previews before you apply them, keeping active runs and unsaved drafts intact.
+- **Design as you work**. Start with a real task, try changes with sample data, and decide which workflows, layouts, and themes to keep. See [the thinking behind Creation Mode](docs/creation-mode.md).
 - **Experience over fine-tuning**: chat history preserves the exact process, long-term memory stores durable facts, experience records proven methods, and Skills turn recurring workflows into reusable assets.
 
 ## Documentation
 
-| Goal | Entry point |
-| --- | --- |
-| Complete daily tasks, configure services, and troubleshoot | [User guide](docs/user-guide.md) |
-| Understand enterprise roles, permissions, auditing, and updates | [Enterprise overview](docs/enterprise/README.md) |
-| Deploy and administer the enterprise server | [Deployment guide](docs/enterprise/deployment.md) · [Administrator guide](docs/enterprise/admin-guide.md) |
-| Understand architecture, build Skills/plugins, test, and package | [Technical guide](docs/technical-design.md) · [UI SDK](desktop/sdk/README.md) |
-| Review version-by-version changes | [Release history](docs/releases/index.md) |
-
-Detailed guides are maintained in Chinese.
+The [documentation hub](docs/README.md) organizes the Chinese guides by task and role. Jump to the [user guide](docs/user-guide.md), [employee guide](docs/enterprise/employee-guide.md), [administrator guide](docs/enterprise/admin-guide.md), [deployment guide](docs/enterprise/deployment.md), or [UI SDK](desktop/sdk/README.md).
 
 ## License
 

@@ -575,18 +575,32 @@ class KnowledgeService:
                 if following and {str(x.get("id")) for x in following} <= {str(x.get("id")) for x in files}:
                     raise KnowledgeError("invalid_response", "资料服务返回了重复页，请检查服务分页配置。")
                 more = bool(following)
+
+        def folder_path(node):
+            path = node.get("path") if isinstance(node, dict) else None
+            if not isinstance(path, str) or not path.strip():
+                log.warning("knowledge_children failed kb=%s page=%s reason=invalid_folder_path", kb_id, page)
+                raise KnowledgeError("invalid_response", "WeKnora 返回的文件夹缺少有效路径，请刷新或在原平台核对。")
+            return path
+
         folders = self.folders(scope, kb_id).get("folders", []) if page == 1 else []
         if folders and parent:
             pending = list(folders)
             folders = []
             while pending:
                 folder = pending.pop()
-                if folder.get("path") == parent:
+                if folder_path(folder) == parent:
                     folders = folder.get("children") or []
                     break
                 pending.extend(folder.get("children") or [])
-        items = [{**item, "is_folder": True} for item in folders] + files
-        log.info("knowledge_children kb=%s page=%s count=%s has_more=%s", kb_id, page, len(files), more)
+        items = []
+        for folder in folders:
+            # WeKnora identifies folders by full path, even when id is present but empty.
+            path = folder_path(folder)
+            items.append({**folder, "is_folder": True, "item_id": path, "folder_path": path})
+        items.extend(files)
+        log.info("knowledge_children kb=%s page=%s count=%s folders=%s has_more=%s",
+                 kb_id, page, len(files), len(folders), more)
         return {"items": items, "has_more": more, "total": total}
 
     def manual_document(self, scope, collection, item, cancelled=None):

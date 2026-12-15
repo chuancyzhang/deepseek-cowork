@@ -153,6 +153,29 @@ class KnowledgeLibraryTests(unittest.TestCase):
         self.transport.fail_status = 403
         self.assertCode("forbidden", lambda: self.service.preview_html(self.scope, "doc-a"))
 
+    def test_folder_identity_uses_full_path_and_keeps_direct_files(self):
+        parent = "项目交付"
+        paths = [f"{parent}/阶段{number}" for number in "一二三四"]
+        children = [{"name": path.split("/")[-1], "path": path} for path in paths]
+        children[0]["id"] = ""
+        tree = {"folders": [{"name": parent, "path": parent, "children": children}]}
+        files = [{"id": f"doc-{i}", "folder_path": parent} for i in range(3)]
+        with patch.object(self.service, "folders", return_value=tree), \
+                patch.object(self.service, "files", return_value={"data": files, "total": 3}) as fetch:
+            result = self.service.children(self.scope, "kb-a", parent)
+        fetch.assert_called_once_with(self.scope, "kb-a", 1, parent)
+        folders = [item for item in result["items"] if item.get("is_folder")]
+        self.assertEqual([item.get("item_id") for item in folders], paths)
+        self.assertEqual([item.get("folder_path") for item in folders], paths)
+        self.assertEqual(result["items"][4:], files)
+        self.assertEqual(result["total"], 3)
+        self.assertFalse(result["has_more"])
+
+    def test_folder_without_valid_path_is_rejected(self):
+        for node in ({"id": "folder"}, {"path": ""}, {"path": "  "}, {"path": 123}, None):
+            with self.subTest(node=node), patch.object(self.service, "folders", return_value={"folders": [node]}):
+                self.assertCode("invalid_response", lambda: self.service.children(self.scope, "kb-a"))
+
     def test_password_not_saved_and_tokens_encrypted(self):
         with open(self.store.path, "rb") as stream:
             content = stream.read()
@@ -840,7 +863,7 @@ def test_file_pages_use_total_and_do_not_repeat_folders():
     service=KnowledgeService.__new__(KnowledgeService)
     page=[{'id':str(i)} for i in range(30)]
     service.files=Mock(return_value={'data':page,'total':30})
-    service.folders=Mock(return_value={'folders':[{'id':'folder'}]})
+    service.folders=Mock(return_value={'folders':[{'name':'folder','path':'folder'}]})
     result=service.children({},'kb')
     assert not result['has_more'] and len(result['items'])==31
     service.files.assert_called_once()

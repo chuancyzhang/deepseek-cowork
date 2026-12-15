@@ -33,7 +33,17 @@ Backend.prototype.call=async function(method,p={}){
       if(p.parent==='text')return [[{id:'child',title:'协作流程',knowledge_base_id:p.collection,url}],false];
       files[1].has_children=true;
     }
-    return p.source==='weknora'?{items:files,has_more:false,total:2}:[files,false];
+    if(p.source==='weknora'){
+      const names=!p.parent?['项目交付']:p.parent==='项目交付'?['阶段一','阶段二','阶段三','阶段四']:[];
+      const folders=names.map(name=>{
+        const path=p.parent?p.parent+'/'+name:name;
+        return {name,path,item_id:path,folder_path:path,is_folder:true,knowledge_base_id:p.collection,url};
+      });
+      const documents=!p.parent?files:p.parent==='项目交付'?['项目概览.pdf','交付清单.xlsx','验收说明.docx'].map((title,i)=>
+        ({id:'project-'+i,title,folder_path:p.parent,knowledge_base_id:p.collection,url})):[];
+      return {items:[...folders,...documents],has_more:false,total:documents.length};
+    }
+    return [files,false];
   }
   if(method==='library.references'&&p.source!=='local')return p.items.map(item=>({
     source:p.source, connection_id:'fixture', user_id:'fixture', tenant_id:'fixture',
@@ -235,6 +245,24 @@ async function run(){
   await until('document.querySelectorAll(".library-row").length===2');
   assert.equal(await read('Boolean(document.querySelector(".library-load-more"))'),false);
   await snapshot('library-shared');
+  await click('团队资料','.library-list-view');
+  await open('项目交付');
+  await until('Boolean('+fileButton('阶段一')+')');
+  const projectRows='[...document.querySelectorAll(".library-list-view .library-item-name")].map(el=>el.textContent)';
+  const expected=['阶段一','阶段二','阶段三','阶段四','项目概览.pdf','交付清单.xlsx','验收说明.docx'];
+  assert.deepEqual(await read(projectRows),expected);
+  await snapshot('library-folders');
+  await click('刷新资料');
+  await open('阶段一');
+  await until('document.querySelector(".library-breadcrumb h2")?.textContent==="阶段一"');
+  assert.equal(libraryRequests.at(-1).parent,'项目交付/阶段一');
+  await click('最近','.library-spaces');
+  await click('阶段一','.library-recent-list');
+  await until('document.querySelector(".library-breadcrumb h2")?.textContent==="阶段一"');
+  assert.equal(libraryRequests.at(-1).parent,'项目交付/阶段一');
+  await click('返回上一级');
+  await until('document.querySelector(".library-breadcrumb h2")?.textContent==="项目交付"');
+  assert.deepEqual(await read(projectRows),expected);
   await collection('个人资料');
   holdRead=true;
   await open('培训说明.pdf');

@@ -588,6 +588,72 @@ class PlatformTests(unittest.TestCase):
             self.assertIsNone(db.get(ChatAuditRequest, record_id))
             self.assertIsNone(db.scalar(select(AuditEvent).where(AuditEvent.action == "stale.test")))
 
+    def test_chat_audit_distribution_and_export_use_all_matching_metadata(self):
+        from openpyxl import load_workbook
+        from web.platform.server.chat_audit import ChatAuditRequest
+        from web.platform.server.database import AuditEvent
+
+        owner = self.web_login()["member"]["id"]
+        route = "/api/v1/admin/chat-audit"
+        split = int(time.time()) - 3600
+        with self.db.transaction() as db:
+            for i in range(58):
+                db.add(ChatAuditRequest(id=str(i), member_id="other" if i == 57 else owner,
+                    conversation_id=f"project_{i}" if i != 56 else "elsewhere", request_id=f"request-{i}",
+                    model_name="alpha" if i < 52 else "alpha-pro", model_source="enterprise" if i < 52 else "personal",
+                    protocol="chat_completions", captured_us=split * 1_000_000 + i - 50,
+                    expires_at=split + (0 if i == 55 else 86400), omitted=i == 51, parameters={"messages": ["正文"]}))
+        filters = {"member_id": owner, "keyword": "project_", "since": split-1, "until": split+1}
+        result = self.client.get(route+"/distribution", params={**filters, "split_at": [split]})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertCountEqual(result.json()["items"], [
+            {"bucket": 0, "model_source": "enterprise", "model_name": "alpha", "count": 50},
+            {"bucket": 1, "model_source": "enterprise", "model_name": "alpha", "count": 2},
+            {"bucket": 1, "model_source": "personal", "model_name": "alpha-pro", "count": 3}])
+        self.assertEqual(self.client.get(route+"/distribution", params={"split_at": [split, split-1]}).status_code, 400)
+        total = self.client.get(route+"/distribution", params=filters).json()["items"]
+        self.assertEqual(sum(row["count"] for row in total), 55)
+        chosen = {**filters, "since": split, "model_name": "alpha"}
+        page = self.client.get(route, params={**chosen, "limit": 1}).json()
+        self.assertEqual(page["total"], 2)
+        self.assertTrue(page["items"][0]["omitted"])
+        response = self.client.get(route+"/export.xlsx", params={**chosen, "kind": "chats"})
+        with io.BytesIO(response.content) as stream:
+            book = load_workbook(stream, read_only=True)
+            self.assertEqual([row[3] for row in book["聊天请求"].values][1:], ["project_51", "project_50"])
+            self.assertIn(("模型（精确匹配）", "alpha"), list(book["筛选条件"].values))
+            book.close()
+        with self.db.transaction() as db:
+            self.assertIsNone(db.scalar(select(AuditEvent).where(AuditEvent.action == "chat_audit.read")))
+        self.client.post("/api/v1/auth/logout", headers=self.headers())
+        self.assertEqual(self.client.get(route+"/distribution").status_code, 401)
+
+    def test_chat_audit_body_limit_preserves_exact_gateway_size(self):
+        from web.platform.server.security import encode
+        from web.platform.server.chat_audit import MAX_PAYLOAD_BYTES
+
+        owner = self.web_login()["member"]["id"]
+        self.assertEqual(MAX_PAYLOAD_BYTES, self.settings.max_request_bytes)
+        self.assertEqual(MAX_PAYLOAD_BYTES, 32 * 1024 * 1024)
+        payload = {"conversation_id": "large", "request_id": "request-a", "run_id": "run-1",
+                   "protocol": "chat_completions", "model_name": "test-model", "model_source": "enterprise",
+                   "model_id": self.model(owner), "captured_us": time.time_ns() // 1000}
+        body = {"messages": [{"role": "user", "content": ""}]}
+        size = MAX_PAYLOAD_BYTES - len(encode(body).encode("utf-8"))
+        body["messages"][0]["content"] = "字" * (size // 3) + "." * (size % 3)
+        for omitted in (False, True):
+            response = self.client.put("/api/v1/chat-audit/latest", headers=self.headers(),
+                                       json={**payload, "parameters": body})
+            self.assertEqual(response.status_code, 200, response.text)
+            saved = self.client.get("/api/v1/admin/chat-audit/" + response.json()["id"]).json()
+            self.assertEqual(saved["omitted"], omitted)
+            if omitted:
+                self.assertEqual(saved["parameters"], {})
+            else:
+                self.assertTrue(saved["parameters"] == body)
+                payload["captured_us"] += 1
+                body["messages"][0]["content"] += "!"
+
     def test_personal_model_audit_is_opt_in_and_permit_is_scoped(self):
         from unittest.mock import patch
 
@@ -618,6 +684,7 @@ class PlatformTests(unittest.TestCase):
         employee_headers = self.desktop_login("another-user")
         self.assertEqual(self.client.put(latest, headers=employee_headers, json=retained).status_code, 403)
         self.assertEqual(self.client.get("/api/v1/admin/chat-audit", headers=employee_headers).status_code, 403)
+        self.assertEqual(self.client.get("/api/v1/admin/chat-audit/distribution", headers=employee_headers).status_code, 403)
 
     def test_guest_and_login_do_not_upload_history_or_grant_models(self):
         self.assertEqual(self.client.get("/api/v1/platform-info").json()["chat_audit"]["retention_days"], 30)

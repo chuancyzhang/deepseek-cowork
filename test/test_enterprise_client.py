@@ -576,6 +576,28 @@ def test_chat_audit_queue_preserves_actual_latest_and_never_uses_next_identity(t
         assert db.execute("SELECT request_id FROM chat_audit_pending").fetchall() == []
 
 
+def test_chat_audit_measures_sanitized_utf8_before_queueing(tmp_path):
+    from core import enterprise_chat_audit as audit
+
+    store = ready_store(tmp_path)
+    state = store.read(secret=True)
+    store.write({**state, "chat_audit_version": 1}, state["access_token"])
+    provider = SimpleNamespace(enterprise_audit_binding=store.profiles()[0]["enterprise"])
+    worker = SimpleNamespace(is_subagent=False, conversation_id="chat-large", request_id="run-1", run_context={})
+    with patch.object(audit, "EnterpriseStore", return_value=store):
+        capture = audit.ChatAuditCapture(worker, provider, None)
+    assert audit.MAX_BYTES == 32 * 1024 * 1024
+    params = {"model": "test-model", "input": "文字"}
+    limit = len(json.dumps(params, ensure_ascii=False, separators=(",", ":")).encode())
+    with patch.object(audit, "MAX_BYTES", limit), patch.object(audit, "queue", return_value=True) as queue:
+        capture.capture("responses", {**params, "headers": {"Authorization": "secret"}}, "exact")
+        assert queue.call_args.args[-1]["parameters"] == params
+        assert not queue.call_args.args[-1]["omitted"]
+        capture.capture("responses", {**params, "input": "文字!"}, "over")
+        assert queue.call_args.args[-1]["omitted"]
+        assert queue.call_args.args[-1]["parameters"] == {}
+
+
 def test_chat_audit_skips_foreign_tagged_history_without_reverting_to_legacy(tmp_path):
     from types import SimpleNamespace
 

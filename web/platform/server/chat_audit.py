@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -11,7 +12,7 @@ from tempfile import SpooledTemporaryFile
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Query, Request
 from starlette.responses import StreamingResponse
-from sqlalchemy import BigInteger, Boolean, Float, JSON, String, and_, delete, func, or_, select, update
+from sqlalchemy import BigInteger, Boolean, Float, JSON, String, and_, case, delete, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped, mapped_column
@@ -23,7 +24,8 @@ from .security import PlatformError, digest, encode
 RETENTION = 30 * 86400
 EVENT_RETENTION = 90 * 86400
 EXCEL_RECORDS_PER_SHEET = 1_048_575  # Excel reserves one of its 1,048,576 rows for our header.
-MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
+MAX_PAYLOAD_BYTES = 32 * 1024 * 1024
+log = logging.getLogger(__name__)
 IDENTIFIER = re.compile(r"[A-Za-z0-9_.:-]{1,240}")
 PROTOCOLS = {"chat_completions", "responses", "anthropic"}
 SECRET_KEYS = {"authorization", "proxy_authorization", "cookie", "set_cookie", "extra_headers", "headers",
@@ -177,6 +179,8 @@ class ChatAudit:
         parameters = {} if omitted else sanitize(parameters)
         if len(encode(parameters).encode("utf-8")) > MAX_PAYLOAD_BYTES:
             parameters, omitted = {}, True
+        if omitted:
+            log.info("chat_audit.body_omitted request=%s", request_id)
         model = sanitize(model)[:256]
         record_id = digest(encode([self.platform_id, actor, conversation]))
         values = {"request_id": request_id, "model_source": source, "model_name": model, "protocol": protocol,
@@ -204,13 +208,15 @@ class ChatAudit:
                 "protocol": row.protocol, "omitted": row.omitted}
 
     @staticmethod
-    def filters(events, member_id, keyword, since, until):
+    def filters(events, member_id, keyword, since, until, model_name=""):
         if since is not None and until is not None and since >= until:
             raise PlatformError("invalid_audit_range", "结束时间应晚于开始时间。")
         row = AuditEvent if events else ChatAuditRequest
         filters = [row.created_at > time.time() - EVENT_RETENTION] if events else [row.expires_at > time.time()]
         if member_id:
             filters.append(row.member_id == member_id)
+        if model_name and not events:
+            filters.append(row.model_name == model_name)
         if keyword:
             filters.append(row.action.contains(keyword, autoescape=True) if events else or_(
                 row.conversation_id.contains(keyword, autoescape=True), row.model_name.contains(keyword, autoescape=True)))
@@ -220,9 +226,9 @@ class ChatAudit:
             filters.append(row.created_at < until if events else row.captured_us < int(until * 1_000_000))
         return filters
 
-    def list(self, *, member_id, keyword, since, until, offset, limit):
+    def list(self, *, member_id, keyword, since, until, offset, limit, model_name=""):
         row = ChatAuditRequest
-        filters = self.filters(False, member_id, keyword, since, until)
+        filters = self.filters(False, member_id, keyword, since, until, model_name)
         with self.database.transaction() as db:
             total = db.scalar(select(func.count()).select_from(row).where(*filters))
             # Selecting just displayed columns avoids pulling all stored request bodies into the listing.
@@ -231,6 +237,19 @@ class ChatAudit:
                 .outerjoin(Member, row.member_id == Member.id).where(*filters)
                 .order_by(row.captured_us.desc(), row.id).offset(offset).limit(limit)).all()
             return {"total": total, "items": [self.view(item, item.member_name) for item in rows]}
+
+    def distribution(self, member_id, keyword, since, until, split_at):
+        """Group retained metadata at browser-local day boundaries, independent of paging."""
+        row = ChatAuditRequest
+        filters = self.filters(False, member_id, keyword, since, until)
+        if (split_at != sorted(set(split_at)) or any(t <= 0 or t > 9999999999 for t in split_at)):
+            raise PlatformError("invalid_audit_range", "统计时间分组无效，请重新选择时间范围。")
+        bucket = case(*[(row.captured_us < t * 1_000_000, i) for i, t in enumerate(split_at)],
+                      else_=len(split_at)) if split_at else literal(0)
+        grouped = (select(bucket.label("bucket"), row.model_name, row.model_source, func.count().label("count"))
+                   .where(*filters).group_by("bucket", row.model_name, row.model_source))
+        with self.database.transaction() as db:
+            return {"items": [dict(record) for record in db.execute(grouped).mappings()]}
 
     def detail(self, actor, record_id):
         with self.database.transaction() as db:
@@ -252,7 +271,7 @@ class ChatAudit:
                 "outcome": item.outcome, "member_name": name or item.member_id, "created_at": item.created_at}
                 for item, name in rows]}
 
-    def export(self, actor, kind, member_id, keyword, since, until):
+    def export(self, actor, kind, member_id, keyword, since, until, model_name=""):
         from openpyxl import Workbook
         from openpyxl.cell import WriteOnlyCell
         from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
@@ -262,7 +281,7 @@ class ChatAudit:
         if not events and kind != "chats":
             raise PlatformError("invalid_export", "请选择聊天请求或平台操作。")
         row = AuditEvent if events else ChatAuditRequest
-        filters = self.filters(events, member_id, keyword, since, until)
+        filters = self.filters(events, member_id, keyword, since, until, model_name)
         stamp = row.created_at if events else row.captured_us
         cols = [row.action, row.target, row.outcome] if events else [
             row.conversation_id, row.model_name, row.model_source, row.protocol, row.omitted]
@@ -299,6 +318,8 @@ class ChatAudit:
                     count += 1
                 notes = book.create_sheet("筛选条件")
                 member = db.get(Member, member_id) if member_id else None
+                if model_name and not events:
+                    append(notes, ["模型（精确匹配）", model_name])
                 for key, value in [("人员", member.name if member else member_id or "全部人员"), ("关键词", keyword),
                                    ("开始时间（北京时间）", local_date(since) if since is not None else "不限"),
                                    ("截止时间（不含，北京时间）", local_date(until) if until is not None else "不限"),
@@ -342,9 +363,17 @@ def chat_audit_router(audit, principal, read_json, team_spaces, capabilities):
     @router.get("/admin/chat-audit")
     def list_requests(request: Request, member_id: str = Query("", max_length=32), keyword: str = Query("", max_length=240),
                       since: float | None = Query(None, ge=0, le=9999999999), until: float | None = Query(None, ge=0, le=9999999999),
-                      offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
+                      offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100), model_name: str = Query("", max_length=256)):
         principal(request, admin=True)
-        return audit.list(member_id=member_id, keyword=keyword, since=since, until=until, offset=offset, limit=limit)
+        return audit.list(member_id=member_id, keyword=keyword, since=since, until=until, offset=offset, limit=limit,
+                          model_name=model_name)
+
+    @router.get("/admin/chat-audit/distribution")
+    def distribution(request: Request, member_id: str = Query("", max_length=32), keyword: str = Query("", max_length=240),
+                     since: float | None = Query(None, ge=0, le=9999999999), until: float | None = Query(None, ge=0, le=9999999999),
+                     split_at: list[int] = Query(default=[], max_length=30)):
+        principal(request, admin=True)
+        return audit.distribution(member_id, keyword, since, until, split_at)
 
     @router.get("/admin/chat-audit/events")
     def list_events(request: Request, member_id: str = Query("", max_length=32), keyword: str = Query("", max_length=80),
@@ -355,9 +384,10 @@ def chat_audit_router(audit, principal, read_json, team_spaces, capabilities):
 
     @router.get("/admin/chat-audit/export.xlsx")
     def export(request: Request, kind: str, member_id: str = Query("", max_length=32), keyword: str = Query("", max_length=240),
-               since: float | None = Query(None, ge=0, le=9999999999), until: float | None = Query(None, ge=0, le=9999999999)):
+               since: float | None = Query(None, ge=0, le=9999999999), until: float | None = Query(None, ge=0, le=9999999999),
+               model_name: str = Query("", max_length=256)):
         actor = principal(request, admin=True)
-        return audit.export(actor["id"], kind, member_id, keyword, since, until)
+        return audit.export(actor["id"], kind, member_id, keyword, since, until, model_name)
 
     @router.get("/admin/chat-audit/{record_id}")
     def read_request(request: Request, record_id: str):

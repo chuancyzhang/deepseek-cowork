@@ -15,7 +15,7 @@ from core.enterprise_client import EnterpriseStore
 
 log = logging.getLogger(__name__)
 RETENTION = 30 * 86400
-MAX_BYTES = 4 * 1024 * 1024
+MAX_BYTES = 32 * 1024 * 1024
 MAX_PENDING = 64
 RETRY_DELAYS = (3, 15, 60, 180)
 _workers_lock = threading.Lock()
@@ -94,7 +94,8 @@ def contains_foreign_history(messages, identity):
 def request(state, method, path, payload=None):
     url = state["connection"]["platform_url"] + "/api/v1" + path
     loopback = urlsplit(url).hostname in {"localhost", "127.0.0.1", "::1"}
-    with httpx.Client(timeout=5, follow_redirects=False, trust_env=not loopback) as client:
+    timeout = httpx.Timeout(5, write=60, read=30) if path == "/chat-audit/latest" else 5
+    with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=not loopback) as client:
         return client.request(method, url, json=payload, headers={"Authorization": "Bearer " + state["access_token"]})
 
 
@@ -301,6 +302,8 @@ class ChatAuditCapture:
         secrets = (self.secret, getattr(self.worker, "api_key", ""), profile.get("api_key"))
         safe = sanitize_request(params, secrets)
         omitted = len(json.dumps(safe, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")) > MAX_BYTES
+        if omitted:
+            log.info("enterprise.chat_audit_body_omitted request=%s limit_bytes=%d", attempt_id, MAX_BYTES)
         captured_us = time.time_ns() // 1_000
         payload = {"conversation_id": self.worker.conversation_id, "run_id": self.worker.request_id,
                    "request_id": attempt_id, "captured_us": captured_us, "protocol": protocol,

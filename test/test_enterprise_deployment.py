@@ -35,6 +35,9 @@ with TestClient(create_app(), base_url='http://localhost:8789') as client:
     assert client.get('/api/v1/client-releases/recommended?app_layout=qt').status_code == 410
     assert 'platform.js' in client.get('/app').text
     assert client.get('/assets/platform.css').status_code == 200
+    for asset in ('audit.js', 'audit.css'):
+        assert '/assets/' + asset in client.get('/app').text
+        assert client.get('/assets/' + asset).status_code == 200
 print('STANDALONE_PLATFORM_OK')
 """
     started = subprocess.run([sys.executable, "-c", code], cwd=deployment, env=env,

@@ -367,7 +367,7 @@ else {
           await backend.call('file.release_native', {lease:file.payload.native_lease});
           throw new Error('页面已重新载入，请重新打开预览。');
         }
-        return fileHost.register(file);
+        return fileHost.register(file, method !== 'library.edit_open');
       }
       if (method === 'project.open_folder') {
         const folder = await backend.call('project.folder', params);
@@ -440,7 +440,8 @@ else {
         const filters = params.kind === 'skill' ? [{ name: '技能包', extensions: ['zip'] }]
           : params.kind === 'board' ? [{ name: '表格', extensions: ['csv','tsv','xlsx'] }]
           : params.kind === 'theme' ? [{ name: '主题', extensions: ['cowork-theme', 'json'] }] : [];
-        const result = await dialog.showOpenDialog(window, { title: '选择文件', filters, properties: params.kind === 'files' ? ['openFile','multiSelections'] : ['openFile'] });
+        const result = await dialog.showOpenDialog(window, { title: params.kind === 'folder' ? '选择要上传的文件夹' : '选择文件',
+          filters, properties: params.kind === 'folder' ? ['openDirectory'] : params.kind === 'files' ? ['openFile','multiSelections'] : ['openFile'] });
         return params.kind === 'files' ? (result.canceled ? [] : result.filePaths) : result.canceled ? null : result.filePaths[0];
       }
       if (method === 'dialog.save') {

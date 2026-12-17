@@ -7,6 +7,25 @@ import './pdf-reader.css';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 const resources = new URL(/* @vite-ignore */ '../pdfjs/', import.meta.url).href;
+function openPdf(url:string) {
+  return getDocument({url, cMapUrl:resources+'cmaps/', cMapPacked:true,
+    standardFontDataUrl:resources+'standard_fonts/', wasmUrl:resources+'wasm/', iccUrl:resources+'iccs/',
+    enableXfa:false, disableWorkerRendering:true});
+}
+
+export async function pdfCover(url:string) {
+  const task=openPdf(url);
+  task.onPassword=()=>{void task.destroy();};
+  try {
+    const doc=await task.promise, page=await doc.getPage(1);
+    const base=page.getViewport({scale:1}), viewport=page.getViewport({scale:600/Math.max(base.width,base.height)});
+    const canvas=document.createElement('canvas');
+    canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
+    await page.render({canvas,viewport}).promise;
+    return canvas.toDataURL('image/jpeg',.84);
+  } finally {await task.destroy();}
+}
+
 type ReadingPosition = {page:number; zoom:string; thumbnails:boolean; brightness:number; mode?:'continuous'|'single'; x?:number; y?:number};
 type PageSize = {width:number;height:number};
 type ViewportActions = {go:(page:number)=>void;zoom:(value:string)=>void;zoomBy:(factor:number)=>void};
@@ -24,9 +43,7 @@ export default function PdfReader({url, identity, name, footer}: {url:string; id
   useEffect(() => {
     let active = true;
     setFailure(''); setMatches([]);
-    const task = getDocument({url, cMapUrl:resources+'cmaps/', cMapPacked:true,
-      standardFontDataUrl:resources+'standard_fonts/', wasmUrl:resources+'wasm/', iccUrl:resources+'iccs/',
-      enableXfa:false, disableWorkerRendering:true});
+    const task = openPdf(url);
     task.onPassword = () => {if(active)setFailure('此 PDF 需要密码，请用本机应用打开后导出未加密副本。'); void task.destroy();};
     console.info('pdf_reader_load_started',{identity});
     void task.promise.then(async value => {

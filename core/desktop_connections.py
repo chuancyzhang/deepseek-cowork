@@ -15,6 +15,9 @@ class Connections:
         "library.logout", "library.catalog", "library.children", "library.search", "library.read", "library.read_result", "library.reference", "library.references",
         "library.upload", "library.uploads", "library.check_upload", "library.tenant", "library.import", "library.mkdir", "library.folder",
         "library.rename", "library.trash", "library.trash_list", "library.restore", "library.locate",
+        "library.kb_options", "library.kb_create", "library.kb_update", "library.kb_delete", "library.kb_move",
+        "library.kb_remove", "library.wiki_list", "library.wiki_read", "library.scan_upload", "library.upload_batch",
+        "library.compose", "library.cover",
         "library.create_file", "library.paste", "library.edit_open", "library.edit_save", "library.create_manual",
         "enterprise.status", "enterprise.capabilities", "enterprise.capabilityCredential", "enterprise.bind", "enterprise.providers", "enterprise.login", "enterprise.refresh", "enterprise.sync_models", "enterprise.logout",
         "team.list", "team.detail", "team.collection", "team.object", "team.execute", "team.upload", "team.download", "team.conversation"})
@@ -94,6 +97,16 @@ class Connections:
                 return {"active": self.library.source, "weknora_account": self.enterprise.store.weknora_account() or None,
                         "sources": {name: provider.snapshot() for name, provider in self.library.providers.items()}}
             source = p.get("source") or self.library.source
+            if action == "compose":
+                from core.desktop_home import selected_profile
+                from core.library_preview import compose
+                profile = selected_profile(self.s, None)
+                provider = None if source == "local" else self.library.provider(source)
+                scope = provider.snapshot() if provider else None
+                if provider and (not scope or scope.get("unavailable") or scope.get("generation") != p.get("generation")):
+                    raise ValueError("资料账号已改变，请重新选择。")
+                return self.s.jobs.submit("AI 整理资料", lambda cancelled, progress: compose(
+                    self.local, provider, scope, p, profile, cancelled, progress))
             entries = p["items"] if action == "references" else [p]
             if not isinstance(entries, list) or not entries or any(not isinstance(item, dict) for item in entries):
                 raise ValueError("请选择可引用的资料。")
@@ -127,6 +140,9 @@ class Connections:
                     return self.s.jobs.submit("添加公共资料", lambda cancelled, progress: self.local.import_files(p, cancelled, progress))
                 if action in {"children", "search"}:
                     return self.s.jobs.submit("读取本地资料", lambda cancelled, progress: self.local.files(p, cancelled, progress))
+                if action == "cover":
+                    from core.library_preview import local_cover
+                    return local_cover(self.local, p)
                 if action == "read":
                     return self.local.read(p)
                 if action in {"reference", "references"}:
@@ -138,7 +154,10 @@ class Connections:
                 self.library.select_source(source)
                 return {"saved": True}
             if action == "uploads":
-                return self.library.store.uploads()
+                from core.knowledge_library import same_identity
+                identity = provider.snapshot()
+                return [task for task in self.library.store.uploads() if identity and not identity.get("unavailable")
+                        and task.get("source", "weknora") == source and same_identity(identity, task["scope"])]
             if action == "authorize":
                 return {"url": provider.start_authorization()}
             if action in {"login", "confirm", "logout", "tenant"}:
@@ -167,6 +186,8 @@ class Connections:
             scope = provider.snapshot()
             if not scope or scope.get("unavailable"):
                 raise ValueError("请先连接此资料来源。已选择的资料仍保留。")
+            if "generation" in p and scope.get("generation") != p["generation"]:
+                raise ValueError("资料库连接已更改，请重新选择。")
             if action == "read_result":
                 from core.knowledge_library import same_identity
                 job = self.s.jobs.get(str(p["job_id"]))
@@ -187,6 +208,14 @@ class Connections:
                     self.library.store.visit(ref)
                 return refs[0] if action == "reference" else refs
             def operation(cancelled, progress):
+                if source == "weknora":
+                    from core.library_management import manage, scan_upload, submit_files
+                    if action.startswith(("kb_", "wiki_")):
+                        return manage(provider, scope, action, p, cancelled)
+                    if action == "scan_upload":
+                        return scan_upload(p["paths"], cancelled, progress)
+                    if action == "upload_batch":
+                        return submit_files(provider, scope, p, cancelled, progress)
                 if action == "catalog":
                     if source != "weknora" and p.get("refresh"):
                         provider.clear_cache()
@@ -237,7 +266,10 @@ class Connections:
                         raise ValueError("上传任务不属于当前资料来源。")
                     return provider.check_upload(task)
                 raise ValueError("不支持的资料操作。")
-            label = "上传资料" if action == "upload" else "保存资料" if action in {"create_manual", "edit_save"} else "读取资料"
+            label = {"kb_create": "新建知识库", "kb_delete": "删除知识库", "kb_update": "更新知识库",
+                     "kb_move": "移动资料", "kb_remove": "删除资料", "scan_upload": "核对文件",
+                     "upload_batch": "上传资料", "upload": "上传资料", "create_manual": "保存资料",
+                     "edit_save": "保存资料"}.get(action, "读取资料")
             return self.s.jobs.submit(label, operation)
         if method.startswith("enterprise."):
             if action == "sync_models":

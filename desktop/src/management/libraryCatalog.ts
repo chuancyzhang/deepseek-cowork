@@ -9,14 +9,14 @@ const recentKey = 'cowork-library-recent';
 export const libraryIdentity = (account: any) => account && !account.unavailable
   ? JSON.stringify([account.connection_id, account.user_id, account.tenant_id]) : '';
 export const libraryVisitKey = (visit: LibraryVisit) => JSON.stringify([visit.source, visit.identity, visit.collection, visit.item.id]);
-export function loadLibraryVisits(): LibraryVisit[] {
+export function loadLibraryVisits(favorites=false): LibraryVisit[] {
   try {
-    const value = JSON.parse(localStorage.getItem(recentKey) || '[]');
+    const value = JSON.parse(localStorage.getItem(favorites?'cowork-library-favorites':recentKey) || '[]');
     return Array.isArray(value) ? value.filter(visit => typeof visit?.item?.id === 'string' && Array.isArray(visit.parents)) : [];
   } catch {return [];}
 }
-export function saveLibraryVisits(visits: LibraryVisit[]) {
-  localStorage.setItem(recentKey, JSON.stringify(visits));
+export function saveLibraryVisits(visits: LibraryVisit[],favorites=false) {
+  localStorage.setItem(favorites?'cowork-library-favorites':recentKey, JSON.stringify(visits));
   return visits;
 }
 export const libraryItemId = (item: any) => String(item.item_id ?? item.id ?? item.knowledge_id ?? item.folder_path ?? '');

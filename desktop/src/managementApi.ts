@@ -5,7 +5,7 @@ export async function operation(method: string, params?: any, progress?: (job: a
   signal?.throwIfAborted();
   const accept = (value: any) => {
     if (signal?.aborted) {
-      if (value?.payload?.native_snapshot) void rpc('file.release_preview', {url:value.payload.url})
+      if (value?.payload?.native_snapshot || method==='library.read'&&value?.payload?.url) void rpc('file.release_preview', {url:value.payload.url})
         .catch(error => console.warn('native_preview_release_failed', error.message));
       signal.throwIfAborted();
     }

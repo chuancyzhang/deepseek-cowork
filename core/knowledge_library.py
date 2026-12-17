@@ -333,6 +333,8 @@ class KnowledgeService:
                                        "无法连接 WeKnora，请检查服务和网络。" if readonly else "请求结果未确认，请核对远端记录后再操作。")
             else:
                 if 200 <= response.status_code < 300:
+                    if response.status_code == 204 and method == "DELETE":
+                        return {"success": True}
                     if raw_preview:
                         content = response.content
                         if len(content) > preview_limit:
@@ -736,7 +738,7 @@ class KnowledgeService:
                 "chunks": response_data(chunks), "page": page, "page_size": size,
                 "url": scope["base_url"] + "/platform/knowledge-bases/" + segment(kb_id)}
 
-    def upload(self, scope, path, kb_id, folder=""):
+    def upload(self, scope, path, kb_id, folder="", *, expected_digest=None):
         self._identity(scope, self.store.connection())
         folder = folder.replace("\\", "/").strip("/")
         if any(part in (".", "..", "") for part in folder.split("/")) and folder:
@@ -746,6 +748,8 @@ class KnowledgeService:
         with open(path, "rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
+        if expected_digest is not None and digest.hexdigest() != expected_digest:
+            raise KnowledgeError("changed_file", "文件已改变，请重新选择并核对。")
         fingerprint = hashlib.sha256(json.dumps([scope["connection_id"], scope["user_id"], scope["tenant_id"], kb_id, folder, digest.hexdigest()]).encode()).hexdigest()
         task = {"id": uuid.uuid4().hex, "fingerprint": fingerprint, "scope": scope, "path": path,
                 "kb_id": kb_id, "folder": folder, "status": "uploading", "knowledge_id": "", "error": ""}

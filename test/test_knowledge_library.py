@@ -279,6 +279,99 @@ class KnowledgeLibraryTests(unittest.TestCase):
         self.assertEqual(self.store.recent(self.scope), [self.ref])
         self.assertEqual(self.store.recent({**self.scope, "tenant_id": "2"}), [])
 
+    def test_knowledge_base_choices_and_identity_safe_delete(self):
+        from core.library_management import manage
+        import threading
+        request = self.service.request
+        calls = []
+
+        def send(scope, method, path, **kwargs):
+            calls.append((method, path, kwargs.get("json")))
+            if path.endswith("/models"):
+                return {"data": [{"id": "e", "type": "Embedding", "parameters": {"api_key": "private"}},
+                                 {"id": "m", "type": "KnowledgeQA", "name": "qa"}]}
+            if path.endswith("knowledge-bases") and method == "POST":
+                return {"data": {"id": "new", **kwargs["json"]}}
+            if path.endswith("/kb-a"):
+                return {"data": {"name": "资料", "indexing_strategy": {"graph_enabled": True},
+                                 "wiki_config": {"content_instructions": "preserve"}}}
+            return request(scope, method, path, **kwargs)
+
+        def act(action, **kwargs):
+            return manage(self.service, self.scope, action, kwargs, threading.Event())
+
+        with patch.object(self.service, "request", side_effect=send):
+            self.assertNotIn("private", json.dumps(act("kb_options")))
+            standard = act("kb_create", name="  研发  ")
+            self.assertEqual(standard["name"], "研发")
+            self.assertEqual(standard["embedding_model_id"], "e")
+            self.assertEqual(standard["summary_model_id"], "m")
+            self.assertEqual(standard["indexing_strategy"], {"vector_enabled": True, "keyword_enabled": True,
+                                                             "wiki_enabled": True, "graph_enabled": False})
+            self.assertTrue(standard["wiki_config"]["auto_generate"])
+            self.assertFalse(standard["question_generation_config"]["enabled"])
+            fast = act("kb_create", name="快速", mode="rag", chunk="heading", parent_child=False)
+            self.assertFalse(fast["indexing_strategy"]["wiki_enabled"])
+            self.assertEqual(fast["chunking_config"]["strategy"], "heading")
+            study = act("kb_create", name="研究", mode="research", count=2, level="focused")
+            self.assertEqual(study["question_generation_config"], {"enabled": True, "question_count": 2})
+            self.assertEqual(study["wiki_config"]["extraction_granularity"], "focused")
+            with self.assertRaises(ValueError):
+                act("kb_delete", collection="kb-b", original="资料")
+            with self.assertRaises(ValueError):
+                act("kb_delete", collection="kb-a", original="旧名称")
+            self.assertFalse(any(method == "DELETE" for method, _, _ in calls))
+            act("kb_update", collection="kb-a", name="新资料", original="资料", wiki=True)
+            config = calls[-1][2]["config"]
+            self.assertTrue(config["indexing_strategy"]["graph_enabled"])
+            self.assertEqual(config["wiki_config"]["content_instructions"], "preserve")
+            act("kb_delete", collection="kb-a", original="资料")
+            self.assertEqual(calls[-1][:2], ("DELETE", "/api/v1/knowledge-bases/kb-a"))
+
+    def test_folder_review_and_partial_upload_preserve_selection(self):
+        import threading
+        from pathlib import Path
+        from core.library_management import scan_upload, submit_files
+        folder = Path(self.temp.name) / "资料" / "会议"
+        folder.mkdir(parents=True)
+        for name, value in [("01.md", "a"), ("02.md", "a"), ("03.md", "b")]:
+            (folder / name).write_text(value)
+        progress = lambda *_: None
+        cancel = threading.Event()
+        reviewed = scan_upload([str(folder.parent)], cancel, progress)["files"]
+        self.assertEqual([item["duplicate"] for item in reviewed], [False, True, False])
+        self.assertEqual(reviewed[0]["folder"], "资料/会议")
+        (folder / "03.md").write_text("changed")
+        result = submit_files(self.service, self.scope, {"collection": "kb-a", "parent": "部门",
+                              "files": [reviewed[0], reviewed[2]]}, cancel, progress)
+        self.assertEqual(result["submitted"][0]["folder"], "部门/资料/会议")
+        self.assertIn("已改变", result["failed"][0]["reason"])
+        posts = [params for method, path, params in self.transport.calls if path.endswith("/file")]
+        self.assertEqual([request["data"]["fileName"] for request in posts], ["部门/资料/会议/01.md"])
+
+    def test_organize_is_scoped_and_never_writes_the_source(self):
+        import threading
+        from pathlib import Path
+        from unittest.mock import Mock
+        from core.library_preview import compose
+        path = Path(self.temp.name) / "note.md"
+        path.write_text("# one", encoding="utf-8")
+        local = Mock()
+        local.checked.return_value = (None, path)
+        params = {"items": [{"collection": "public", "item": str(path), "title": "文档"}],
+                  "instruction": "提炼要点", "source": "local", "draft": "我的草稿"}
+        with patch("core.desktop_home._request", return_value="新草稿") as request:
+            result = compose(local, None, None, params, {}, threading.Event(), lambda *_: None)
+            self.assertEqual(result["text"], "新草稿")
+            self.assertIn("# one", request.call_args.args[1])
+            self.assertIn("我的草稿", request.call_args.args[1])
+            self.assertEqual(path.read_text(), "# one")
+            params["source"] = "weknora"
+            params["items"][0].update(item="doc-a", collection="kb-b")
+            with self.assertRaisesRegex(ValueError, "所属知识库"):
+                compose(None, self.service, self.scope, params, {}, threading.Event(), lambda *_: None)
+            request.assert_called_once()
+
     def test_upload_receipt_and_duplicate_protection(self):
         path = os.path.join(self.temp.name, "report.txt")
         with open(path, "w") as stream:

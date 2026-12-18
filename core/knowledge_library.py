@@ -19,6 +19,17 @@ from .credential_protection import create_credential_protector
 
 log = logging.getLogger(__name__)
 
+# WeKnora v0.9.1 supportedImportFileExtensions. Independent of Cowork's preview formats.
+WEKNORA_IMPORT_EXTENSIONS = frozenset(
+    ".pdf .txt .docx .doc .epub .docm .odt .rtf .html .htm .mhtml .md .markdown .xmind "
+    ".png .jpg .jpeg .gif .bmp .tiff .webp .csv .xlsx .xls .pptx .ppt .json .xlsm .ods "
+    ".pptm .odp .mp3 .wav .m4a .flac .ogg".split()
+)
+
+
+def weknora_import_supported(path):
+    return os.path.splitext(path)[1].lower() in WEKNORA_IMPORT_EXTENSIONS
+
 
 class KnowledgeError(RuntimeError):
     def __init__(self, code, message, status=0):
@@ -744,6 +755,9 @@ class KnowledgeService:
         if any(part in (".", "..", "") for part in folder.split("/")) and folder:
             raise KnowledgeError("invalid_folder", "文件夹路径不能包含空层级、. 或 ..。")
         path = os.path.abspath(path)
+        if not weknora_import_supported(path):
+            log.info("knowledge_upload blocked source=weknora reason=unsupported_file_type")
+            raise KnowledgeError("unsupported_file_type", f"WeKnora 不支持此文件格式，未上传「{os.path.basename(path)}」。")
         digest = hashlib.sha256()
         with open(path, "rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):

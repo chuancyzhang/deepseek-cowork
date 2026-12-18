@@ -26,7 +26,8 @@ Backend.prototype.call=async function(method,p={}){
   if(method==='library.status')return {active:'weknora',weknora_account:{url:'https://library.example',username:'employee'},sources:Object.fromEntries(['weknora','tencent-docs','lexiang'].map(source=>[source,source==='weknora'&&!weknoraConnected?null:{source,user_id:source==='tencent-docs'?tencentAccount:'fixture'}]))};
   if(method==='library.scan_upload'){
     assert.equal(p.paths.length,1);assert.equal(p.collection,'research');
-    return {skipped:[],files:[['产品白皮书.pdf','行业研究/报告'],['访谈提纲.docx','行业研究/走访'],['调研进度表.xlsx','行业研究/走访'],['白皮书副本.pdf','行业研究/报告']].map(([name,folder],n)=>({name,folder,path:path.join(p.paths[0],folder,name),size:42000,digest:'hash',duplicate:n===3}))}
+    if(p.paths[0].endsWith('.YML'))return {skipped:[],unsupported:['配置.YML'],files:[]};
+    return {skipped:[],unsupported:['行业研究/报告/配置.yaml'],files:[['产品白皮书.pdf','行业研究/报告'],['访谈提纲.docx','行业研究/走访'],['调研进度表.xlsx','行业研究/走访'],['白皮书副本.pdf','行业研究/报告']].map(([name,folder],n)=>({name,folder,path:path.join(p.paths[0],folder,name),size:42000,digest:'hash',duplicate:n===3}))}
   }
   if(method==='library.upload_batch'){
     assert.deepEqual(p.files.map(file=>file.name),['产品白皮书.pdf','访谈提纲.docx']);
@@ -284,11 +285,18 @@ async function run(){
   await snapshot('library-gallery');
   const previous=electron.dialog.showOpenDialog;
   electron.dialog.showOpenDialog=async(_window,options)=>{
+    if(options.properties.includes('openFile'))return {canceled:false,filePaths:[path.join(process.env.COWORK_APP_DATA_DIR,'配置.YML')]};
     assert.deepEqual(options.properties,['openDirectory']);return {canceled:false,filePaths:[process.env.COWORK_APP_DATA_DIR]};
   };
   try{
+    await click('添加','.library-heading');await click('上传文件','.library-menu');
+    await until('document.querySelector(".lib-unsupported")?.textContent.includes("配置.YML")');
+    assert.equal(await read('document.querySelectorAll(".panel-scan .form-actions .primary").length'),0);
+    await click('关闭','.library-dialog .form-actions');
+    await until('!document.querySelector(".library-dialog")');
     await click('添加','.library-heading');await click('上传文件夹','.library-menu');
     await until('document.querySelectorAll(".lib-file-check input").length===4');
+    assert.match(await read('document.querySelector(".lib-unsupported").textContent'),/已跳过 1 项.*配置\.yaml.*UTF-8/);
     assert.equal(await read('document.querySelectorAll(".lib-file-check input:checked").length'),3);
     assert.equal(await read('document.querySelectorAll(".lib-file-check input:disabled").length'),1);
     await read('document.querySelectorAll(".lib-file-check input")[2].click()');

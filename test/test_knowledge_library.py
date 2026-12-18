@@ -328,6 +328,46 @@ class KnowledgeLibraryTests(unittest.TestCase):
             act("kb_delete", collection="kb-a", original="资料")
             self.assertEqual(calls[-1][:2], ("DELETE", "/api/v1/knowledge-bases/kb-a"))
 
+    def test_weknora_scan_skips_unsupported_before_hashing_and_deduplication(self):
+        import threading
+        from pathlib import Path
+        from core.library_management import scan_upload, submit_files
+
+        folder = Path(self.temp.name) / "资料" / "配置"
+        folder.mkdir(parents=True)
+        for name in ("01.yaml", "02.YmL", "03.pdf.exe", "README", "使用说明.TXT"):
+            (folder / name).write_text("same", encoding="utf-8")
+        cancel, progress = threading.Event(), lambda *_: None
+        result = scan_upload([str(folder.parent)], cancel, progress)
+        self.assertEqual(result["unsupported"], [
+            "资料/配置/01.yaml", "资料/配置/02.YmL", "资料/配置/03.pdf.exe", "资料/配置/README"])
+        self.assertEqual(result["skipped"], [])
+        self.assertEqual([(f["name"], f["duplicate"]) for f in result["files"]], [("使用说明.TXT", False)])
+        uploaded = submit_files(self.service, self.scope, {"collection": "kb-a", "files": result["files"]}, cancel, progress)
+        self.assertEqual(len(uploaded["submitted"]), 1)
+        self.assertEqual([p["data"]["fileName"] for _, route, p in self.transport.calls if route.endswith("/file")],
+                         ["资料/配置/使用说明.TXT"])
+
+    def test_weknora_unsupported_never_creates_upload_or_sends_file(self):
+        import threading
+        from pathlib import Path
+        from core.library_management import scan_upload, submit_files
+
+        path = Path(self.temp.name) / "config.yaml"
+        path.write_text("key: value", encoding="utf-8")
+        cancel, progress = threading.Event(), lambda *_: None
+        count = len(self.transport.calls)
+        with patch.object(Path, "open", side_effect=AssertionError("unexpected file read")):
+            result = scan_upload([str(path)], cancel, progress)
+        self.assertEqual(result["files"], [])
+        self.assertEqual(result["unsupported"], ["config.yaml"])
+        self.assertCode("unsupported_file_type", lambda: self.service.upload(self.scope, path, "kb-a"))
+        forged = {"name": "report.md", "path": str(path), "folder": "", "digest": "invalid"}
+        failed = submit_files(self.service, self.scope, {"collection": "kb-a", "files": [forged]}, cancel, progress)
+        self.assertIn("不支持", failed["failed"][0]["reason"])
+        self.assertEqual(len(self.transport.calls), count)
+        self.assertEqual(self.store.uploads(), [])
+
     def test_folder_review_and_partial_upload_preserve_selection(self):
         import threading
         from pathlib import Path

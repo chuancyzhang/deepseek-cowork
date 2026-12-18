@@ -27,6 +27,7 @@ export default function LibraryActions({panel,collection,parent,generation,targe
   const [pages,setPages]=useState<any[]>([]),[article,setArticle]=useState<any>(null),[hasMore,setMore]=useState(false);
   const [busy,setBusy]=useState(false),[failure,setFailure]=useState(''),[progress,setProgress]=useState<any>();
   const [target,setTarget]=useState(''),[skipped,setSkipped]=useState<string[]>([]);
+  const [unsupported,setUnsupported]=useState<string[]>([]);
   const alive=useRef(true), active=useRef(false), dirty=useRef(false), committed=useRef<any[]>([]);
   const run=async (fn:()=>Promise<void>)=>{
     if(active.current)return;
@@ -49,7 +50,8 @@ export default function LibraryActions({panel,collection,parent,generation,targe
     }else if(panel.kind==='uploads')setTransfers(await rpc('library.uploads',{source:'weknora'}));
     else if(panel.kind==='wiki')await wikiPage(1);
     else if(panel.kind==='scan'){
-      const {files,skipped}=await call('scan_upload',{paths:panel.paths});
+      const {files,skipped,unsupported=[]}=await call('scan_upload',{paths:panel.paths});
+      setUnsupported(unsupported);
       setFiles(files);setSkipped(skipped);setChecked(files.filter((v:Entry)=>!v.duplicate).map((v:Entry)=>v.path));
     }
     setReady(true);
@@ -139,11 +141,17 @@ export default function LibraryActions({panel,collection,parent,generation,targe
   return shell(<div className="lib-import">
     {folders.length>0&&<nav>{[null,...folders].map(folder=><button disabled={busy} key={folder||''} aria-pressed={group===folder} onClick={()=>setGroup(folder)}><Folder size={16}/>{folder||'全部文件'}</button>)}</nav>}
     <div className="lib-file-check">
-      {ready&&!files.length&&<p className="muted">没有可上传的文件</p>}
+      {unsupported.length>0&&<details className="lib-unsupported" open={unsupported.length<=3}>
+        <summary>WeKnora 不支持这些格式，已跳过 {unsupported.length} 项</summary>
+        {unsupported.map((name,i)=><div key={i}>{name}</div>)}
+        {unsupported.some(name=>/\.ya?ml$/i.test(name))&&<small>可将 YAML 内容另存为 UTF-8 编码的 .txt 或 .md 文件再上传。</small>}
+      </details>}
+      {ready&&!files.length&&!unsupported.length&&<p className="muted">没有可上传的文件</p>}
       {files.length>0&&<button disabled={busy||!available.length} onClick={()=>setChecked(all?checked.filter(v=>!markers.has(v)):[...new Set([...checked,...available])])}>{all?'取消全选':'全选'}</button>}
       {visible.map(f=><label key={f.path} title={f.path}><input type="checkbox" disabled={busy||f.duplicate} checked={chosen.has(f.path)} onChange={e=>setChecked(e.target.checked?[...checked,f.path]:checked.filter(v=>v!==f.path))}/>
         <FileMark item={f}/><span>{f.name}</span><small>{f.duplicate?'重复，已跳过':f.size>=1048576?(f.size/1048576).toFixed(1)+' MB':Math.ceil(f.size/1024)+' KB'}</small></label>)}
       {skipped.length>0&&<p className="muted">跳过 {skipped.length} 个链接或不可用文件</p>}
     </div>
-  </div>,<>{cancel}<button className="primary" disabled={busy||!checked.length} onClick={upload}><CloudUpload size={16}/>上传 {checked.length} 项</button></>);
+  </div>,ready&&!files.length?<button className="secondary" disabled={busy} onClick={()=>void exit()}>关闭</button>:
+    <>{cancel}<button className="primary" disabled={busy||!checked.length} onClick={upload}><CloudUpload size={16}/>上传 {checked.length} 项</button></>);
 }

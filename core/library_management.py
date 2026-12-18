@@ -2,7 +2,7 @@
 import logging
 from pathlib import Path
 
-from core.knowledge_library import KnowledgeError, response_data, rows, segment
+from core.knowledge_library import KnowledgeError, response_data, rows, segment, weknora_import_supported
 
 log = logging.getLogger("desktop.library")
 
@@ -115,12 +115,15 @@ def scan_upload(paths, cancelled, progress):
     from core.desktop_jobs import JobCancelled
     from core.local_library import EXCLUDED
 
-    items, seen, skipped = [], set(), []
+    items, seen, skipped, unsupported = [], set(), [], []
     def add(path, parent):
         if cancelled.is_set():
             raise JobCancelled("已停止扫描。")
         if path.is_symlink() or not path.is_file():
             skipped.append(path.name)
+            return
+        if not weknora_import_supported(path):
+            unsupported.append(f"{parent}/{path.name}" if parent else path.name)
             return
         info = path.stat()
         if len(items) % 25 == 0:
@@ -153,8 +156,8 @@ def scan_upload(paths, cancelled, progress):
             for name in sorted(names):
                 if not name.startswith((".", "~$")):
                     add(parent / name, parent.relative_to(path.parent).as_posix())
-    log.info("library_scan files=%s skipped=%s", len(items), len(skipped))
-    return {"files": items, "skipped": skipped}
+    log.info("library_scan files=%s skipped=%s unsupported=%s", len(items), len(skipped), len(unsupported))
+    return {"files": items, "skipped": skipped, "unsupported": unsupported}
 
 
 def submit_files(provider, scope, p, cancelled, progress):

@@ -190,6 +190,10 @@
 .library-dialog .lib-import {display:flex;max-height:57vh;gap:18px}
 .library-dialog .lib-import nav {width:30%;background:var(--soft);border-radius:9px;padding:6px;overflow:auto}
 .library-dialog .lib-file-check {overflow:auto;flex:1;min-width:0}
+.library-dialog .lib-unsupported {margin:0 0 8px;font-size:13px;overflow-wrap:anywhere}
+.library-dialog .lib-unsupported summary {padding:6px 0;color:var(--warning);cursor:pointer}
+.library-dialog .lib-unsupported div {user-select:text;max-width:100%}
+.library-dialog .lib-unsupported small {display:block;margin-top:4px}
 .library-dialog :is(.lib-file-check,.lib-transfer) small {color:var(--muted);font-size:12px}
 .library-dialog .lib-file-check label span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .library-dialog .lib-wiki {user-select:text}

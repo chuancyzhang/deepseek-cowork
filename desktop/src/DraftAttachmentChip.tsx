@@ -44,7 +44,8 @@ export default function DraftAttachmentChip(props: Props) {
     editor.setSelectionRange(caret, caret);
   }
   return <div className="context-chip"><Paperclip size={13}/>
-    {file.pastedTextLabel ? <>
+    {file.team ? <button type="button" title={file.name+' · 第 '+file.team.version+' 版'} onClick={()=>open(file.path)}>
+      <span>{file.name} · 第 {file.team.version} 版</span></button> : file.pastedTextLabel ? <>
       <button type="button" onClick={() => open(file.path)} title={'查看全文 · ' + file.pastedTextLabel}><span>{file.pastedTextLabel}</span></button>
       <button type="button" className="convert-pasted-text" ref={trigger} onClick={() => void insertText()} disabled={disabled || reading}>{reading ? '读取中…' : '转为正文'}</button>
     </> : <span title={file.path}>{file.name}</span>}

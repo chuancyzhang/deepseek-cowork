@@ -127,7 +127,7 @@ PUBLIC_URL=https://cowork.example.internal
 curl --fail --show-error --silent "$PUBLIC_URL/healthz"
 ```
 
-本版健康检查应返回 `"status":"ok"` 和 `"schema_version":13`。首次部署验收后，将 `$PUBLIC_URL/app` 交给管理员，按[管理员指南](admin-guide.md#初始化与成员管理)完成初始化。
+本版健康检查应返回 `"status":"ok"` 和 `"schema_version":14`。首次部署验收后，将 `$PUBLIC_URL/app` 交给管理员，按[管理员指南](admin-guide.md#初始化与成员管理)完成初始化。
 
 ## 进阶部署方式
 

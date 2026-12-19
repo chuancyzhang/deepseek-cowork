@@ -4,11 +4,11 @@ import {operation} from '../managementApi';
 const size=50;
 type Page<T>={key:string;items:T[];more:boolean;failure?:string;legacy?:boolean};
 
-export function useTeamPage<T>(space:string|undefined,tab:string,revision?:number){
+export function useTeamPage<T>(space:string|undefined,tab:string,revision?:number,options:Record<string,unknown>={}){
   const [page,setPage]=useState<Page<T>>();
   const [cursor,setCursor]=useState({scope:'',index:0});
   const [attempt,retry]=useState(0);
-  const scope=JSON.stringify([space,tab]);
+  const scope=JSON.stringify([space,tab,options]);
   const index=cursor.scope===scope?cursor.index:0;
   const key=JSON.stringify([scope,index,revision,attempt]);
   useEffect(()=>{
@@ -16,7 +16,7 @@ export function useTeamPage<T>(space:string|undefined,tab:string,revision?:numbe
     const ctrl=new AbortController();
     const shares=['methods','shares','skill','mcp'].includes(tab);
     const content_type=tab==='methods'?'method':tab==='shares'?'result':tab;
-    const filters={offset:index*size,limit:size,...(shares?{content_type}:{}),...(shares||tab==='assets'?{state:'active'}:{})};
+    const filters={offset:index*size,limit:size,...(shares?{content_type}:{}),...(shares||tab==='assets'?{state:'active'}:{}),...options};
     operation('team.collection',{space_id:space,collection:shares?'shares':tab,filters},undefined,ctrl.signal)
       .then(result=>{
         if(ctrl.signal.aborted)return;

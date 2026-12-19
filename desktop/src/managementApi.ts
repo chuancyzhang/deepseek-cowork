@@ -5,7 +5,7 @@ export async function operation(method: string, params?: any, progress?: (job: a
   signal?.throwIfAborted();
   const accept = (value: any) => {
     if (signal?.aborted) {
-      if (value?.payload?.native_snapshot || method==='library.read'&&value?.payload?.url) void rpc('file.release_preview', {url:value.payload.url})
+      if (value?.payload?.native_snapshot || ['library.read','team.preview'].includes(method)&&value?.payload?.url) void rpc('file.release_preview', {url:value.payload.url})
         .catch(error => console.warn('native_preview_release_failed', error.message));
       signal.throwIfAborted();
     }
@@ -28,7 +28,9 @@ export async function operation(method: string, params?: any, progress?: (job: a
       progress?.(job);
       if (['completed', 'failed', 'cancelled', 'interrupted'].includes(job.status)) {
         cleanup();
-        if (job.status === 'completed') resolve(method === 'library.read' && job.result?.kind === 'library_preview'
+        if (job.status === 'completed' && method==='team.preview' && job.result?.kind==='library_preview')
+          resolve(rpc('team.read_result',{space_id:params.space_id,job_id:job.id}).then(accept));
+        else if (job.status === 'completed') resolve(method === 'library.read' && job.result?.kind === 'library_preview'
           ? rpc('library.read_result', {source: params.source, job_id: job.id}).then(accept) : job.result);
         else reject(new Error(job.error || job.message || '操作未完成，已有内容已保留。'));
       }

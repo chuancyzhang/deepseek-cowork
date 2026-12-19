@@ -1301,7 +1301,7 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
   </div>;
 }
 
-function LibraryPreview({data,name,scope}:{data:any;name:string;scope:string}) {
+export function LibraryPreview({data,name,scope,page}:{data:any;name:string;scope:string;page?:number}) {
   const kind=data.payload?.preview_kind;
   useEffect(()=>{
     if(!data.payload?.url||data.payload.native_snapshot)return;
@@ -1310,7 +1310,7 @@ function LibraryPreview({data,name,scope}:{data:any;name:string;scope:string}) {
   },[data]);
   if(kind==='office_native')return <NativeOfficePreview key={data.path} file={{...data,id:data.id||data.fingerprint}} scope={scope+':'+data.path} releaseOnUnmount/>;
   if(kind==='external')return <Empty icon={FileText} title="在本机应用中查看这份资料" detail="可以打开原文件，或将它添加到当前对话。"/>;
-  if(kind==='pdf')return <Suspense fallback={<p className="muted" role="status">正在打开阅读器…</p>}><PdfReader url={data.payload.url} identity={scope+':'+data.path} name={name}/></Suspense>;
+  if(kind==='pdf')return <Suspense fallback={<p className="muted" role="status">正在打开阅读器…</p>}><PdfReader url={data.payload.url} identity={scope+':'+data.path} name={name} initialPage={page}/></Suspense>;
   if(kind==='image')return <img className="library-preview-image" alt="资料预览" src={data.payload.url}/>;
   if(kind==='html')return <iframe title="资料预览" sandbox="allow-scripts" src={data.payload.url}/>;
   if(data.html)return <iframe title="资料预览" sandbox="" referrerPolicy="no-referrer" srcDoc={'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: https:; style-src \'unsafe-inline\'">'+data.html}/>;

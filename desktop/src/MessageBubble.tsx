@@ -251,6 +251,10 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, a
     {!!otherFiles.length && <div className="message-files">{otherFiles.map(file => <button key={file.path} title={file.path} onClick={() => onFile(file.path)}><FileText size={14}/>{file.pastedTextLabel || file.name}</button>)}</div>}
     {text && <div className="markdown">{message.role === 'user' ? <UserText text={text} scope={cid + ':' + message.id}/> : text.split(/^::cowork-inline-vis\{file="([a-z0-9][a-z0-9.-]*\.html)"\}\s*$/m).map((part, index) => index % 2 ? <InlineVisualization key={part} cid={cid} file={part}/> : <Markdown key={index} text={part} streaming={message.live} onFile={onFile} files={referencedFiles} previewScope={cid+':'+message.id+':'+index} cid={cid}/>)}</div>}
     {message.role === 'user' && imageFiles.length > 0 && <ImageAttachments cid={cid} files={imageFiles} onOpen={onFile}/>}
+    {message.role==='assistant'&&!!message.meta?.team_sources?.length&&<div className="message-files" aria-label="查阅的团队资料">
+      {message.meta.team_sources.map((ref:any)=><button key={ref.revision_id+':'+(ref.page||0)}
+        onClick={()=>onFile('team-file:'+JSON.stringify(ref))}><FileText size={14}/>{ref.name} · 第 {ref.version} 版{ref.page?' · 第 '+ref.page+' 页':''}</button>)}
+    </div>}
     {changeSummary || <FileSummary references={documents} openFile={onFile}/>}
     </div>
     <div className="message-footer">{message.role !== 'assistant' && <MessageTimestamp createdAt={message.created_at}/>}

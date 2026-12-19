@@ -36,10 +36,18 @@ def weknora_preview(provider, scope, item, data_dir, cancelled, progress):
     progress("正在下载预览文件…")
     kind = capability.preview_kind
     raw = provider.preview_html(scope, item, cancelled.is_set, preview_limit=(100 if kind == "pdf" else 25) * MIB)
+    return remote_preview(raw, name, extension, scope, data_dir, cancelled, progress, "weknora")
+
+
+def remote_preview(raw, name, extension, scope, data_dir, cancelled, progress, source):
     check_cancelled(cancelled)
+    capability = file_capability("preview" + extension)
+    if not capability:
+        raise ValueError("暂不支持预览此文件格式，请下载后查看。")
+    kind = capability.preview_kind
     if kind in {"markdown", "text", "html"}:
         text, *_ = decode_text_bytes(raw)
-        log.info("library_preview_ready source=weknora kind=%s bytes=%s", kind, len(raw))
+        log.info("library_preview_ready source=%s kind=%s bytes=%s", source, kind, len(raw))
         return {"html": text} if kind == "html" else {"text": text, "format": kind}
     # Content-addressed copies are private to the connected identity. Job results
     # contain only paths; FileHost grants a URL after a fresh identity check.
@@ -59,7 +67,7 @@ def weknora_preview(provider, scope, item, data_dir, cancelled, progress):
     if extension in {".docx", ".pptx", ".xls", ".xlsx"}:
         from core.native_office_preview import prepare_native_preview
         progress("正在准备预览…")
-        prepared = prepare_native_preview(path, "library-weknora:" + identity, root=root / "native", include_snapshot=False)
+        prepared = prepare_native_preview(path, "library-" + source + ":" + identity, root=root / "native", include_snapshot=False)
         payload = prepared["payload"]
     elif extension in {".doc", ".ppt"}:
         payload.update(preview_kind="external")
@@ -69,7 +77,7 @@ def weknora_preview(provider, scope, item, data_dir, cancelled, progress):
         from core.native_office_preview import release_native_preview
         release_native_preview(payload['native_lease'])
     check_cancelled(cancelled)
-    log.info("library_preview_ready source=weknora kind=%s bytes=%s", payload["preview_kind"], len(raw))
+    log.info("library_preview_ready source=%s kind=%s bytes=%s", source, payload["preview_kind"], len(raw))
     return {"kind": "library_preview", "scope": scope, "path": str(path), "name": name,
             "fingerprint": digest, "payload": payload}
 
@@ -129,8 +137,8 @@ def _local_text(library, entry, cancelled):
     yield from document_text(path, cancelled)
 
 
-def document_text(path, cancelled):
-    if path.stat().st_size > 25 * 1024 * 1024:
+def document_text(path, cancelled, *, max_bytes=25 * 1024 * 1024):
+    if max_bytes is not None and path.stat().st_size > max_bytes:
         raise ValueError("文件超过 25 MiB，请摘录所需内容后整理。")
     suffix = path.suffix.lower()
     if suffix == ".pdf":

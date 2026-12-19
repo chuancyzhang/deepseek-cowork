@@ -5,7 +5,7 @@ import {useHost} from './host/context';
 import './image-attachments.css';
 
 export function isImageAttachment(file: {name?: string; path: string}) {
-  return /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i.test(file.name || file.path);
+  return !file.path?.startsWith("team-file:") && /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i.test(file.name || file.path);
 }
 
 type ImageFile = {path: string; name: string};

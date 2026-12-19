@@ -360,7 +360,7 @@ else {
         return fileHost.register(file, transient);
       }
       if (['file.save_copy', 'workspace.create', 'file.render_result', 'file.preview'].includes(method)) return fileHost.register(await backend.call(method, params));
-      if (method === 'library.read_result' || (['library.read', 'library.edit_open'].includes(method) && params.source === 'local')) {
+      if (method === 'team.read_result' || method === 'library.read_result' || (['library.read', 'library.edit_open'].includes(method) && params.source === 'local')) {
         const generation = filePreviewGeneration;
         const file = await backend.call(method, params);
         if (file.payload?.native_snapshot && generation !== filePreviewGeneration) {

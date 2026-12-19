@@ -10,7 +10,7 @@ from sqlalchemy import Boolean, Float, Integer, JSON, String, Text, UniqueConstr
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 log = logging.getLogger(__name__)
 
 
@@ -313,6 +313,8 @@ class Database:
                 connection.execute(update(Platform).where(Platform.id == 1).values(schema_version=2))
             elif platform["schema_version"] < 13:
                 Base.metadata.create_all(connection, tables=SPACE_TABLES)
+            if "assets" not in {c["name"] for c in inspect(connection).get_columns("team_space_messages")}:
+                connection.execute(text("ALTER TABLE team_space_messages ADD COLUMN assets JSON NOT NULL DEFAULT '[]'"))
             if "content_type" not in {c["name"] for c in inspect(connection).get_columns("team_space_shares")}:
                 connection.execute(text("ALTER TABLE team_space_shares ADD COLUMN content_type VARCHAR(16) NOT NULL DEFAULT 'result'"))
             if platform and platform["schema_version"] < 11:

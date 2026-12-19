@@ -120,12 +120,12 @@ class TeamSpaces:
             raise PlatformError("employee_required", "请使用有效的企业员工账号进入团队空间。", 403)
         return member
 
-    def access(self, db, space_id, actor, *, lock=False):
+    def access(self, db, space_id, actor, *, lock=False, allow_deleted=False):
         self.employee(db, actor)
         query = select(TeamSpace).where(TeamSpace.id == space_id)
         space = db.scalar(query.with_for_update() if lock else query)
         membership = db.get(SpaceMember, (space_id, actor))
-        if not space or not membership or not membership.active:
+        if not space or not membership or not membership.active or (space.state == "deleted" and not allow_deleted):
             raise PlatformError("space_forbidden", "此空间不存在或你已没有访问权限。", 403)
         return space, membership
 
@@ -183,6 +183,10 @@ class TeamSpaces:
             result.pop("generation", None)
         if isinstance(item, SpaceAssetRevision):
             result.pop("upload_id", None)
+        if isinstance(item, SpaceMessage) and item.assets:
+            result["assets"] = [{**ref, "unavailable": not (
+                (asset := db.get(SpaceAsset, ref["asset_id"])) and asset.state == "active"
+            )} for ref in item.assets]
         if isinstance(item, SpaceComment) and item.state != "active":
             result["body"] = ""
         if isinstance(item, SpaceInvite):
@@ -206,11 +210,13 @@ class TeamSpaces:
             kind=kind, target_kind=target_kind, target_id=target_id, details=details or {}))
         self.database.audit(db, "space." + kind, member_id=actor, target=space.id + ":" + target_id)
 
-    def list(self, actor, *, search="", archived=False, offset=0, limit=50):
+    def list(self, actor, *, search="", archived=False, removed=False, offset=0, limit=50):
         with self.database.transaction() as db:
             self.employee(db, actor)
             query = select(TeamSpace, SpaceMember).join(SpaceMember, SpaceMember.space_id == TeamSpace.id).where(
-                SpaceMember.member_id == actor, SpaceMember.active, TeamSpace.state == ("archived" if archived else "active"))
+                SpaceMember.member_id == actor, SpaceMember.active, TeamSpace.state == ("deleted" if removed else "archived" if archived else "active"))
+            if removed:
+                query = query.where(SpaceMember.role.in_(("admin", "owner")))
             if search:
                 query = query.where(TeamSpace.name.contains(text(search, 200), autoescape=True))
             rows = list(db.execute(query.order_by(TeamSpace.updated_at.desc(), TeamSpace.id).offset(offset).limit(limit + 1)))
@@ -281,7 +287,7 @@ class TeamSpaces:
                 "state": "expired" if i.state == "pending" and i.expires_at <= time.time() else i.state,
                 "revision": i.revision, "expires_at": i.expires_at}
                 for i, s in db.execute(select(SpaceInvite, TeamSpace).join(TeamSpace, TeamSpace.id == SpaceInvite.space_id)
-                    .where(SpaceInvite.recipient_id == actor, SpaceInvite.state == "pending")
+                    .where(SpaceInvite.recipient_id == actor, SpaceInvite.state == "pending", TeamSpace.state != "deleted")
                     .order_by(SpaceInvite.created_at.desc()).limit(100))]}
 
     def collection(self, actor, space_id, collection, *, offset=0, limit=50, search="", after=0,
@@ -300,6 +306,12 @@ class TeamSpaces:
                 query = query.where(cls.content_type == content_type)
             if cls in (SpaceShare, SpaceAsset) and state:
                 query = query.where(cls.state == state)
+            if cls in (SpaceShare, SpaceAsset):
+                query = query.where(cls.state != "purged")
+                if not state and effective_role(db, membership, self.source(db, space_id)) == "viewer":
+                    query = query.where(cls.state == "active")
+                if state == "withdrawn":
+                    self.editor(db, membership)
             if search and hasattr(cls, "name"):
                 query = query.where(cls.name.contains(text(search, 200), autoescape=True))
             elif search and hasattr(cls, "title"):
@@ -334,6 +346,8 @@ class TeamSpaces:
         with self.database.transaction() as db:
             self.access(db, space_id, actor)
             item = self.object(db, kind, object_id, space_id)
+            if kind in ("asset", "share") and item.state == "purged":
+                return {"id": item.id, "state": "purged", "revisions": [], "snapshots": []}
             if kind == "upload" and item.author_id != actor:
                 raise PlatformError("forbidden", "不能读取他人的待发布内容。", 403)
             if kind == "invite":
@@ -351,6 +365,24 @@ class TeamSpaces:
                     SpaceAssetRevision.asset_id == item.id).order_by(SpaceAssetRevision.number.desc()))]
                 result["references"] = self.asset_references(db, space_id, item.id)
             return result
+
+    def message_assets(self, db, space_id, values):
+        if not isinstance(values, list) or len(values) > 100:
+            raise PlatformError("invalid_references", "一次最多引用 100 份资料。")
+        result = []
+        for ref in values:
+            if not isinstance(ref, dict):
+                raise PlatformError("invalid_references", "请选择项目资料。")
+            fields(ref, {"asset_id", "revision_id", "page"})
+            page = ref.get("page")
+            if page is not None and (type(page) is not int or not 1 <= page <= 1000000):
+                raise PlatformError("invalid_page", "资料页码无效。")
+            self.asset_refs(db, space_id, [{k: ref.get(k) for k in ("asset_id", "revision_id")}])
+            asset = db.get(SpaceAsset, ref["asset_id"])
+            revision = db.get(SpaceAssetRevision, ref["revision_id"])
+            result.append({"name": asset.name, "asset_id": asset.id, "revision_id": revision.id,
+                           "version": revision.number, **({"page": page} if page else {})})
+        return result
 
     def target(self, db, space_id, kind, target_id):
         if kind == "space" and target_id == space_id:
@@ -432,7 +464,7 @@ class TeamSpaces:
                 space = db.scalar(select(TeamSpace).where(TeamSpace.id == space_id).with_for_update())
                 membership = None
             else:
-                space, membership = self.access(db, space_id, actor, lock=True)
+                space, membership = self.access(db, space_id, actor, lock=True, allow_deleted=action in ("space.delete", "space.undelete"))
             old = db.get(SpaceOperation, key)
             if old:
                 if old.request_hash != request_hash:
@@ -442,6 +474,8 @@ class TeamSpaces:
             db.flush()
             db.add(SpaceOperation(id=key, member_id=actor, space_id=space_id or result["id"],
                 request_hash=request_hash, result=result))
+        if action == "asset.purge" or (action == "asset.batch" and payload.get("operation") == "purge"):
+            self.cleanup_purged()
         log.info("space.operation_completed member=%s space=%s operation=%s action=%s", actor,
                  space_id or result.get("id"), key, action)
         return result
@@ -485,6 +519,17 @@ class TeamSpaces:
             return {"id": invitation.id, "state": invitation.state}
         if action != "space.leave":
             self.editor(db, membership)
+        if action in {"space.delete", "space.undelete"}:
+            fields(p, {"revision"})
+            self.manager(membership)
+            version(space, p)
+            removing = action == "space.delete"
+            if space.state != ("active" if removing else "deleted"):
+                raise PlatformError("space_changed", "项目状态已变更，请刷新后重试。", 409)
+            space.state = "deleted" if removing else "active"
+            space.revision += 1
+            self.event(db, space, actor, action, "space", space.id)
+            return {"id": space.id, "revision": space.revision}
         if action == "space.update":
             fields(p, {"revision", "name", "description", "model_mode", "model_ids", "allow_personal", "skills", "library"})
             self.manager(membership)
@@ -603,7 +648,8 @@ class TeamSpaces:
             return {"id": thread.id, "title": thread.title, "updated_at": space.updated_at}
         if action == "message.send":
             self.active(space)
-            fields(p, {"thread_id", "body", "reply_to"})
+            fields(p, {"thread_id", "body", "reply_to", "assets"})
+            refs = self.message_assets(db, space.id, p.get("assets", []))
             thread = self.object(db, "thread", p.get("thread_id"), space.id)
             reply = p.get("reply_to") or None
             if reply:
@@ -615,7 +661,8 @@ class TeamSpaces:
             thread.sequence += 1
             thread.updated_at = time.time()
             item = SpaceMessage(id=uid(), space_id=space.id, thread_id=thread.id, author_id=actor,
-                sequence=thread.sequence, body=text(p.get("body"), 60000, required=True), reply_to=reply)
+                sequence=thread.sequence, body=text(p.get("body", ""), 60000, required=bool(reply) or not refs),
+                assets=refs, reply_to=reply)
             db.add(item)
             self.event(db, space, actor, action, "thread", thread.id)
             return {"id": item.id, "sequence": thread.sequence}
@@ -713,7 +760,22 @@ class TeamSpaces:
         return {"id": item.id, "revision": item.revision}
 
     def asset_command(self, db, actor, space, membership, action, p):
-        if action not in {"folder.create", "upload.prepare", "upload.cancel", "asset.publish", "asset.update", "asset.withdraw", "asset.restore"}:
+        if action == "asset.batch":
+            fields(p, {"items", "operation", "folder_id"})
+            operation, items = p.get("operation"), p.get("items")
+            if operation == "move" and "folder_id" not in p:
+                raise PlatformError("invalid_folder", "请选择目标文件夹。")
+            if operation not in ("withdraw", "restore", "purge", "move") or not isinstance(items, list) or not 1 <= len(items) <= 100:
+                raise PlatformError("invalid_operation", "请选择 1 到 100 份资料和有效操作。")
+            for entry in items:
+                if not isinstance(entry, dict) or set(entry) != {"id", "revision"}:
+                    raise PlatformError("invalid_operation", "请重新选择要操作的资料。")
+                action_name = "asset.update" if operation == "move" else "asset." + operation
+                self.asset_command(db, actor, space, membership, action_name,
+                    {**entry, **({"folder_id": p["folder_id"]} if operation == "move" and "folder_id" in p else {})})
+                db.flush()
+            return {"count": len(items)}
+        if action not in {"folder.create", "upload.prepare", "upload.cancel", "asset.publish", "asset.update", "asset.withdraw", "asset.restore", "asset.purge"}:
             raise PlatformError("unknown_action", "不支持此资料操作。", 404)
         if action not in {"asset.withdraw", "upload.cancel"}:
             self.active(space)
@@ -744,7 +806,7 @@ class TeamSpaces:
         if action == "upload.cancel":
             fields(p, {"id"})
             item = self.object(db, "upload", p.get("id"), space.id)
-            if item.author_id != actor or item.state == "published":
+            if item.author_id != actor or item.state in ("published", "purged"):
                 raise PlatformError("upload_unavailable", "此上传不能取消。", 409)
             item.state, item.generation, item.updated_at = "cancelled", uid(), time.time()
             return {"id": item.id, "state": item.state}
@@ -756,10 +818,13 @@ class TeamSpaces:
         fields(p, {"id", "revision", "name", "description", "folder_id", "reason"})
         item = self.object(db, "asset", p.get("id"), space.id)
         version(item, p)
-        if item.author_id != actor and action != "asset.update":
+        if action == "asset.purge":
             self.manager(membership)
-            if action == "asset.withdraw":
-                text(p.get("reason", ""), 2000, required=True)
+        expected = "withdrawn" if action in ("asset.restore", "asset.purge") else "active"
+        if item.state != expected:
+            raise PlatformError("asset_unavailable", "资料状态已变更，请刷新列表后重试。", 409)
+        if "reason" in p:
+            text(p["reason"], 2000)
         if action == "asset.update":
             if "name" in p:
                 item.name = name(p["name"])
@@ -770,15 +835,22 @@ class TeamSpaces:
                 if folder_id:
                     self.object(db, "folder", folder_id, space.id)
                 item.folder_id = folder_id
+        if action in ("asset.update", "asset.restore"):
             if db.scalar(select(SpaceAsset.id).where(SpaceAsset.space_id == space.id,
                     SpaceAsset.folder_id == item.folder_id, SpaceAsset.name == item.name,
                     SpaceAsset.state == "active", SpaceAsset.id != item.id)):
                 raise PlatformError("name_conflict", "目标文件夹已有同名资料，请使用其他名称。", 409)
-        else:
+        if action == "asset.purge":
+            # Commit the tombstone before removing bytes. A rollback must leave a recoverable file.
+            item.state, item.description = "purged", ""
+            db.execute(update(SpaceUpload).where(SpaceUpload.id.in_(
+                select(SpaceAssetRevision.upload_id).where(SpaceAssetRevision.asset_id == item.id)
+            )).values(state="purged", updated_at=time.time()))
+        elif action != "asset.update":
             item.state = "withdrawn" if action == "asset.withdraw" else "active"
         item.revision += 1
         item.updated_at = time.time()
-        self.event(db, space, actor, action, "asset", item.id, {"reason": p.get("reason", "")})
+        self.event(db, space, actor, action, "asset", item.id, {"name": item.name, "reason": p.get("reason", "")})
         return {"id": item.id, "revision": item.revision}
 
     def publish_asset(self, db, actor, space, membership, p, *, origin_share=""):
@@ -819,23 +891,43 @@ class TeamSpaces:
         return item, revision
 
     def share_command(self, db, actor, space, membership, action, p):
-        if action not in {"share.publish", "share.withdraw"}:
+        if action not in {"share.publish", "share.withdraw", "share.restore", "share.purge"}:
             raise PlatformError("unknown_action", "不支持此成果操作。", 404)
+        if action in ("share.restore", "share.purge"):
+            self.active(space)
+            fields(p, {"id", "revision"})
+            share = self.object(db, "share", p.get("id"), space.id)
+            version(share, p)
+            if share.state != "withdrawn" or share.content_type == "method":
+                raise PlatformError("share_unavailable", "此内容无法操作，请刷新后重试。", 409)
+            if action == "share.purge":
+                self.manager(membership)
+                db.execute(update(SpaceSnapshot).where(SpaceSnapshot.share_id == share.id).values(
+                    body="", assets=[], source_ref=""))
+                share.state = "purged"
+            else:
+                share.state = "active"
+            share.revision += 1
+            share.updated_at = time.time()
+            self.event(db, space, actor, action, "share", share.id, {"name": share.title})
+            return {"id": share.id, "revision": share.revision}
         if action == "share.withdraw":
             fields(p, {"id", "revision", "reason"})
             share = self.object(db, "share", p.get("id"), space.id)
             version(share, p)
-            if share.author_id != actor:
+            if share.state != "active":
+                raise PlatformError("share_unavailable", "内容已删除，请刷新后重试。", 409)
+            if share.content_type == "method" and share.author_id != actor:
                 self.manager(membership)
                 text(p.get("reason", ""), 2000, required=True)
             share.state, share.revision, share.updated_at = "withdrawn", share.revision + 1, time.time()
             retained = []
-            for asset in db.scalars(select(SpaceAsset).where(SpaceAsset.origin_share_id == share.id)):
+            for asset in db.scalars(select(SpaceAsset).where(SpaceAsset.origin_share_id == share.id, SpaceAsset.state == "active")):
                 if self.asset_references(db, space.id, asset.id, exclude_share=share.id):
                     retained.append(asset.id)
                 else:
                     asset.state, asset.revision, asset.updated_at = "withdrawn", asset.revision + 1, time.time()
-            self.event(db, space, actor, action, "share", share.id, {"reason": p.get("reason", ""), "retained_assets": retained})
+            self.event(db, space, actor, action, "share", share.id, {"name": share.title, "reason": p.get("reason", ""), "retained_assets": retained})
             return {"id": share.id, "revision": share.revision, "retained_assets": retained}
         self.active(space)
         fields(p, {"id", "revision", "title", "plan_id", "body", "assets", "uploads", "source_state", "source_ref", "content_type"})
@@ -907,7 +999,8 @@ class TeamSpaces:
         with self.database.transaction() as db:
             _, membership = self.access(db, space_id, actor)
             share = self.object(db, "share", share_id, space_id)
-            if share.author_id != actor:
+            self.editor(db, membership)
+            if share.content_type == "method" and share.author_id != actor:
                 self.manager(membership)
             attachments = []
             ids = {r["asset_id"] for snapshot in db.scalars(select(SpaceSnapshot).where(SpaceSnapshot.share_id == share_id)) for r in snapshot.assets}
@@ -945,7 +1038,7 @@ class TeamSpaces:
             self.editor(db, member)
             self.active(space)
             upload = self.object(db, "upload", upload_id, space_id)
-            if upload.author_id != actor or upload.state in {"published", "cancelled", "receiving"}:
+            if upload.author_id != actor or upload.state in {"published", "purged", "cancelled", "receiving"}:
                 raise PlatformError("upload_unavailable", "上传正在处理、已取消或已经发布，请核对原操作。", 409)
             if upload.state == "ready":
                 self.verify_file(upload)
@@ -1018,6 +1111,7 @@ class TeamSpaces:
             return {"allowed": True, "revision": space.revision, "space_id": space.id, "state": space.state}
 
     def recover_uploads(self):
+        self.cleanup_purged()
         with self.transaction() as db:
             db.execute(update(SpaceUpload).where(SpaceUpload.state == "receiving").values(
                 state="failed", error="中心服务中断，请重新上传完整文件。", updated_at=time.time()))
@@ -1025,8 +1119,19 @@ class TeamSpaces:
             if re.fullmatch(r"[a-f0-9]{32}\.[a-f0-9]{32}\.part", path.name):
                 path.unlink(missing_ok=True)
 
+    def cleanup_purged(self):
+        with self.transaction() as db:
+            for upload in db.scalars(select(SpaceUpload).where(SpaceUpload.state == "purged").with_for_update()):
+                try:
+                    self.file_path(upload.id).unlink(missing_ok=True)
+                except OSError:
+                    log.exception("space.purge_pending upload=%s", upload.id)
+                    continue
+                upload.state = "cancelled"
+
     def cleanup_uploads(self):
         """Release expired unpublished bytes; the same frozen upload can retry."""
+        self.cleanup_purged()
         with self.transaction() as db:
             uploads = list(db.scalars(select(SpaceUpload).where(
                 SpaceUpload.state.in_(["pending", "failed", "cancelled", "ready"]),

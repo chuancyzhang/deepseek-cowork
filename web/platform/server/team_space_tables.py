@@ -233,6 +233,7 @@ class SpaceMessage(Base):
     author_id: Mapped[str] = mapped_column(ForeignKey("members.id"))
     body: Mapped[str] = mapped_column(Text)
     reply_to: Mapped[str | None] = mapped_column(String(32), unique=True)
+    assets: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
 
 

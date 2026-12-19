@@ -1,5 +1,5 @@
 import {editable,useTeamActions,useTeamIndex} from '../teamProjects';
-import {LockKeyhole, Users} from 'lucide-react';
+import {LockKeyhole, Users, Files} from 'lucide-react';
 import {useEnterpriseAccount} from '../host/EnterpriseAccount';
 import ModelSetup from '../ModelSetup';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, lazy, Suspense, useSyncExternalStore } from 'react';
@@ -36,6 +36,7 @@ import {enterpriseExpertModel, type EnterpriseCapability} from '../enterpriseCap
 import {conversationAt} from '../host/conversations';
 import {readVideoTaskLayout, videoPathKey} from '../host/videoTasks';
 const Library = lazy(() => import('../management/Library'));
+const TeamFilePicker=lazy(()=>import('../management/TeamFiles').then(m=>({default:m.FilePicker})));
 const TeamEditor = lazy(()=>import('../management/TeamEditor'));
 const Management = lazy(() => import('../Management'));
 const ChatMediaTasks = lazy(() => import('./multimedia/ChatTasks'));
@@ -139,7 +140,8 @@ export default function BuiltinWorkbench({embedded=false}:{embedded?:boolean}) {
   const teams=useTeamActions();
   const team=teams.directory.items.find(t=>t.key===current?.meta.team_project_key||t.private?.some(row=>row.id===current?.id));
   const [answer,shareAnswer]=useState('');
-  useEffect(()=>shareAnswer(''),[current?.id,teams.account]);
+  const [teamPicker,chooseTeamFile]=useState(false);
+  useEffect(()=>{shareAnswer('');chooseTeamFile(false);},[current?.id,teams.account]);
   const personalHome = !embedded&&home && !current?.meta.team_space_required && current?.meta.workspace_source !== 'team_space';
   useEffect(() => {
     if (!personalHome || route !== 'chat') host.set('home:open', false);
@@ -457,7 +459,17 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
           {current?.meta.team_space_required&&<div className="team-private">
             <button disabled={!team} onClick={()=>team&&void teams.open({id:team.id})}><Users className="team-symbol" size={15}/>{team?.name||'团队项目暂不可用'}</button>
             <span><LockKeyhole size={12}/>仅自己可见</span>
+            {team&&<button title="引用项目资料" aria-label="引用项目资料" onClick={()=>chooseTeamFile(true)}><Files size={15}/></button>}
           </div>}
+          {team&&teamPicker&&<Suspense fallback={null}><TeamFilePicker team={team} close={()=>chooseTeamFile(false)}
+            pick={ref=>{
+              if(selectedId.current!==current?.id)return;
+              const path='team-file:'+JSON.stringify(ref);
+              const before=drafts.get(current.id).value;
+              drafts.change(current.id,{...before,attachments:[...before.attachments.filter(f=>f.team?.revision_id!==ref.revision_id),
+                  {name:ref.name,path,size:0,team:ref}]});
+              chooseTeamFile(false);void openFile(path);
+            }}/></Suspense>}
           {team&&answer&&<Suspense fallback={null}><TeamEditor team={team} item={{kind:'result',answer}} close={()=>shareAnswer('')}
             saved={()=>{shareAnswer('');teams.refresh();setNotice({text:'已分享到「'+team.name+'」。',conversationId:current!.id});}}/></Suspense>}
 <DraftRecovery pending={drafts.needsRecovery(selectedId.current)} busy={sending} recover={retry => void recoverSend(retry)}/>
@@ -481,7 +493,7 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
         </div>
         </section>
         {workspaceOpen && current && <div className="workspace-divider" role="separator" tabIndex={0} aria-label="调整工作区宽度" aria-orientation="vertical" aria-valuemin={25} aria-valuemax={100} aria-valuenow={workspaceExpanded ? 100 : workspaceView.width || 46} onPointerDown={event => {event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);}} onPointerMove={event => {if (event.currentTarget.hasPointerCapture(event.pointerId)) resizeWorkspace(event.clientX);}} onPointerUp={event => event.currentTarget.releasePointerCapture(event.pointerId)} onKeyDown={event => {if (['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) {event.preventDefault(); if (event.key === 'End') setWorkspaceExpanded(true); else {setWorkspaceExpanded(false); changeWorkspace({width: event.key === 'Home' ? 46 : Math.max(25, Math.min(95, (workspaceExpanded ? 100 : workspaceView.width || 46) + (event.key === 'ArrowLeft' ? 5 : -5)))});}}}}/>}
-        {workspaceOpen && current && <PluginSlot kind="panel" target="workspace" scope={{conversationId:current.id}}><Workspace sideControls={{drafts,send,stop:stopRun,sources:conversations,promoted:id=>setNotice({text:'已移入左侧栏',conversationId:id})}} key={current.id} conversation={current} value={workspaceView} change={value => {if (selectedId.current === current.id) changeWorkspace(value);}} expanded={workspaceExpanded} expand={() => setWorkspaceExpanded(!workspaceExpanded)} close={closeWorkspace} obscured={Boolean(homeEditor || taskOverlay || taskTransfer || projectDialog || projectMenuOpen || showHistory || ask || historyEdit || showSkills || pluginPreview || themePreview || creationOpen && creationTab!=='design')} dark={theme === 'dark'} editors={editors} fileTree={fileTree} preserve={saveView} openReview={openReview} registerEditorFlush={registerEditorFlush} selectFile={activateFile} openFile={openFile} closeFile={closeEditor} refreshFiles={refreshFiles} createDocument={createDocument}
+        {workspaceOpen && current && <PluginSlot kind="panel" target="workspace" scope={{conversationId:current.id}}><Workspace sideControls={{drafts,send,stop:stopRun,sources:conversations,promoted:id=>setNotice({text:'已移入左侧栏',conversationId:id})}} key={current.id} conversation={current} value={workspaceView} change={value => {if (selectedId.current === current.id) changeWorkspace(value);}} expanded={workspaceExpanded} expand={() => setWorkspaceExpanded(!workspaceExpanded)} close={closeWorkspace} obscured={Boolean(homeEditor || taskOverlay || taskTransfer || projectDialog || projectMenuOpen || showHistory || ask || historyEdit || teamPicker || showSkills || pluginPreview || themePreview || creationOpen && creationTab!=='design')} dark={theme === 'dark'} editors={editors} fileTree={fileTree} preserve={saveView} openReview={openReview} registerEditorFlush={registerEditorFlush} selectFile={activateFile} openFile={openFile} closeFile={closeEditor} refreshFiles={refreshFiles} createDocument={createDocument}
           canViewChanges={Boolean(changes?.repository || workspaceChanges?.error)} openChanges={() => void openChanges()}
           videoTasks={videoCards(videoLayout.unplaced, true, true)}
           historyContent={workspaceView.fileHistory && <FileHistoryPanel cid={current.id} {...workspaceView.fileHistory}

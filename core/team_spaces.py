@@ -219,8 +219,9 @@ def bind_space_provider(provider, binding, profile, *, client=None):
     snapshot = context.get("snapshot")
     if snapshot:
         references["snapshots"].append({"share_id": snapshot["share_id"], "snapshot_id": snapshot["id"]})
-    for kind, refs in getattr(client, "project_references", {}).items():
-        references[kind].extend(refs)
+    if getattr(client, "project_references", None):
+        # Include versions actually read by tools in every subsequent authorization check.
+        references = client.project_references
     # SDK retries are otherwise invisible and skip our per-attempt guard.
     # The provider's existing visible bounded retry loop still owns safe retries.
     provider.client = provider.client.with_options(max_retries=0)

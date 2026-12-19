@@ -907,14 +907,14 @@ class LLMWorker(TaskWorker):
         return self._current_run_mode() == RUN_MODE_GRILLING
 
     def _is_tool_allowed_for_mode(self, name):
-        if name == "wait_tool":
+        if name == "wait_tool" or self._uses_team_tool(name):
             return True
         if self.bootstrap.active:
             return name in self.bootstrap.tool_names
         return self.skill_manager.is_tool_allowed(name, self._current_run_mode())
 
     def _is_tool_visible_for_run(self, name):
-        if name == "wait_tool":
+        if name == "wait_tool" or self._uses_team_tool(name):
             return True
         if self.bootstrap.active:
             return name in self.bootstrap.tool_names
@@ -947,8 +947,18 @@ class LLMWorker(TaskWorker):
             return False
         return False
 
+    def _uses_team_tool(self, name):
+        return (name == "team_resource" and getattr(getattr(self, "_team_space_client", None), "resources", None) is not None
+                and not self.bootstrap.active and not self.is_subagent
+                and self._current_run_mode() in ("execution", "grilling"))
+
     def _tools_for_messages(self, messages):
-        return list(self.tools or [])
+        tools = list(self.tools or [])
+        if self._uses_team_tool("team_resource"):
+            from .team_resources import resource_tool
+            tools = [t for t in tools if t.get("function", {}).get("name") != "team_resource"]
+            tools.append(resource_tool())
+        return tools
 
     def _bind_agent_manager(self):
         if self.is_subagent:
@@ -2385,6 +2395,8 @@ class LLMWorker(TaskWorker):
         self.observability_signal.emit(event)
 
     def _tool_execution_policy(self, name, args=None):
+        if self._uses_team_tool(name):
+            return {"read_only": True, "destructive": False, "idempotent": True, "safe_retry": False}
         if name == "wait_tool":
             return {"read_only": not (isinstance(args, dict) and args.get("terminate") is True),
                     "destructive": False, "idempotent": True, "safe_retry": False}
@@ -2694,6 +2706,9 @@ class LLMWorker(TaskWorker):
         if runtime is not None:
             runtime.check()
         from core.execution_authorization import invoke
+        if self._uses_team_tool(name):
+            reader = self._team_space_client.resources.team_resource
+            return invoke(name, args, reader, context, lambda: reader(args, context["abort_check"]))
         invoker = context.get("_frozen_tool_invoker")
         if invoker is not None:
             return invoker(name, args, context)
@@ -3367,7 +3382,7 @@ class LLMWorker(TaskWorker):
                                     "status": "unavailable", "reason": str(exc), "run_id": self.request_id}})
                                 raise
                         request_messages, context_switched = self.context_window_manager.prepare(
-                            request_messages, generated_messages, self.tools, provider)
+                            request_messages, generated_messages, self._tools_for_messages(request_messages), provider)
                         if context_switched:
                             previous_provider_messages = []
                         if self._append_pending_guidance(current_messages, generated_messages):
@@ -4123,6 +4138,9 @@ class LLMWorker(TaskWorker):
                             PROVIDER_REPLAY_NAMESPACE_META_KEY: provider_replay_namespace,
                         },
                     }
+                    resources = getattr(self._team_space_client, "resources", None)
+                    if resources and resources.sources and not tool_calls:
+                        assistant_msg["meta"]["team_sources"] = json_copy(resources.sources, [])
                     if output_image_parts_buffer:
                         assistant_msg["content_parts"] = json_copy(
                             output_image_parts_buffer, []
@@ -4639,6 +4657,8 @@ class LLMWorker(TaskWorker):
                                     "duration": duration_tool
                                 }
                             }
+                            if self._uses_team_tool(name):
+                                tool_msg["meta"]["team_references"] = json_copy(self._team_space_client.project_references, {})
                             image_parts = tool_image_content_parts(result_obj)
                             authorization_summary = self._authorization_events.get(str(tool.id))
                             if authorization_summary:

@@ -48,6 +48,7 @@ class BootstrapSession:
                 ))
                 or run_context.get("office_output_profile") not in (None, "", "free")
                 or knowledge.get("refs")
+                or (run_context.get("team_space") or {}).get("project_chat")
                 or profile.get("supports_image_generation")
             ):
                 session.reason = "dedicated_workflow"

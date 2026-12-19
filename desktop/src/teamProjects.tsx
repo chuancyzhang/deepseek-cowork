@@ -4,12 +4,14 @@ import {useHost, useHostField} from './host/context';
 import {useEnterpriseAccount} from './host/EnterpriseAccount';
 import {useWorkbench} from './host/Host';
 import {operation} from './managementApi';
+import type {TeamFile} from './types';
+import type {WorkspaceView} from './Workspace';
 import './management/team.css';
 
 export type TeamChat = {id:string; title:string; updated_at:number; sequence?:number};
 export type Team = {id:string; name:string; key:string; role:string; description:string; updated_at:number;
   private?:TeamChat[]; event_version:number; state:string};
-export type Destination = {id?:string; section?:string; thread?:TeamChat; mode?:'create'|'join'|'thread'|'settings'|'invite'};
+export type Destination = {id?:string; section?:string; file?:TeamFile; thread?:TeamChat; mode?:'create'|'join'|'thread'|'settings'|'invite'};
 type Directory = {items:Team[]; failure?:string};
 export const editable = (team:Team) => team.state!=='archived' && ['admin','owner','member'].includes(team.role);
 export const manager = (team:Team) => ['owner','admin'].includes(team.role);
@@ -73,13 +75,17 @@ export function useTeamActions() {
     if(!await c.goRoute('team'))return;
     model.select(next);
   }
-  async function start(team:Team,prompt='') {
+  async function start(team:Team,prompt='',asset?:TeamFile) {
     const account=model.account;
-    const result=await operation('team.conversation',{...teamParams(team),project_chat:true,prompt});
+    const result=await operation('team.conversation',{...teamParams(team),project_chat:true,prompt,asset});
     model.refresh();
     if(host.get('teams:activeAccount','')!==account)return;
     host.set<Record<string,boolean>>('sidebar:expanded',old=>({...old,['project:'+team.key]:true}));
     await c.switchConversation(result.conversation_id);
+    if(result.asset&&host.get('teams:activeAccount','')===account){
+      host.set<WorkspaceView>(host.sessionKey('workspaceView',result.conversation_id),old=>({...old,selected:'team-file',teamFile:result.asset}));
+      host.set(host.sessionKey('workspaceOpen',result.conversation_id),true);
+    }
   }
   return {...model,open,start};
 }

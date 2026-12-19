@@ -31,7 +31,7 @@ type PageSize = {width:number;height:number};
 type ViewportActions = {go:(page:number)=>void;zoom:(value:string)=>void;zoomBy:(factor:number)=>void};
 
 /** The PDF is immutable. Theme, layout and reading controls never alter its bytes. */
-export default function PdfReader({url, identity, name, footer}: {url:string; identity:string; name:string; footer?:ReactNode|((jump:(page:number)=>void)=>ReactNode)}) {
+export default function PdfReader({url, identity, name, footer, initialPage}: {url:string; identity:string; name:string; initialPage?:number; footer?:ReactNode|((jump:(page:number)=>void)=>ReactNode)}) {
   const [position, setPosition] = useHostField<ReadingPosition>('pdf-reader:'+identity, {page:1, zoom:'width', thumbnails:/\.pptx?$/i.test(name), brightness:100,mode:'continuous',x:0,y:0});
   const [document, setDocument] = useState<PDFDocumentProxy|null>(null), [failure, setFailure] = useState('');
   const [pages,setPages]=useState<PageSize[]>([]);
@@ -54,7 +54,7 @@ export default function PdfReader({url, identity, name, footer}: {url:string; id
       }
       if(!active)return;
       const previous=loadedTask.current;loadedTask.current=task;
-      setPages(sizes);setDocument(value); setPosition(previous=>({...previous,page:Math.max(1,Math.min(previous.page,value.numPages))}));
+      setPages(sizes);setDocument(value); setPosition(previous=>({...previous,page:Math.max(1,Math.min(initialPage||previous.page,value.numPages)),...(initialPage?{x:0,y:0}:{})}));
       if(previous)void previous.destroy();
       console.info('pdf_reader_load_completed',{identity,pages:value.numPages});
     }).catch(error=>{if(active){console.error('pdf_reader_load_failed',{identity,reason:error.message});setFailure(previous=>previous || (loadedTask.current?'刷新未完成，已有预览保留：':'无法打开页面预览：')+error.message);}});

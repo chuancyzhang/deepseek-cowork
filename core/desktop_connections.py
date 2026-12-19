@@ -20,10 +20,12 @@ class Connections:
         "library.compose", "library.cover",
         "library.create_file", "library.paste", "library.edit_open", "library.edit_save", "library.create_manual",
         "enterprise.status", "enterprise.capabilities", "enterprise.capabilityCredential", "enterprise.bind", "enterprise.providers", "enterprise.login", "enterprise.refresh", "enterprise.sync_models", "enterprise.logout",
-        "team.list", "team.detail", "team.collection", "team.object", "team.execute", "team.upload", "team.download", "team.conversation"})
+        "team.list", "team.detail", "team.collection", "team.object", "team.execute", "team.upload", "team.download", "team.conversation",
+        "team.preview", "team.read_result", "team.withdrawal_preview", "team.approve_mcp"})
 
     def __init__(self, service):
         self.s = service
+        self._team_approvals = {}
         self.library = MultiSourceKnowledgeService(KnowledgeStore(service.config.data_dir))
         from core.local_library import LocalLibrary
         self.local = LocalLibrary(service)
@@ -334,6 +336,29 @@ class Connections:
             return self.s.jobs.submit("企业连接", operation)
         client = TeamSpaceClient(self.enterprise.store)
         space = str(p.get("space_id") or "")
+        if action == "approve_mcp":
+            pending = self._team_approvals.get(p["nonce"])
+            if not pending or pending[:3] != (client.identity, client.generation, space):
+                raise ValueError("请求已失效，请在原账号下重试。")
+            self._team_approvals.pop(p["nonce"])
+            pending[3].append(p.get("approved") is True)
+            return True
+        if action == "read_result":
+            from core.team_projects import asset_revision
+            job = self.s.jobs.get(str(p["job_id"]))
+            result = job.get("result") or {}
+            scope = result.get("scope") or {}
+            if (job["status"] != "completed" or result.get("kind") != "library_preview"
+                    or scope.get("tenant_id") != space or scope.get("connection_id") != client.identity["platform_id"]
+                    or scope.get("user_id") != client.identity["member_id"] or scope.get("generation") != client.generation):
+                raise ValueError("预览已失效或登录账号已改变，请重新打开文件。")
+            asset_revision(client, space, scope)
+            opened = {key: result[key] for key in ("path", "name", "fingerprint", "payload")}
+            payload = opened["payload"]
+            if payload.get('native_snapshot') and payload.get('native_format') in {'xlsx', 'xls'}:
+                from core.native_office_preview import read_native_sheet_snapshot
+                payload['snapshot'] = read_native_sheet_snapshot(payload['preview_path'])
+            return opened
         def operation(cancelled, progress):
             from core import team_projects
             if p.get("project_key") and p["project_key"] != team_projects.project_key(client.identity, space):
@@ -349,14 +374,35 @@ class Connections:
             if action == "detail":
                 return {**client.detail(space), "key": team_projects.project_key(client.identity, space)}
             if action == "collection":
-                if p["collection"] not in {"plans", "assets", "shares", "threads", "messages", "activity", "invites", "comments"}:
+                if p["collection"] not in {"plans", "assets", "folders", "shares", "threads", "messages", "activity", "invites", "comments"}:
                     raise ValueError("未知的空间内容。")
                 return client.collection(space, p["collection"], **p.get("filters", {}))
+            if action == "preview":
+                return team_projects.preview(client, space, p, cancelled, progress)
+            if action == "withdrawal_preview":
+                return client.request("GET", f"/team-spaces/{space}/shares/{p['id']}/withdrawal-preview")
             if action == "object":
                 return client.object(space, p["kind"], p["id"])
             if action == "execute":
                 if p["action"] == "thread.answer":
-                    return team_projects.answer_thread(client, self.s, space, p, cancelled, progress)
+                    def approve(url, tool, params):
+                        import uuid
+                        nonce, decision = uuid.uuid4().hex, []
+                        self._team_approvals[nonce] = (client.identity, client.generation, space, decision)
+                        try:
+                            progress("等待确认共享 MCP 请求…", approval={"nonce": nonce, "url": url, "tool": tool, "params": params})
+                            deadline = time.monotonic() + 120
+                            while not decision and time.monotonic() < deadline and not cancelled.wait(.2):
+                                client.session()
+                            if decision and decision[0]:
+                                if client.detail(space)["role"] not in {"owner", "admin", "member"}:
+                                    raise ValueError("已失去共享对话编辑权限。")
+                                return True
+                            return False
+                        finally:
+                            self._team_approvals.pop(nonce, None)
+                            progress("正在继续处理…", approval=None)
+                    return team_projects.answer_thread(client, self.s, space, p, cancelled, progress, approve)
                 return client.execute(space, p["action"], p["payload"], operation_id=p["operation_id"])
             if action == "upload":
                 frozen = client.freeze_file(p["path"], cancel=cancelled)
@@ -394,4 +440,4 @@ class Connections:
                 self.s.store.put_state("draft:" + cid, {"text": p["prompt"], "attachments": []})
                 return {"conversation_id": cid}
             raise ValueError("不支持的团队空间操作。")
-        return self.s.jobs.submit("团队项目", operation, transient=action in {"list", "detail", "object", "collection"})
+        return self.s.jobs.submit("团队项目", operation, transient=action in {"list", "detail", "object", "collection", "preview", "withdrawal_preview"} or p.get("action") == "thread.answer")

@@ -12,9 +12,9 @@ def team_space_router(service, principal, read_json):
     router = APIRouter(prefix="/api/v1")
 
     @router.get("/team-spaces")
-    def spaces(request: Request, search: str = "", archived: bool = False,
+    def spaces(request: Request, search: str = "", archived: bool = False, removed: bool = False,
                offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
-        return service.list(principal(request)["id"], search=search, archived=archived, offset=offset, limit=limit)
+        return service.list(principal(request)["id"], search=search, archived=archived, removed=removed, offset=offset, limit=limit)
 
     @router.post("/team-spaces")
     async def create(request: Request):

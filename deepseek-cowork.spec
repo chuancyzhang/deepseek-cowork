@@ -740,8 +740,10 @@ if os.name == "nt":
 a = Analysis(
     ['scripts/desktop_service_entry.py'],
     pathex=[],
-    binaries=collect_dynamic_libs("winpty"),
-    datas=application_datas + MCP_ANALYSIS_METADATA + qqbot_metadata,
+    binaries=collect_dynamic_libs("winpty") + collect_dynamic_libs("pypdfium2_raw"),
+    datas=application_datas + MCP_ANALYSIS_METADATA + qqbot_metadata
+          + collect_data_files("pypdfium2", includes=["version.json"])
+          + collect_data_files("pypdfium2_raw", includes=["version.json"]),
     hiddenimports=(
         qqbot_hidden
         + MCP_ANALYSIS_HIDDENIMPORTS

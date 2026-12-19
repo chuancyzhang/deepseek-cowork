@@ -84,6 +84,57 @@ class TeamSpaceTests(unittest.TestCase):
         self.command("owner", "message.send", space=other, thread_id=thread, body="不能跨项目发送", expected=404)
         self.assertEqual(len(self.get("outsider", "/context")["discussions"]), 2)
 
+    def test_recycle_shared_files_preserves_messages_and_pins_versions(self):
+        self.join()
+        self.join("outsider", "viewer")
+        thread = self.command("member", "thread.create", title="联测")["id"]
+        asset = self.asset()
+        ref = {"asset_id": asset["id"], "revision_id": asset["revision_id"], "page": 2}
+        self.command("member", "message.send", assets=[ref], thread_id=thread, body="@Cowork 总结")
+        def referenced():
+            return self.get("outsider", "/messages?target_id=" + thread)["items"][0]["assets"][0]
+        self.command("owner", "asset.publish", upload_id=self.upload(b"updated"), asset_id=asset["id"], revision=1)
+        self.assertEqual((referenced()["version"], referenced()["page"]), (1, 2))
+        another = self.asset(b"b", name="other.log")
+        self.command("member", "message.send", thread_id=thread, body="错配",
+                     assets=[{**ref, "revision_id": another["revision_id"]}], expected=409)
+        items = [dict(id=asset["id"], revision=2), dict(id=another["id"], revision=1)]
+        self.command("outsider", "asset.batch", operation="withdraw", items=items, expected=403)
+        self.command("member", "asset.batch", operation="withdraw", items=[items[0], items[0]], expected=409)
+        self.assertEqual(len(self.get(suffix="/assets?state=active")["items"]), 2)
+        self.command("member", "asset.batch", operation="withdraw", items=items)
+        self.assertTrue(referenced()["unavailable"])
+        self.assertEqual(self.get(suffix="/context")["assets"], [])
+        self.command("member", "message.send", thread_id=thread, assets=[ref], expected=409)
+        self.command("member", "asset.restore", id=asset["id"], revision=3)
+        self.assertFalse(referenced()["unavailable"])
+        self.command("member", "asset.purge", id=another["id"], revision=2, expected=403)
+        self.command("owner", "asset.purge", id=another["id"], revision=2)
+        self.command("owner", "asset.restore", id=another["id"], revision=3, expected=409)
+        self.assertEqual(len(list(self.app.state.team_spaces.root.glob("*.blob"))), 2)
+
+    def test_deleted_project_is_hidden_and_recoverable_by_managers(self):
+        self.join()
+        item = self.asset()
+        self.command("member", "space.delete", revision=1, expected=403)
+        self.command("owner", "space.delete", revision=1)
+        self.assertEqual(self.request("member", "GET", f"/team-spaces/{self.space}/files/{item['revision_id']}").status_code, 403)
+        self.assertFalse(self.request("member", "GET", "/team-spaces?removed=true").json()["items"])
+        self.assertEqual(self.request("owner", "GET", "/team-spaces?removed=true").json()["items"][0]["id"], self.space)
+        self.command("owner", "space.undelete", revision=2)
+        self.assertEqual(self.get("member")["state"], "active")
+
+    def test_recycle_capabilities_as_editor(self):
+        self.join()
+        for kind in ("result", "skill", "mcp"):
+            item = self.publish(content_type=kind, body="https://service.example/mcp" if kind == "mcp" else "内容")
+            self.command("member", "share.withdraw", id=item["id"], revision=1)
+            self.command("member", "share.restore", id=item["id"], revision=2)
+            self.command("member", "share.withdraw", id=item["id"], revision=3)
+            self.command("member", "share.purge", id=item["id"], revision=4, expected=403)
+            self.command("owner", "share.purge", id=item["id"], revision=4)
+            self.command("member", "share.restore", id=item["id"], revision=5, expected=409)
+
     def test_edited_team_capabilities_and_inherited_access(self):
         from web.platform.server.team_space_tables import SpaceLibraryAccess
         self.join()

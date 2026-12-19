@@ -98,9 +98,101 @@ class TeamSpaceClientTests(unittest.TestCase):
             self.assertEqual(answer_thread(*args), answer_thread(*args))
         provider.chat_stream.assert_called_once()
         self.assertIn("周五三点", provider.chat_stream.call_args.args[0][0]["content"])
-        self.assertIsNone(provider.chat_stream.call_args.kwargs["tools"])
+        self.assertEqual([t["function"]["name"] for t in provider.chat_stream.call_args.kwargs["tools"]], ["team_resource"])
         client.execute.assert_called_once_with("space", "message.send",
             {"thread_id": "welcome", "body": "欢迎参加！", "reply_to": "question"}, operation_id="answer-question")
+
+    def test_project_reader_uses_pinned_revision_and_finds_log_tail_in_both_chats(self):
+        from core.team_resources import TeamResources, READ_SIZE
+        from core.team_projects import _run_shared
+        from test_agent_bootstrap import ProviderStub, tool_call
+        asset, rev = "a"*32, "b"*32
+        client = self.client
+        client.project_references = {"assets": [], "snapshots": []}
+        ref = {"asset_id": asset, "revision_id": rev}
+        item = {"id": asset, "state": "active", "name": "会议.log", "revisions": [
+            {"id": "c"*32, "number": 2}, {"id": rev, "number": 1, "sha256": "test"}]}
+        def download(space, revision, path, cancel):
+            self.assertEqual((space, revision), ("space", rev))
+            path.write_text("行"*READ_SIZE+"\n最后一行", encoding="utf-8")
+            return {"sha256": "test"}
+        with patch.object(client, "object", return_value=item), patch.object(client, "download", side_effect=download):
+            reader = TeamResources(client, "space", [ref])
+            args = {"action": "read", "asset_id": asset}
+            head = reader.team_resource(args)
+            self.assertEqual(head["source"]["version"], 1)
+            self.assertIn("最后一行", reader.team_resource({**args, "offset": head["next_offset"]})["text"])
+            self.assertEqual(reader.team_resource({**args, "action": "search", "query": "最后"})["matches"][0]["line"], 2)
+            with patch.object(client, "collection", return_value={"items": [item], "has_more": True}) as directory:
+                hits = reader.team_resource({"action": "search", "query": "最后"})
+                self.assertEqual(hits["files"][0]["matches"][0]["line"], 2)
+                self.assertEqual(hits["next_offset"], 1)
+                directory.assert_called_once_with("space", "assets", state="active", limit=4, offset=0)
+            self.assertEqual(client.project_references["assets"], [ref])
+            self.assertEqual(reader.team_resource({**args, "action": "mcp_call"})["status"], "error")
+            shared = TeamResources(client, "space", [ref], shared=True)
+            provider = ProviderStub([[tool_call("team_resource", arguments=json.dumps({**args, "line": 2}))],
+                                     [{"type": "content", "content": "收到"}]])
+            self.assertEqual(_run_shared(provider, shared, "查阅", threading.Event(), Mock(), "run"), "收到")
+            self.assertIn("最后一行", provider.requests[1]["messages"][-1]["content"])
+            self.assertEqual(shared.sources[0]["revision_id"], rev)
+            with self.assertRaises(TeamSpaceError):
+                _run_shared(ProviderStub([[tool_call("read_file")]]), shared, "查阅", threading.Event(), Mock(), "run")
+            item["state"] = "withdrawn"
+            self.assertEqual(reader.team_resource(args)["status"], "error")
+
+    def test_team_project_starts_with_project_reader_even_for_minimal_bootstrap_profile(self):
+        from bootstrap_plugins.session import BootstrapSession
+        from test_agent_bootstrap import ConfigStub, TASK
+        config = ConfigStub(str(self.root))
+        run = {"mode": "execution", "team_space": {**self.binding, "project_chat": True}}
+        start = BootstrapSession.create(config, run, [TASK], self.binding["workspace_dir"])
+        self.assertFalse(start.active)
+        self.assertEqual(start.reason, "dedicated_workflow")
+
+    def test_team_worker_executes_read_with_standard_permission_and_cites_real_source(self):
+        from core.agent import LLMWorker
+        from core.execution_authorization import ExecutionAuthorization
+        from test_agent_bootstrap import ConfigStub, SkillStub, ProviderStub, tool_call
+        asset, rev = "c"*32, "d"*32
+        ref = {"asset_id": asset, "revision_id": rev, "version": 1, "name": "读书会.log"}
+        item = {"id": asset, "state": "active", "name": ref["name"], "revisions": [
+            {"id": rev, "number": 1, "sha256": "digest"}]}
+        source = {"name": "读书会", "description": "筹备", "revision": 1, "role": "viewer",
+                  "assets": [ref], "discussions": [], "shares": []}
+        def download(space, revision, path, cancel):
+            path.write_text("书架编号 752", encoding="utf-8")
+            return {"sha256": "digest"}
+        provider = ProviderStub([[tool_call("team_resource", arguments=json.dumps({"action":"read", "asset_id":asset}))],
+                                 [{"type":"content", "content":"已查阅资料。"}]])
+        provider.client = Mock()
+        binding = {**self.binding, "project_chat": True}
+        profile = {"provider_type":"openai", "api_key":"test", "model_name":"test"}
+        messages = [{"id":"input", "role":"user", "content":"查看资料", "meta":{"team_assets":[ref]}}]
+        results = []
+        with (
+            patch("core.agent.SkillManager", return_value=SkillStub()),
+            patch("core.agent.LLMFactory.create_provider", return_value=provider),
+            patch("core.team_spaces.resolve_run_binding", return_value=binding),
+            patch("core.team_spaces.TeamSpaceClient", return_value=self.client),
+            patch.object(self.client, "request", return_value=source),
+            patch.object(self.client, "object", return_value=item),
+            patch.object(self.client, "download", side_effect=download),
+            patch.object(self.client, "policy"),
+            patch.object(LLMWorker, "_bind_agent_manager"),
+            patch.object(LLMWorker, "_build_stable_system_prompt", return_value="稳定前缀"),
+            patch.object(LLMWorker, "_build_runtime_context_prompt", return_value="当前环境"),
+            patch("core.agent.get_runtime_snapshot", return_value={}),
+        ):
+            worker = LLMWorker(messages, ConfigStub(str(self.root / "history"), profile),
+                workspace_dir=self.binding["workspace_dir"], session_id="conversation", request_id="run", turn_id="turn",
+                run_context={"team_space":binding}, execution_authorization=ExecutionAuthorization("conversation","run",False,""))
+            worker.finished_signal.subscribe(results.append)
+            worker.run()
+        self.assertNotIn("error", results[0], results[0].get("error"))
+        self.assertEqual(provider.requests[0]["tools"][-1]["function"]["name"], "team_resource")
+        self.assertIn("书架编号 752", str(provider.requests[1]["messages"]))
+        self.assertTrue(any((m.get("meta") or {}).get("team_sources") == [ref] for m in results[0]["generated_messages"]))
 
     def test_bindings_survive_normal_save_and_meta_updates(self):
         self.storage.upsert_conversation("conversation", title="已改标题", meta={"selected_model_id": "personal"})

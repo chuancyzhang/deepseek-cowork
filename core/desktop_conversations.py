@@ -1029,8 +1029,12 @@ class ConversationRuntime:
                     log.info("history_skills_restored session=%s message=%s count=%s", cid, source["id"], len(submitted_skills))
                 protected_audio = protected_audio or bool((source.get("meta") or {}).get("local_only_audio_files") or (source.get("meta") or {}).get("transcription_only_audio_files"))
                 prior_attachments = {str(Path(path).resolve()) for path in (source.get("meta") or {}).get("user_added_files", [])}
+            from core.team_projects import submission_assets
+            team_refs = submission_assets(self, cid, attachments)
             paths = []
             for item in attachments:
+                if item.get("team"):
+                    continue
                 path = str(Path(item["path"]).resolve())
                 paths.append(path if path in prior_attachments else str(self.checked_file(cid, path)))
             from core.desktop_submission import media_image_inputs
@@ -1041,6 +1045,9 @@ class ConversationRuntime:
             from core.enterprise_client import submission
             question = submission(profile, text)
             message_meta = {**(message.get("meta") or {})}
+            if team_refs:
+                message_meta["team_assets"] = team_refs
+                message["content"] = message["content"] or "请阅读我选中的项目资料。"
             # Tool-review shortcuts keep generated instructions in the model
             # content while presenting a readable request in the conversation.
             message_meta["display_content"] = display_text
@@ -1120,12 +1127,19 @@ class ConversationRuntime:
             from core.enterprise_client import submission
             text = str(message.get("content") or "")
             attachments = p.get("attachments") or []
-            built = user_payload(text, [str(self.checked_file(cid, item["path"])) for item in attachments],
+            from core.team_projects import submission_assets
+            team_refs = submission_assets(self, cid, attachments)
+            if team_refs:
+                text += "\n本次补充引用了项目资料，请用 team_resource 读取指定版本。\n" + json.dumps(team_refs, ensure_ascii=False)
+            built = user_payload(text, [str(self.checked_file(cid, item["path"])) for item in attachments if not item.get("team")],
                 workspace=self.workspace(cid), supports_vision=profile.get("supports_vision", False),
                 media_images=bool(accepted.get("multimedia_images")),
                 keep_audio_local=bool(preferences.get("keep_audio_local")))
             message.update(content=built["content"], content_parts=built["content_parts"])
             message["meta"] = {**(message.get("meta") or {}), **(built.get("meta") or {}), "desktop_attachments": attachments}
+            if team_refs:
+                message["meta"]["team_assets"] = team_refs
+                message["meta"]["display_content"] = text.split("\n本次补充引用了项目资料", 1)[0]
             question = submission(profile, text)
             if question:
                 message["meta"]["enterprise_submission"] = question

@@ -996,6 +996,16 @@ export function useWorkbenchController() {
     const id = selectedId.current;
     try { await saveView(); } catch (failure) { error((failure as Error).message); return; }
     if (selectedId.current !== id) return;
+    if (path.startsWith('team-file:')) {
+      try {
+        const ref=JSON.parse(path.slice(10)),meta=stateRef.current.current?.meta;
+        if (!meta?.team_project_key || (ref.project_key && ref.project_key!==meta.team_project_key)
+            || (ref.space_id && ref.space_id!==meta.team_project_id)) throw Error('资料不属于当前项目。');
+        changeWorkspace({selected:'team-file',teamFile:{...ref,space_id:meta.team_project_id,project_key:meta.team_project_key}});
+        setWorkspaceOpen(true);
+      } catch (e) { error((e as Error).message); }
+      return;
+    }
     const select = (file: FileSession) => {
       if (edit && file.payload.kind === 'html') host.set('file-source:' + file.id, true);
       if (showChanges || edit) setEditors(previous => previous.map(item => item.file.path === file.path ? {...item, showChanges} : item));

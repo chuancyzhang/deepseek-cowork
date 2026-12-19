@@ -1,21 +1,25 @@
 import {useEffect,useRef,useState} from 'react';
-import {ArrowLeft,ArrowUpRight,Blocks,BookOpen,Check,ChevronRight,ClipboardList,Download,FileText,Folder,MessageSquare,Pencil,Plus,Plug,RefreshCw,Settings2,Upload,UserPlus,Users,X} from 'lucide-react';
+import {ArrowLeft,ArrowUpRight,Blocks,BookOpen,Check,ChevronRight,ClipboardList,Trash2,FileText,MessageSquare,Pencil,Plus,Plug,RefreshCw,Settings2,UserPlus,Users,X} from 'lucide-react';
 import {ErrorState,JobProgress,PageHead} from '../Management';
 import {operation,rpc} from '../managementApi';
 import {useWorkbench} from '../host/Host';
 import {useEnterpriseAccount} from '../host/EnterpriseAccount';
 import {editable,manager,roleName,SharedIcon,teamParams,useTeamActions} from '../teamProjects';
 import TeamEditor,{sourceKey,sources,titles,type Detail,type EditorItem} from './TeamEditor';
+import TeamFiles,{fileRef} from './TeamFiles';
+import {FileMark} from './LibraryCovers';
 import TeamThread from './TeamThread';
 import TeamMethods from './TeamMethods';
 import {TeamPager,useTeamPage} from './TeamPage';
 import Dialog from '../Dialog';
 
 const tabs=[['overview','概览'],['threads','共享对话'],['assets','资料与成果'],['skill','共享能力']];
+const activityNames:Record<string,string>={'asset.withdraw':'删除资料','asset.restore':'恢复资料','asset.purge':'彻底删除资料','asset.update':'更新资料',
+  'asset.published':'上传资料','share.withdraw':'删除共享内容','share.restore':'恢复共享内容','share.purge':'彻底删除共享内容','message.send':'发送消息','thread.create':'新建共享对话','folder.created':'新建文件夹'};
 const projectTabs={assets:'资料',shares:'成果',skill:'Skill',mcp:'MCP',methods:'做法',plans:'计划',threads:'共享对话',activity:'动态'};
 type Section=keyof typeof projectTabs;
 const itemKind={plans:'plan',assets:'asset',shares:'result',skill:'skill',mcp:'mcp',threads:'thread'} as const;
-const icons={plans:ClipboardList,assets:Folder,shares:FileText,skill:Blocks,mcp:Plug,threads:SharedIcon,activity:RefreshCw};
+const icons={plans:ClipboardList,assets:FileText,shares:FileText,skill:Blocks,mcp:Plug,threads:SharedIcon,activity:RefreshCw};
 const shortDate=(seconds:number)=>seconds?new Date(seconds*1000).toLocaleDateString('zh-CN',{month:'numeric',day:'numeric'}):'';
 const message=(e:unknown)=>(e as Error).message;
 const planState=(state:string)=>state==='completed'?'已完成':state==='in_progress'?'进行中':'待办';
@@ -60,9 +64,25 @@ function Directory(){
     return ()=>{active=false;};
   },[version]);
   const join=destination.mode==='join';
+  const [removed,showRemoved]=useState(false),[deleted,setDeleted]=useState<any[]>([]);
+  useEffect(()=>{
+    if(!removed)return;
+    const ctrl=new AbortController();
+    void (async()=>{
+      const rows:any[]=[];
+      let page;
+      do{
+        page=await operation('team.list',{filters:{removed:true,limit:100,offset:rows.length}},undefined,ctrl.signal);
+        rows.push(...page.items);
+      }while(page.has_more&&page.items.length);
+      if(!ctrl.signal.aborted)setDeleted(rows.filter(row=>row.state==='deleted'&&manager(row)));
+    })().catch(e=>{if(!ctrl.signal.aborted)fail(e.message);});
+    return ()=>ctrl.abort();
+  },[removed,version]);
   return <>
     <PageHead title={join?'加入团队项目':'团队项目'} back={join?()=>select({}):undefined}>
       <button title="刷新项目" className="icon-button" onClick={refresh}><RefreshCw size={15}/></button>
+      {!join&&<button className="icon-button" aria-pressed={removed} title="已删除的团队项目" onClick={()=>showRemoved(v=>!v)}><Trash2 size={16}/></button>}
       {!join&&<button className="primary" onClick={()=>select({mode:'create'})}><Plus size={16}/>新建团队项目</button>}
     </PageHead>
     {(directory.failure||error)&&<ErrorState message={directory.failure||error} retry={refresh}/>}
@@ -77,7 +97,11 @@ function Directory(){
             refresh();if(live.current&&response==='accept')select({id:item.space_id});
           })}>{response==='accept'?'加入':'拒绝'}</button>)}
       </div>)}</article>}
-    {!join&&<div className="team-grid">{directory.items.map(team=>
+    {removed&&!join&&<section><h3>已删除的团队项目</h3>{deleted.map(t=><div key={t.id} className="team-item">
+      <span className="grow">{t.name}</span><button className="secondary" disabled={busy} onClick={()=>void act(async()=>{
+        await write({space_id:t.id},'space.undelete',{revision:t.revision});refresh();
+      })}>恢复</button></div>)}{!deleted.length&&<p className="muted">没有可恢复的项目</p>}</section>}
+    {!join&&!removed&&<div className="team-grid">{directory.items.map(team=>
       <button className="library-collection" key={team.id} onClick={()=>select({id:team.id})}><Users size={23} className="team-symbol"/>
         <span><strong>{team.name}</strong><small>{team.description||roleName(team.role)}</small></span><ChevronRight size={16}/></button>)}
       {!directory.items.length&&!directory.failure&&<p className="muted">从新建团队项目开始，或接受同事的邀请。</p>}
@@ -111,12 +135,13 @@ function ProjectHome({team}:{team:Detail}){
   const c=useWorkbench();
   const {destination,select,start,refresh}=useTeamActions();
   const {act,write,live,busy,feedback,progress}=useActions();
+  const [bin,binSection]=useState('');
   const [editor,edit]=useState<EditorItem>(),[object,inspect]=useState<any>(),[notice,notify]=useState('');
   const section=destination.section||'overview';
   const assets=['assets','shares'].includes(section),ability=['skill','mcp','methods'].includes(section);
   const active=ability?'skill':assets?'assets':section==='plans'||section==='activity'?'overview':section;
   const id=team.id,canWrite=editable(team),admin=manager(team);
-  const go=(section:string)=>{inspect(null);notify('');select({id,section});};
+  const go=(section:string)=>{binSection('');inspect(null);notify('');select({id,section});};
   function show(group:Section,item:any){
     if(group==='threads'){
       c.host.set<Record<string,boolean>>('sidebar:expanded',old=>({...old,['project:'+team.key]:true}));
@@ -126,27 +151,43 @@ function ProjectHome({team}:{team:Detail}){
     const kind=group==='plans'?'plan':group==='assets'?'asset':'share';
     void act(async()=>{
       const value=await operation('team.object',{...teamParams(team),kind,id:item.id},progress);
-      if(live.current)inspect({...value,group});
+      if(!live.current)return;
+      if(group==='assets'){
+        if(value.state!=='active')throw Error('资料已删除，请刷新。');
+        select({id,section:'assets',file:fileRef(team,value)});return;
+      }
+      inspect({...value,group});
     });
   }
   function changed(){refresh();inspect(null);edit(undefined);}
-  async function upload(value?:any){
-    const path=await rpc('dialog.choose',{kind:'file'});
-    if(!path)return;
-    const upload_id=await operation('team.upload',{...teamParams(team),path,operation_id:crypto.randomUUID()},progress);
-    await write(teamParams(team),'asset.publish',{upload_id,...(value?{asset_id:value.id,revision:value.revision}:{})});
-    notify('资料已上传');changed();
+  const inBin=bin===section&&canWrite;
+  async function remove(item:any,operation:'withdraw'|'restore'|'purge'){
+    if(operation!=='restore'){
+      const detail=operation==='withdraw'?await operationPreview(item):'所有历史版本均将永久删除，无法恢复。';
+      if(await c.confirm((operation==='withdraw'?'删除':'彻底删除')+'「'+item.title+'」？',detail,['取消','确认删除'])!==1)return;
+    }
+    await write(teamParams(team),'share.'+operation,{id:item.id,revision:item.revision});
+    changed();
+  }
+  async function operationPreview(item:any){
+    const info=await operation('team.withdrawal_preview',{...teamParams(team),id:item.id});
+    const affected=info.attachments.filter((v:any)=>!v.retained).map((v:any)=>v.name);
+    return '所有成员将无法继续使用，可从回收站恢复。'+(affected.length?'以下独立附件也会移入资料回收站：'+affected.join('、'):'');
   }
   const selected=editor||(destination.mode==='thread'&&canWrite?{kind:'thread' as const}:
     destination.mode==='settings'&&admin?{kind:'project' as const,value:team}:undefined);
   const add=(key:Section)=>{
-    if(!canWrite||key==='methods'||key==='activity')return null;
-    const Icon=key==='assets'?Upload:Plus;
-    return <button disabled={busy} className="secondary" onClick={()=>{
-      if(key==='assets')void act(()=>upload());else edit({kind:itemKind[key]});
-    }}><Icon size={15}/>{key==='assets'?'上传资料':'新建'+titles[itemKind[key]]}</button>;
+    if(!canWrite||key==='methods'||key==='activity'||key==='assets')return null;
+    const canRemove=['shares','skill','mcp'].includes(key);
+    return <div className="button-row">
+      {canRemove&&<button className="icon-button" title={inBin?'退出回收站':'回收站'} onClick={()=>binSection(inBin?'':section)}>
+        {inBin?<ArrowLeft size={16}/>:<Trash2 size={16}/>}</button>}
+      {inBin?<span>回收站</span>:<button disabled={busy} className="secondary" onClick={()=>edit({kind:itemKind[key]})}>
+        <Plus size={15}/>新建{titles[itemKind[key]]}</button>}
+    </div>;
   };
   const rows=(key:Section,compact=false)=><Rows key={key} group={key} team={team} compact={compact}
+    bin={!compact&&inBin} remove={(item,action)=>void act(()=>remove(item,action))}
     show={item=>show(key,item)} visit={()=>go(key)} busy={busy}/>;
   return <>
     <header className="team-heading">
@@ -190,20 +231,16 @@ function ProjectHome({team}:{team:Detail}){
         if(!live.current)return;
         c.host.set('library:source','weknora');c.host.set('library:team-target',kb);await c.goRoute('library');
       })}><BookOpen size={17}/>{team.library.name}<small>WeKnora</small><ArrowUpRight size={15}/></button>}
-      {section==='methods'?<TeamMethods space={team} canPublish={canWrite}/>:rows(section as Section)}
+      {section==='assets'?<TeamFiles team={team}/>:section==='methods'?<TeamMethods space={team} canPublish={canWrite}/>:rows(section as Section)}
     </>}
     {object&&!selected&&<Dialog title={object.title||object.name} className="team-dialog" onClose={()=>inspect(null)}>
       {feedback}<p className="muted">{object.author_name} · {shortDate(object.updated_at)}</p>
       <p className="team-body">{object.description||object.snapshots?.[0]?.body}</p>
-      {object.revisions?.map((rev:any)=><div className="team-item" key={rev.id}>版本 {rev.number} · {rev.author_name}
-        <button className="secondary" disabled={busy} onClick={()=>void act(async()=>{
-          const path=await rpc('dialog.save',{name:object.name});
-          if(path)await operation('team.download',{...teamParams(team),revision_id:rev.id,path},progress);
-        })}><Download size={14}/>下载</button></div>)}
       {object.snapshots?.slice(1).map((rev:any)=><details key={rev.id}><summary>版本 {rev.number} · {rev.author_name}</summary><p className="team-body">{rev.body}</p></details>)}
       <div className="button-row">
         {canWrite&&<button className="secondary" disabled={busy} onClick={()=>edit({kind:itemKind[object.group as keyof typeof itemKind],value:object})}><Pencil size={15}/>编辑</button>}
-        {object.group==='assets'&&canWrite&&<button className="secondary" disabled={busy} onClick={()=>void act(()=>upload(object))}><Upload size={15}/>上传新版</button>}
+        {canWrite&&['shares','skill','mcp'].includes(object.group)&&
+          <button className="error-text" disabled={busy} onClick={()=>void act(()=>remove(object,'withdraw'))}><Trash2 size={15}/>删除</button>}
         {object.group==='plans'&&canWrite&&object.state!=='completed'&&<button className="secondary" disabled={busy} onClick={()=>void act(async()=>{
           await write(teamParams(team),'plan.status',{id:object.id,revision:object.revision,state:'completed',completion:'已完成'});changed();
         })}><Check size={15}/>完成计划</button>}
@@ -230,17 +267,20 @@ function ProjectHome({team}:{team:Detail}){
   </>;
 }
 
-function Rows({group,team,compact,busy,show,visit}:{group:Section;team:Detail;compact:boolean;busy:boolean;show:(item:any)=>void;visit:()=>void}){
+function Rows({group,team,compact,busy,show,visit,bin,remove}:{bin:boolean;remove:(item:any,action:'restore'|'purge')=>void;group:Section;team:Detail;compact:boolean;busy:boolean;show:(item:any)=>void;visit:()=>void}){
   const {version}=useTeamActions();
-  const page=useTeamPage<any>(team.id,group,version+team.event_version);
+  const page=useTeamPage<any>(team.id,group,version+team.event_version,bin?{state:'withdrawn'}:{});
   const Icon=icons[group as keyof typeof icons];
   const combined=['assets','shares','skill','mcp'].includes(group);
   const items=compact?page.items.slice(0,combined?2:4):page.items;
   const content=<>
     {page.loading?<p className="muted" role="status">正在读取…</p>:page.failure?<ErrorState message={page.failure} retry={page.refresh}/>:
       !items.length&&!page.index?<button className="team-item empty" onClick={visit}>暂无{projectTabs[group]}</button>:null}
-    {items.map(item=><button key={item.id} className="team-item" disabled={busy||group==='activity'} onClick={()=>show(item)}>
-      <Icon size={17}/><span className="grow" title={item.title||item.name}>{item.title||item.name||item.actor_name+' · '+item.kind}
+    {items.map(item=>bin?<div key={item.id} className="team-item"><Icon size={17}/><span className="grow">{item.title}</span>
+      <button className="secondary" disabled={busy} onClick={()=>remove(item,'restore')}>恢复</button>
+      {manager(team)&&<button className="error-text" disabled={busy} onClick={()=>remove(item,'purge')}>彻底删除</button>}</div>:
+      <button key={item.id} className="team-item" disabled={busy||group==='activity'} onClick={()=>show(item)}>
+       {group==='assets'?<FileMark item={item}/>:<Icon size={17}/>}<span className="grow" title={item.title||item.name}>{item.title||item.name||item.actor_name+' · '+(activityNames[item.kind]||item.kind)+(item.details?.name?' · '+item.details.name:'')}
         {!compact&&<small>{item.author_name}{item.latest?' · 第 '+item.latest+' 版':''}{item.assignee_name?' · '+item.assignee_name:''}</small>}
       </span>
       <small>{group==='plans'?planState(item.state):group==='skill'?'Skill':group==='mcp'?'MCP':shortDate(item.updated_at||item.created_at)}</small>
@@ -298,6 +338,10 @@ function Members({team}:{team:Detail}){
     {pendingList.map(v=><div className="team-item" key={v.id}><span className="grow">{v.recipient_name}</span>
       <small>{roleName(v.role)}</small>{(owner||v.role!=='admin')&&<button disabled={busy} className="secondary"
         onClick={()=>save('invite.revoke',{id:v.id,revision:v.revision})}>撤销邀请</button>}</div>)}
+    {admin&&<div className="button-row"><button className="error-text" disabled={busy} onClick={()=>void act(async()=>{
+      if(await confirm('删除团队项目「'+team.name+'」？','所有成员将失去项目访问权限。管理者可以从团队项目列表的回收站恢复。',['取消','删除项目'])!==1)return;
+      await write(teamParams(team),'space.delete',{revision:team.revision});refresh();select({});
+    })}><Trash2 size={14}/>删除团队项目</button></div>}
     {inviting&&<Dialog title="邀请成员" className="team-dialog" onClose={close} closeDisabled={busy}>
       <div className="team-import"><input autoFocus placeholder="搜索姓名或邮箱" value={query} onChange={e=>search(e.target.value)}/>
         {!inherited&&<select aria-label="邀请角色" value={role} onChange={e=>choose(e.target.value)}>{options}</select>}

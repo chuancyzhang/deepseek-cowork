@@ -26,6 +26,8 @@ class DesktopJobs:
         self.lock = threading.RLock()
         self.executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="desktop-job")
         self.active = {}
+        # Polling a shared thread must not archive the transcript in the global jobs history.
+        self.transient = {}
         while unfinished := self.list(status="active"):
             for job in unfinished:
                 reason = "应用上次退出时此操作未完成。已有结果已保留，可重新操作。"
@@ -55,6 +57,9 @@ class DesktopJobs:
                 "SELECT value FROM desktop_view_state WHERE " + " AND ".join(clauses) + " ORDER BY key DESC LIMIT ?", params)]
 
     def get(self, identity):
+        with self.lock:
+            if identity in self.transient:
+                return copy.deepcopy(self.transient[identity])
         job = self.service.store.get_state("job:" + identity)
         if not job:
             raise ValueError("操作记录不存在。")
@@ -63,6 +68,15 @@ class DesktopJobs:
     def save(self, job):
         with self.lock:
             now = time.time()
+            if job.get("transient"):
+                job["updated_at"] = now
+                self.transient[job["id"]] = copy.deepcopy(job)
+                for key, record in list(self.transient.items()):
+                    if record["status"] in ("completed", "failed", "cancelled") and (
+                            now - record["updated_at"] > 60 or len(self.transient) > 48):
+                        self.transient.pop(key)
+                self.service.publish({"event": "job", "data": copy.deepcopy(job)})
+                return
             previous = self.service.store.get_state("job:" + job["id"], {})
             entries = previous.get("logs", [])
             entry = {"at": now, "status": job["status"], "message": str(job.get("message") or job.get("error") or "")}
@@ -73,17 +87,19 @@ class DesktopJobs:
             self.service.store.put_state("job:" + job["id"], job)
             self.service.publish({"event": "job", "data": copy.deepcopy(job)})
 
-    def submit(self, title, operation, *, on_settled=None):
+    def submit(self, title, operation, *, on_settled=None, transient=False):
         state = getattr(self.service, "state", None)
         with state.lock if state is not None else nullcontext():
             if state is not None and (state.update_preparing or state.shutdown_requested):
                 raise RuntimeError("应用正在准备退出或安装更新，请稍后重试。")
-            return self._submit(title, operation, on_settled=on_settled)
+            return self._submit(title, operation, on_settled=on_settled, transient=transient)
 
-    def _submit(self, title, operation, *, on_settled=None):
+    def _submit(self, title, operation, *, on_settled=None, transient=False):
         identity = f"{time.time_ns()}-{uuid.uuid4().hex[:10]}"
         cancelled = JobCancellation()
         job = {"id": identity, "title": title, "status": "queued", "message": "等待处理", "error": "", "result": None, "created_at": time.time()}
+        if transient:
+            job["transient"] = True
         self.save(job)
         log.info("job_submitted id=%s title=%s", identity, title)
         with self.lock:

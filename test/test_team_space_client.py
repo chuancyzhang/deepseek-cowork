@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -51,6 +52,55 @@ class TeamSpaceClientTests(unittest.TestCase):
                 return httpx.Response(403, json={"error": {"code": "space_model_forbidden", "message": "空间已撤权"}}) if self.denied else httpx.Response(200, json={"allowed": True})
             return httpx.Response(200, json={"items": []})
         self.client = TeamSpaceClient(self.enterprise, self.local, transport=httpx.MockTransport(center))
+
+    def test_project_context_keeps_private_input_local_and_revalidates_versions(self):
+        from core.team_projects import prepare_project_context, project_key
+        source = {"name": "读书会", "description": "活动筹备", "revision": 1, "role": "viewer",
+                  "assets": [], "discussions": [{"title": "活动计划", "body": "周五下午"}],
+                  "shares": [{"title": "邀请文案", "kind": "skill", "body": "先写主题",
+                              "share_id": "invite", "snapshot_id": "v1"}]}
+        history = [{"role": "user", "content": "私人草稿，给我一段邀请文案"}]
+        with patch.object(self.client, "request", return_value=source) as request:
+            prepare_project_context(self.client, self.binding, history, "first")
+            request.assert_called_once_with("GET", "/team-spaces/space/context")
+        context = self.client.project_message
+        self.assertTrue(context["meta"]["hidden"])
+        self.assertIn("周五下午", context["content"])
+        self.assertNotIn("私人草稿", context["content"])
+        self.assertEqual(self.client.project_references["snapshots"], [{"share_id": "invite", "snapshot_id": "v1"}])
+        self.assertEqual(len(self.storage.list_team_space_conversations("company", "member")), 1)
+        self.assertFalse(self.storage.list_team_space_conversations("company", "other"))
+        self.assertFalse(self.storage.list_conversation_summaries(sidebar_only=True))
+        self.assertNotEqual(project_key(self.identity, "space"), project_key({**self.identity, "member_id": "other"}, "space"))
+        source["shares"][0]["snapshot_id"] = "v2"
+        with patch.object(self.client, "request", return_value=source):
+            prepare_project_context(self.client, self.binding, history + [context], "next")
+        self.assertEqual({s["snapshot_id"] for s in self.client.project_references["snapshots"]}, {"v1", "v2"})
+
+    def test_mention_uses_only_shared_inputs_and_retries_the_reply_not_the_question(self):
+        from core.team_projects import answer_thread
+        source = {"name": "读书会", "description": "活动筹备", "revision": 1, "role": "member",
+                  "assets": [], "discussions": [], "shares": []}
+        service = Mock()
+        service.config.get_projects.return_value = []
+        service.config.get_model_profile.return_value = {"id": "model", "api_key": "private-key"}
+        service.config.get_selected_model_id.return_value = "model"
+        client = Mock(identity=self.identity, local_store=self.local)
+        client.object.return_value = {"thread_id": "welcome", "author_id": "member", "sequence": 2, "body": "@Cowork 写邀请"}
+        client.request.side_effect = [{"state": "unknown"}, source, {"state": "confirmed", "result": {"id": "answer"}}]
+        client.collection.return_value = {"items": [{"sequence": 1, "author_name": "同事", "body": "周五三点"}]}
+        client.execute.return_value = {"id": "answer"}
+        provider = Mock()
+        provider.chat_stream.return_value = iter([{"type": "content", "content": "欢迎参加！"}])
+        args = client, service, "space", {"thread_id": "welcome", "message_id": "question"}, threading.Event(), Mock()
+        with patch.object(LLMFactory, "create_provider_from_profile", return_value=provider), \
+                patch("core.team_spaces.bind_space_provider"), patch("core.data_security.close_provider_run"):
+            self.assertEqual(answer_thread(*args), answer_thread(*args))
+        provider.chat_stream.assert_called_once()
+        self.assertIn("周五三点", provider.chat_stream.call_args.args[0][0]["content"])
+        self.assertIsNone(provider.chat_stream.call_args.kwargs["tools"])
+        client.execute.assert_called_once_with("space", "message.send",
+            {"thread_id": "welcome", "body": "欢迎参加！", "reply_to": "question"}, operation_id="answer-question")
 
     def test_bindings_survive_normal_save_and_meta_updates(self):
         self.storage.upsert_conversation("conversation", title="已改标题", meta={"selected_model_id": "personal"})

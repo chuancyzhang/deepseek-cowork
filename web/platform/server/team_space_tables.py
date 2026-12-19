@@ -213,6 +213,42 @@ class SpaceSnapshot(Base):
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
 
 
+class SpaceThread(Base):
+    __tablename__ = "team_space_threads"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    space_id: Mapped[str] = mapped_column(ForeignKey("team_spaces.id"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    author_id: Mapped[str] = mapped_column(ForeignKey("members.id"))
+    sequence: Mapped[int] = mapped_column(default=0)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class SpaceMessage(Base):
+    __tablename__ = "team_space_messages"
+    __table_args__ = (UniqueConstraint("thread_id", "sequence"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    space_id: Mapped[str] = mapped_column(ForeignKey("team_spaces.id"), index=True)
+    thread_id: Mapped[str] = mapped_column(ForeignKey("team_space_threads.id"), index=True)
+    sequence: Mapped[int] = mapped_column()
+    author_id: Mapped[str] = mapped_column(ForeignKey("members.id"))
+    body: Mapped[str] = mapped_column(Text)
+    reply_to: Mapped[str | None] = mapped_column(String(32), unique=True)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class SpaceLibrary(Base):
+    __tablename__ = "team_space_libraries"
+    space_id: Mapped[str] = mapped_column(ForeignKey("team_spaces.id"), primary_key=True)
+    source: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class SpaceLibraryAccess(Base):
+    """Permissions read by the centre from the configured LDAP knowledge service."""
+    __tablename__ = "team_space_library_access"
+    member_id: Mapped[str] = mapped_column(ForeignKey("members.id"), primary_key=True)
+    grants: Mapped[list] = mapped_column(JSON, default=list)
+
+
 class SpaceOperation(Base):
     __tablename__ = "team_space_operations"
     id: Mapped[str] = mapped_column(String(64), primary_key=True)

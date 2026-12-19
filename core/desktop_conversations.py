@@ -489,6 +489,8 @@ class ConversationActions:
         if method == "conversation.workspace":
             with self.service.lock:
                 self.idle(cid)
+                if self.record(cid)["meta"].get("team_space_required"):
+                    raise ValueError("团队项目对话使用独立工作目录，不能改为个人项目目录。")
                 if len(self.record(cid)["meta"].get("workspace_roots", [])) > 1:
                     raise ValueError("此聊天使用创建时的工作区文件夹。请在项目中编辑后新建聊天。")
                 root = Path(p["path"]).expanduser().resolve()
@@ -908,6 +910,14 @@ class ConversationRuntime:
         if method == "conversation.questions":
             return self.store.questions(cid,p.get("before"))
         if method == "conversation.get":
+            meta = self.storage.get_conversation_meta(cid) or {}
+            if meta.get("team_space_required"):
+                from core.team_spaces import TeamSpaceClient
+                binding = self.storage.get_team_space_binding(cid)
+                current = TeamSpaceClient(self.conversations.service.connections.enterprise.store)
+                current.session()
+                if any(binding[k] != current.identity[k] for k in ("platform_id", "member_id")):
+                    raise ValueError("此对话属于其他企业账号，请切回原账号打开。")
             if not p.get("display_window") or p.get("activate"):
                 self.store.put_state("last_conversation", cid)
             return self.conversation(cid, before=p.get("before"), limit=p.get("limit", 80), compact=bool(p.get("display_window")),

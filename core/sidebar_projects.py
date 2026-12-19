@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import time
 from uuid import UUID
 
@@ -68,6 +69,9 @@ class DesktopSidebar:
         return None
 
     def _project(self, path, placements):
+        # A team placement is an opaque per-account key, never a workspace directory.
+        if isinstance(path, str) and re.fullmatch(r"team:[a-f0-9]{64}", path):
+            return path, path
         project = self.find_project(path, placements=placements)
         if not project:
             raise ValueError("项目已不在侧栏，请刷新后重试。")

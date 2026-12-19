@@ -14,13 +14,13 @@ const Library = lazy(() => import('./management/Library'));
 const Enterprise = lazy(() => import('./management/Enterprise'));
 const PluginManager = lazy(() => import('./plugins/PluginManager'));
 
-export const managementNames: Record<string, string> = { enterprise: '企业账号', capabilities: '能力', library: '资料库', favorites: '常用任务', team: '团队空间', settings: '设置' };
+export const managementNames: Record<string, string> = { enterprise: '企业账号', capabilities: '能力', library: '资料库', favorites: '常用任务', team: '团队项目', settings: '设置' };
 const groups: Record<string, [string, string, any][]> = {
   enterprise: [['enterprise', '企业账号', Users]],
   capabilities: [['skills', '技能', Sparkles], ['mcp', 'MCP 服务', Plug], ['experts', '专家', CircleUserRound],
     ['apps', '应用', LayoutGrid], ['appearance', '外观', Palette], ['plugins', '插件', Puzzle], ['catalog', '全部能力', Boxes]],
   favorites: [['favorites', '常用任务', Star], ['schedule_history', '运行记录', Clock3]],
-  library: [['library', '资料库', BookOpen]], team: [['team', '团队空间', Users]],
+  library: [['library', '资料库', BookOpen]], team: [['team', '团队项目', Users]],
 };
 
 export default function Management({ returnToChat, route, settings, updateSettings, openConversation, onReference, onError, confirm, registerLeave, openEnterpriseAccount, useEnterpriseCapability }: {

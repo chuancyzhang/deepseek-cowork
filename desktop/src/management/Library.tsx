@@ -373,6 +373,16 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
       const result = await catalogLoad();
       if(!result)return;
       if(!local){
+        const linked=source==='weknora'&&scope==='library'&&host.get<any>('library:team-target',null);
+        if(linked){
+          host.set('library:team-target',null);
+          const target=[...result.shared,...result.mine,...result.others].find(k=>String(k.id)===linked.kb_id&&String(k.organization_id||'')===linked.organization_id);
+          const account=status?.sources?.weknora;
+          if(!target||account?.base_url!==linked.url||String(account?.tenant_id)!==linked.tenant_id){
+            setFailure('当前账号无权读取关联知识库，请检查资料库连接。');return;
+          }
+          setRecent(false);setStarred(false);await children(target,[]);return;
+        }
         if(view.refreshRequired&&collection)await children(collection,parents,1,searchTerm,true);
         return;
       }

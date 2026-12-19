@@ -61,6 +61,10 @@ def team_space_router(service, principal, read_json):
     def object_detail(space_id: str, kind: str, object_id: str, request: Request):
         return service.get(principal(request)["id"], space_id, kind, object_id)
 
+    @router.get("/team-spaces/{space_id}/context")
+    def context(request: Request, space_id: str):
+        return service.context(principal(request)["id"], space_id)
+
     @router.get("/team-spaces/{space_id}/shares/{share_id}/withdrawal-preview")
     def withdrawal_preview(space_id: str, share_id: str, request: Request):
         return service.withdrawal_preview(principal(request)["id"], space_id, share_id)

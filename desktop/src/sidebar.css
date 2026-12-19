@@ -74,13 +74,17 @@
 .sidebar .project-heading {border-radius: 7px}
 .sidebar .project-heading svg {flex: none}
 .sidebar .project-linked {color: var(--link)}
-.sidebar .project-toggle {flex: none; width: 26px; height: 30px; padding: 0; border-radius: 6px}
+.sidebar .project-toggle {flex: none; width: 18px; height: 30px; padding: 0; border-radius: 6px;color:var(--muted)}
 .sidebar .project-toggle + .project-enter {padding-inline-start: 0}
-@media not (pointer: coarse) {
-  .sidebar .project-toggle > svg:last-child {display: none}
-  .sidebar .project-heading:is(:hover, :has(:focus-visible)) .project-toggle > svg:first-child {display: none}
-  .sidebar .project-heading:is(:hover, :has(:focus-visible)) .project-toggle > svg:last-child {display: block}
-}
+.sidebar .project-heading .project-enter {gap:7px}
+.sidebar .project-section .sidebar-section-actions {opacity:1}
+.sidebar .project-section>button:first-child {font:inherit;color:inherit}
+.sidebar .project-conversations .history-select {min-height:30px;padding:6px 4px;gap:7px}
+.app-shell .sidebar .team-symbol,.app-shell .team-symbol {color:color-mix(in srgb,var(--link) 55%,#0eaa79)}
+.sidebar .project-heading.selected {background:var(--hover)}
+.sidebar .sidebar-destinations {grid-template-columns:1fr 1fr 1.2fr;gap:0}
+.sidebar .sidebar-destinations>button {padding:9px 1px;justify-content:center;gap:4px;font-size:12px}
+.sidebar .sidebar-destinations svg {width:15px}
 .sidebar .project-toggle:hover {background: var(--bg)}
 .sidebar .project-heading > button:focus-visible {outline-offset: -2px}
 .sidebar .project-heading:hover,

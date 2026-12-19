@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import time
+from urllib.parse import urlsplit
 
 from sqlalchemy import func, select, update
 
@@ -17,14 +18,55 @@ from .departments import available_models, model_allowed
 from .security import PlatformError, digest, encode
 from .team_space_tables import (TeamSpace, SpaceMember, SpaceInvite, SpacePlan, SpaceComment,
     SpaceActivity, SpaceFolder, SpaceUpload, SpaceAsset, SpaceAssetRevision, SpaceShare,
-    SpaceSnapshot, SpaceOperation, is_shared_method)
+    SpaceSnapshot, SpaceOperation, SpaceThread, SpaceMessage, SpaceLibrary, SpaceLibraryAccess, is_shared_method)
 
 log = logging.getLogger(__name__)
 OBJECTS = {"plan": SpacePlan, "comment": SpaceComment, "asset": SpaceAsset, "share": SpaceShare,
            "folder": SpaceFolder, "upload": SpaceUpload, "snapshot": SpaceSnapshot,
-           "asset_revision": SpaceAssetRevision, "invite": SpaceInvite}
+           "asset_revision": SpaceAssetRevision, "invite": SpaceInvite, "thread": SpaceThread, "message": SpaceMessage}
 COLLECTIONS = {"plans": SpacePlan, "comments": SpaceComment, "assets": SpaceAsset,
-               "shares": SpaceShare, "folders": SpaceFolder, "activity": SpaceActivity, "invites": SpaceInvite}
+               "shares": SpaceShare, "folders": SpaceFolder, "activity": SpaceActivity, "invites": SpaceInvite,
+               "threads": SpaceThread, "messages": SpaceMessage}
+
+
+def library_source(value):
+    if value == {}:
+        return {}
+    keys = {"url", "tenant_id", "organization_id", "kb_id", "name", "inherit"}
+    if not isinstance(value, dict) or set(value) != keys or type(value["inherit"]) is not bool:
+        raise PlatformError("invalid_library", "请选择资料库和权限来源。")
+    source = {k: text(value[k], 512, required=k != "organization_id") for k in keys - {"inherit"}}
+    url = urlsplit(source["url"])
+    if url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.query or url.fragment:
+        raise PlatformError("invalid_library", "请选择有效的 WeKnora 服务。")
+    if value["inherit"] and not source["organization_id"]:
+        raise PlatformError("invalid_library", "继承权限需要关联 WeKnora 共享空间。")
+    return {**source, "inherit": value["inherit"]}
+
+
+def effective_role(db, member, source):
+    if member.role in ("owner", "admin") or not source.get("inherit"):
+        return member.role
+    access = db.get(SpaceLibraryAccess, member.member_id)
+    for grant in (access.grants if access else []):
+        if all(source.get(k) == grant.get(k) for k in ("url", "tenant_id", "organization_id", "kb_id")):
+            return "member" if grant.get("permission") in ("editor", "admin", "owner", "write") else "viewer"
+    return "viewer"
+
+
+def validate_capability(kind, body):
+    if kind == "mcp":
+        try:
+            url = urlsplit(body)
+            allowed = url.scheme in ("https", "http") and url.hostname and url.username is None and not (
+                url.query or url.fragment or re.search(r"[\s\\]", body))
+            if allowed and len(body) <= 2048:
+                return
+        except ValueError:
+            pass
+        raise PlatformError("invalid_mcp", "只共享 HTTP 服务地址，请移除账号、密钥、查询参数和片段。")
+    if kind == "skill" and (not body or len(body) > 60000):
+        raise PlatformError("invalid_skill", "Skill 正文应为 1 至 60000 字。")
 
 
 def text(value, maximum, *, required=False):
@@ -86,6 +128,15 @@ class TeamSpaces:
         if not space or not membership or not membership.active:
             raise PlatformError("space_forbidden", "此空间不存在或你已没有访问权限。", 403)
         return space, membership
+
+    @staticmethod
+    def source(db, space_id):
+        row = db.get(SpaceLibrary, space_id)
+        return row.source if row else {}
+
+    def editor(self, db, member):
+        if effective_role(db, member, self.source(db, member.space_id)) not in ("owner", "admin", "member"):
+            raise PlatformError("space_read_only", "此项目仅可查看。请联系项目管理者调整权限。", 403)
 
     @staticmethod
     def manager(membership, *, owner=False):
@@ -163,13 +214,17 @@ class TeamSpaces:
             if search:
                 query = query.where(TeamSpace.name.contains(text(search, 200), autoescape=True))
             rows = list(db.execute(query.order_by(TeamSpace.updated_at.desc(), TeamSpace.id).offset(offset).limit(limit + 1)))
-            return {"items": [self.space_view(s, m) for s, m in rows[:limit]], "has_more": len(rows) > limit}
+            return {"items": [{**self.space_view(s, m), "role": effective_role(db, m, self.source(db, s.id))}
+                              for s, m in rows[:limit]], "has_more": len(rows) > limit}
 
     def detail(self, actor, space_id):
         with self.database.transaction() as db:
             space, membership = self.access(db, space_id, actor)
             result = self.space_view(space, membership)
-            result["members"] = [{"id": m.member_id, "name": user.name, "role": m.role,
+            result["library"] = source = self.source(db, space_id)
+            result["role"] = effective_role(db, membership, source)
+            result["members"] = [{"id": m.member_id, "name": user.name, "role": effective_role(db, m, source),
+                "custom_role": m.role,
                 "active": m.active, "enabled": user.enabled, "revision": m.revision}
                 for m, user in db.execute(select(SpaceMember, Member).join(Member, Member.id == SpaceMember.member_id)
                     .where(SpaceMember.space_id == space_id).order_by(SpaceMember.joined_at))]
@@ -178,6 +233,32 @@ class TeamSpaces:
                 SpacePlan.space_id == space_id, SpacePlan.state != "completed"))
             result["models"] = [{"id": m.id, "name": m.name, "enabled": m.enabled} for m in available_models(db, actor)]
             return result
+
+    def context(self, actor, space_id):
+        """Bounded public excerpts. Relevance scoring and all private queries stay on the desktop."""
+        with self.database.transaction() as db:
+            space, member = self.access(db, space_id, actor)
+            shares = db.execute(select(SpaceShare, SpaceSnapshot).join(SpaceSnapshot,
+                (SpaceSnapshot.share_id == SpaceShare.id) & (SpaceSnapshot.number == SpaceShare.latest))
+                .where(SpaceShare.space_id == space_id, SpaceShare.state == "active",
+                       SpaceShare.content_type.in_(("result", "skill", "mcp")))
+                .order_by(SpaceShare.updated_at.desc()).limit(40))
+            assets = db.execute(select(SpaceAsset, SpaceAssetRevision).join(SpaceAssetRevision,
+                (SpaceAssetRevision.asset_id == SpaceAsset.id) & (SpaceAssetRevision.number == SpaceAsset.latest))
+                .where(SpaceAsset.space_id == space_id, SpaceAsset.state == "active")
+                .order_by(SpaceAsset.updated_at.desc()).limit(40))
+            discussions = db.execute(select(SpaceThread.title, SpaceMessage).join(SpaceMessage,
+                SpaceMessage.thread_id == SpaceThread.id).where(SpaceThread.space_id == space_id)
+                .order_by(SpaceMessage.created_at.desc()).limit(40))
+            return {"name": space.name, "description": space.description, "revision": space.description_revision,
+                "role": effective_role(db, member, self.source(db, space_id)), "library": self.source(db, space_id),
+                "shares": [{"title": s.title, "kind": s.content_type, "share_id": s.id,
+                    "snapshot_id": v.id, "version": v.number, "body": v.body[:6000]} for s, v in shares],
+                "assets": [{"name": a.name, "description": a.description[:500], "asset_id": a.id,
+                    "revision_id": v.id, "version": v.number, "size": v.size} for a, v in assets],
+                "discussions": [{"title": title, "body": m.body[:1200], "thread_id": m.thread_id,
+                    "author": "Cowork" if m.reply_to else self.member_name(db, m.author_id),
+                    "sequence": m.sequence} for title, m in discussions]}
 
     def candidates(self, actor, query):
         query = text(query, 200)
@@ -214,16 +295,19 @@ class TeamSpaces:
                 self.manager(membership)
             query = select(cls).where(cls.space_id == space_id)
             if content_type:
-                if cls is not SpaceShare or content_type not in ("result", "method"):
+                if cls is not SpaceShare or content_type not in ("result", "method", "skill", "mcp"):
                     raise PlatformError("invalid_content_type", "请选择成果或做法。")
                 query = query.where(cls.content_type == content_type)
-            if cls is SpaceShare and state:
+            if cls in (SpaceShare, SpaceAsset) and state:
                 query = query.where(cls.state == state)
             if search and hasattr(cls, "name"):
                 query = query.where(cls.name.contains(text(search, 200), autoescape=True))
             elif search and hasattr(cls, "title"):
                 query = query.where(cls.title.contains(text(search, 200), autoescape=True))
-            if cls is SpaceActivity:
+            if cls is SpaceMessage:
+                self.object(db, "thread", target_id, space_id)
+                query = query.where(cls.thread_id == target_id, cls.sequence > after).order_by(cls.sequence.desc())
+            elif cls is SpaceActivity:
                 query = query.where(cls.sequence > after).order_by(cls.sequence.desc())
             elif cls is SpaceComment:
                 if target_kind:
@@ -364,13 +448,18 @@ class TeamSpaces:
 
     def dispatch(self, db, actor, space, membership, action, p, *, invitation):
         if action == "space.create":
-            fields(p, {"name", "description"})
+            fields(p, {"name", "description", "allow_personal", "library"})
+            if type(p.get("allow_personal", False)) is not bool:
+                raise PlatformError("invalid_policy", "请选择允许的模型。")
             space = TeamSpace(id=uid(), name=text(p.get("name"), 120, required=True),
+                allow_personal=p.get("allow_personal", False),
                 description=text(p.get("description", ""), 20000), owner_id=actor,
                 revision=1, description_revision=1, event_version=0)
             db.add(space)
             db.flush()
             db.add(SpaceMember(space_id=space.id, member_id=actor, role="owner"))
+            if "library" in p:
+                db.add(SpaceLibrary(space_id=space.id, source=library_source(p["library"])))
             self.event(db, space, actor, "created", "space", space.id)
             return {"id": space.id, "revision": 1}
         if action == "invite.respond":
@@ -394,11 +483,15 @@ class TeamSpaces:
             invitation.revision += 1
             self.event(db, space, actor, "invite." + invitation.state, "space", space.id)
             return {"id": invitation.id, "state": invitation.state}
+        if action != "space.leave":
+            self.editor(db, membership)
         if action == "space.update":
-            fields(p, {"revision", "name", "description", "model_mode", "model_ids", "allow_personal", "skills"})
+            fields(p, {"revision", "name", "description", "model_mode", "model_ids", "allow_personal", "skills", "library"})
             self.manager(membership)
             self.active(space)
             version(space, p)
+            if "library" in p:
+                db.merge(SpaceLibrary(space_id=space.id, source=library_source(p["library"])))
             if "allow_personal" in p:
                 if type(p["allow_personal"]) is not bool:
                     raise PlatformError("invalid_policy", "个人模型开关格式无效。")
@@ -458,11 +551,11 @@ class TeamSpaces:
             if target.role == "owner":
                 raise PlatformError("owner_transfer_required", "所有者须先转移所有权。", 409)
             if action != "space.leave":
-                self.manager(membership, owner=target.role == "admin" or action == "member.role")
+                self.manager(membership, owner=target.role == "admin" or p.get("role") == "admin")
             if action == "member.role":
                 self.active(space)
-                if p.get("role") not in ("admin", "member"):
-                    raise PlatformError("invalid_role", "角色必须为管理员或普通成员。")
+                if p.get("role") not in ("admin", "member", "viewer"):
+                    raise PlatformError("invalid_role", "请选择管理者、可编辑或可查看。")
                 target.role = p["role"]
             else:
                 target.active = False
@@ -476,7 +569,7 @@ class TeamSpaces:
                 self.active(space)
                 target_id, role = p.get("member_id"), p.get("role", "member")
                 self.employee(db, target_id)
-                if role not in ("admin", "member"):
+                if role not in ("admin", "member", "viewer"):
                     raise PlatformError("invalid_role", "邀请角色无效。")
                 if role == "admin":
                     self.manager(membership, owner=True)
@@ -500,6 +593,32 @@ class TeamSpaces:
                 item.state, item.revision = "revoked", item.revision + 1
             self.event(db, space, actor, action, "space", space.id)
             return {"id": item.id}
+        if action == "thread.create":
+            self.active(space)
+            fields(p, {"title"})
+            thread = SpaceThread(id=uid(), space_id=space.id, title=text(p.get("title"), 200, required=True),
+                                 author_id=actor)
+            db.add(thread)
+            self.event(db, space, actor, action, "thread", thread.id)
+            return {"id": thread.id, "title": thread.title, "updated_at": space.updated_at}
+        if action == "message.send":
+            self.active(space)
+            fields(p, {"thread_id", "body", "reply_to"})
+            thread = self.object(db, "thread", p.get("thread_id"), space.id)
+            reply = p.get("reply_to") or None
+            if reply:
+                question = self.object(db, "message", reply, space.id)
+                if (question.thread_id != thread.id or question.author_id != actor or question.reply_to
+                        or not re.search(r"@cowork(?![a-z0-9_])", question.body, re.I)
+                        or db.scalar(select(SpaceMessage.id).where(SpaceMessage.reply_to == reply))):
+                    raise PlatformError("invalid_reply", "此提问已回答或不属于当前成员和对话。", 409)
+            thread.sequence += 1
+            thread.updated_at = time.time()
+            item = SpaceMessage(id=uid(), space_id=space.id, thread_id=thread.id, author_id=actor,
+                sequence=thread.sequence, body=text(p.get("body"), 60000, required=True), reply_to=reply)
+            db.add(item)
+            self.event(db, space, actor, action, "thread", thread.id)
+            return {"id": item.id, "sequence": thread.sequence}
         if action.startswith("plan."):
             return self.plan_command(db, actor, space, membership, action, p)
         if action.startswith("comment."):
@@ -637,7 +756,7 @@ class TeamSpaces:
         fields(p, {"id", "revision", "name", "description", "folder_id", "reason"})
         item = self.object(db, "asset", p.get("id"), space.id)
         version(item, p)
-        if item.author_id != actor:
+        if item.author_id != actor and action != "asset.update":
             self.manager(membership)
             if action == "asset.withdraw":
                 text(p.get("reason", ""), 2000, required=True)
@@ -670,8 +789,6 @@ class TeamSpaces:
         if p.get("asset_id"):
             item = self.object(db, "asset", p["asset_id"], space.id)
             version(item, p)
-            if item.author_id != actor:
-                self.manager(membership)
             if item.state != "active":
                 raise PlatformError("asset_withdrawn", "请先恢复此资料。", 409)
             item.latest += 1
@@ -738,8 +855,12 @@ class TeamSpaces:
         if "content_type" not in p:  # Old clients used a title prefix and a typed JSON body.
             legacy = title.startswith("【做法】") and p["source_state"] == "manual" and is_shared_method(body)
             content_type = "method" if legacy else "result"
-        if content_type not in ("method", "result"):
+        if content_type not in ("method", "result", "skill", "mcp"):
             raise PlatformError("invalid_content_type", "请选择成果或做法。")
+        if content_type in ("skill", "mcp"):
+            if uploads or refs or plan_id:
+                raise PlatformError("invalid_capability", "共享能力仅保存 Skill 正文或 MCP 服务地址。")
+            validate_capability(content_type, body)
         app_package = False
         if content_type == "method":
             if p["source_state"] != "manual" or refs or not is_shared_method(body):
@@ -756,8 +877,8 @@ class TeamSpaces:
         if p.get("id"):
             share = self.object(db, "share", p["id"], space.id)
             version(share, p)
-            if share.author_id != actor or share.state != "active":
-                raise PlatformError("share_forbidden", "只能更新自己的有效成果。", 403)
+            if share.state != "active" or (share.author_id != actor and share.content_type == "method"):
+                raise PlatformError("share_forbidden", "内容已撤回，或做法不属于当前成员。", 403)
             if share.content_type != content_type:
                 raise PlatformError("type_conflict", "已有内容不能在成果和做法之间转换，请单独发布。", 409)
             if content_type == "method":
@@ -820,7 +941,8 @@ class TeamSpaces:
 
     async def receive(self, actor, space_id, upload_id, stream):
         with self.transaction() as db:
-            space, _ = self.access(db, space_id, actor, lock=True)
+            space, member = self.access(db, space_id, actor, lock=True)
+            self.editor(db, member)
             self.active(space)
             upload = self.object(db, "upload", upload_id, space_id)
             if upload.author_id != actor or upload.state in {"published", "cancelled", "receiving"}:
@@ -846,7 +968,8 @@ class TeamSpaces:
             if total != expected_size or hasher.hexdigest() != expected_hash:
                 raise PlatformError("file_digest_mismatch", "文件不完整或上传期间已改变，请重新选择文件。", 409)
             with self.transaction() as db:
-                space, _ = self.access(db, space_id, actor, lock=True)
+                space, member = self.access(db, space_id, actor, lock=True)
+                self.editor(db, member)
                 self.active(space)
                 upload = self.object(db, "upload", upload_id, space_id)
                 if upload.generation != generation or upload.state != "receiving":

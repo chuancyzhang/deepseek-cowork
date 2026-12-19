@@ -14,9 +14,9 @@ export function useTeamPage<T>(space:string|undefined,tab:string,revision?:numbe
   useEffect(()=>{
     if(!space)return;
     const ctrl=new AbortController();
-    const shares=tab==='methods'||tab==='shares';
-    const content_type=tab==='methods'?'method':'result';
-    const filters={offset:index*size,limit:size,...(shares?{content_type}:{}),...(tab==='methods'?{state:'active'}:{})};
+    const shares=['methods','shares','skill','mcp'].includes(tab);
+    const content_type=tab==='methods'?'method':tab==='shares'?'result':tab;
+    const filters={offset:index*size,limit:size,...(shares?{content_type}:{}),...(shares||tab==='assets'?{state:'active'}:{})};
     operation('team.collection',{space_id:space,collection:shares?'shares':tab,filters},undefined,ctrl.signal)
       .then(result=>{
         if(ctrl.signal.aborted)return;

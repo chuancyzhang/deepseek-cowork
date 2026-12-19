@@ -69,13 +69,14 @@ Backend.prototype.call=async function(method,p={}){
   if(method==='enterprise.status' && enterpriseLoginStatus!==null) return enterpriseLoginStatus;
   if(methodSpace&&method.startsWith('team.')){
     const {space,share}=methodSpace;
-    if(method==='team.list')return {items:[space]};
+    if(method==='team.list')return {items:p.inbox?[]:[space]};
     assert.equal(p.space_id,space.id);
     if(method==='team.detail')return space;
     if(method==='team.collection'){
       if(p.collection!=='shares')return {items:[]};
       const {content_type,offset,limit}=p.filters;
       assert.equal(limit,50);
+      if(['skill','mcp'].includes(content_type))return {content_type,items:[]};
       if(content_type==='result')return {content_type,items:[{id:'regular',title:'【做法】会议记录'}]};
       assert.equal(content_type,'method');
       assert.equal(p.filters.state,'active');
@@ -735,14 +736,17 @@ async function checkEnterpriseModelSync() {
   }
 }
 async function checkSharedMethod(){
-  methodSpace={space:{name:'产品部',id:'method-space'}};
+  methodSpace={space:{name:'产品部',id:'method-space',role:'member',event_version:1,state:'active',members:[]}};
+  window.webContents.send('cowork:events',[{event:'enterprise_changed'}]);
   const task=await rpc('favorites.save',{value:{name:'团队周报',prompt:'只看本周',reusable:true,requires_files:true}});
-  await clickText('.sidebar-destinations button','团队空间');
+  await clickText('.project-section button','项目');
   await until('!!document.querySelector(".library-collection")');
   await read('document.querySelector(".library-collection").click()');
-  await until('document.querySelector(".segmented")?.textContent.includes("做法")');
+  await until('document.querySelector(".team-tabs")?.textContent.includes("共享能力")');
+  await clickText('.team-tabs button','资料与成果');
   await clickText('.segmented button','成果');
   await until('document.querySelector(".resource-list")?.innerText.includes("【做法】会议记录")');
+  await clickText('.team-tabs button','共享能力');
   await clickText('.segmented button','做法');
   const button=async name=>{
     await until('[...document.querySelectorAll("button")].some(e=>!e.disabled&&e.textContent.trim()==='+JSON.stringify(name)+')');
@@ -820,7 +824,7 @@ async function checkEnterpriseLogin() {
   await until('document.querySelector(".identity-trigger").textContent.includes("登录中")');
   assert.equal(await read('document.querySelector(".composer textarea").value'),'登录期间的草稿');
   await wait(()=>openedBrowserUrls.length===1);
-  await clickText('.sidebar-destinations button','团队空间');
+  await clickText('.project-section button','项目');
   await until('document.querySelector(".enterprise-identity-row")?.textContent.includes("打开登录页")');
   await openAccountMenu('enterprise');
   assert.equal(openedBrowserUrls[0],'https://enterprise.example.test/auth/start/fixture');
@@ -910,12 +914,12 @@ async function checkEnterpriseLogin() {
   await until('document.querySelector(".sidebar-utilities small")?.textContent==="已过期"');
   enterpriseLoginStatus.expires_at=Date.now()/1000+3600;
   window.webContents.send('cowork:events',[{event:'enterprise_changed'}]);
-  await clickText('.sidebar-destinations button','团队空间');
-  await until('[...document.querySelectorAll(".management-content button")].some(b=>b.textContent==="创建空间")');
+  await clickText('.project-section button','项目');
+  await until('[...document.querySelectorAll(".management-content button")].some(b=>b.textContent==="新建团队项目")');
   await read('document.querySelector(".sidebar-utilities > button").click()');
   await read('document.querySelector(".account-logout").click()');
   await clickText('dialog button','退出');
-  await until('document.querySelector(".management-content")?.textContent.includes("连接团队空间")');
+  await until('document.querySelector(".management-content")?.textContent.includes("连接团队项目")');
 
   // Foregrounding after wall-clock time advanced must not wait for the original timer.
   const bound=enterpriseLoginStatus.connection;
@@ -1502,7 +1506,7 @@ async function checkSidebarRuns(){
   await snap('schedule-history');
   await read('document.querySelector(".batch-toggle").click()');
   await read('Array.from(document.querySelectorAll(".batch-chat input")).forEach(box=>box.click())');
-  assert.equal(await read('document.querySelectorAll(".sidebar-destinations button").length'),4);
+  assert.equal(await read('document.querySelectorAll(".sidebar-destinations button").length'),3);
   await snap('sidebar-batch');
   await read('document.querySelector(".batch-actions .primary").click()');
   await clickText('.sidebar-context-menu button','工作杂项');

@@ -283,7 +283,7 @@ function ScopedHome({scope,name,project}: ReturnType<typeof homeScope>) {
         run:()=>void c.usePluginAction(v.id).catch(e=>c.error(e.message))}))},
     shortcuts:{icon:Boxes,empty:'',rows:[
       {title:'全部能力',run:openPage('capabilities','catalog')},{title:'资料库',run:openPage('library')},{title:'专家与团队',run:openPage('capabilities','experts')},
-      {title:'团队空间',run:openPage('team')},{title:'导入做法',run:()=>c.host.set('task:transfer',{})}]},
+      {title:'团队项目',run:openPage('team')},{title:'导入做法',run:()=>c.host.set('task:transfer',{})}]},
     projects:{icon:Folder,empty:'在侧栏新建项目，或在输入框下方选择已有目录。',
       rows:projects.filter(p=>!p.hidden&&!p.archived).map(p=>({title:p.name,run:()=>void c.newConversation(p.path,c.selectedId.current).catch(e=>c.error(e.message))}))},
   };

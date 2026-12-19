@@ -1233,7 +1233,7 @@ class PlatformTests(unittest.TestCase):
         self.assertIsNone(self.client.get("/api/v1/client-releases/recommended").json()["release"])
         self.assertIsNone(self.client.get("/api/v1/client-releases/recommended?app_layout=electron").json()["release"])
         with self.db.transaction() as db:
-            self.assertEqual(db.get(Platform, 1).schema_version, 12)
+            self.assertEqual(db.get(Platform, 1).schema_version, 13)
             self.assertEqual(db.get(Platform, 1).catalog_revision, 1)
             self.assertIsNotNone(db.get(Member, actor))
             record = db.get(ClientRelease, release["id"])
@@ -1301,7 +1301,7 @@ class PlatformTests(unittest.TestCase):
             CapabilityVersion.__table__.drop(connection)
             Capability.__table__.drop(connection)
         self.db.migrate(self.settings)
-        self.assertEqual(self.client.get("/healthz").json()["schema_version"], 12)
+        self.assertEqual(self.client.get("/healthz").json()["schema_version"], 13)
         self.assertEqual(self.client.get("/api/v1/admin/capabilities").json()["items"], [])
         with self.db.transaction() as db:
             self.assertEqual(db.get(Platform, 1).catalog_revision, 2)

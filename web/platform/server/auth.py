@@ -482,6 +482,7 @@ class Authentication:
             library = {}
             if mode == "desktop" and not test_actor and snapshot["mode"] == "ldap":
                 library = await self.weknora_session(snapshot, *credentials)
+                await self.sync_library_grants(member_id, library)
             with self.database.transaction() as db:
                 # Lock the account before the login transaction, matching password resets.
                 web_session = None
@@ -555,7 +556,37 @@ class Authentication:
         session = self.session(member_id, kind)
         if kind == "desktop":
             session.update(await self.weknora_session(snapshot, username, password))
+            await self.sync_library_grants(member_id, session)
         return session
+
+    async def sync_library_grants(self, member_id, session):
+        """Only the configured LDAP service can attest inherited roles. Never store its token."""
+        from .team_space_tables import SpaceLibraryAccess, SpaceLibrary
+        from urllib.parse import quote
+        library = session.get("weknora") or {}
+        url, tenant = library.get("url"), str((library.get("tenant") or {}).get("id", ""))
+        with self.database.transaction() as db:
+            organizations = {s["organization_id"] for s in db.scalars(select(SpaceLibrary.source))
+                if s.get("inherit") and s["url"] == url and s["tenant_id"] == tenant}
+            previous = db.get(SpaceLibraryAccess, member_id)
+            if previous:
+                previous.grants = []
+        if not organizations or not library.get("token"):
+            return
+        grants = []
+        for org in organizations:
+            try:
+                response = await self.client.get(url + "/api/v1/organizations/" + quote(org, safe="") +
+                    "/shared-knowledge-bases", follow_redirects=False, timeout=5,
+                    headers={"Authorization": "Bearer " + library["token"], "X-Tenant-ID": tenant})
+                response.raise_for_status()
+                for item in response.json()["data"]:
+                    grants.append({"url": url, "tenant_id": tenant, "organization_id": org,
+                        "kb_id": str(item["knowledge_base"]["id"]), "permission": item["permission"]})
+            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                log.warning("weknora.permissions_unavailable member=%s", member_id)
+        with self.database.transaction() as db:
+            db.merge(SpaceLibraryAccess(member_id=member_id, grants=grants))
 
     async def weknora_session(self, snapshot, username, password):
         base = snapshot["config"].get("weknora_url")

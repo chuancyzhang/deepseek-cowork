@@ -126,6 +126,10 @@ def local_cover(library, params):
 
 def _local_text(library, entry, cancelled):
     _, path = library.checked(entry["collection"], entry["item"])
+    yield from document_text(path, cancelled)
+
+
+def document_text(path, cancelled):
     if path.stat().st_size > 25 * 1024 * 1024:
         raise ValueError("文件超过 25 MiB，请摘录所需内容后整理。")
     suffix = path.suffix.lower()

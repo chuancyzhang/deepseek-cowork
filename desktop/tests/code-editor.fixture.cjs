@@ -42,6 +42,11 @@ app.once('browser-window-created',(_event,win)=>{
 async function run(){
   console.log('EDITOR_DISPLAY',JSON.stringify({native,visible:window.isVisible(),scaleFactor:electron.screen.getDisplayMatching(window.getBounds()).scaleFactor,bounds:window.getBounds()}));
   await until('Boolean(document.querySelector("[aria-label=消息输入]"))');
+  if((await rpc('app.bootstrap')).new_installation){
+    await until('!!document.querySelector(".setup-later")');
+    await read('document.querySelector(".setup-later").click()');
+    await until('!document.querySelector(".model-setup")');
+  }
   await input('保留这条原草稿');await read('document.querySelector(".chat-header-tools [aria-label=工作区]").click()');
   await until('Boolean(document.querySelector(".workspace"))');
   assert.equal(await read('document.querySelectorAll(".workspace-bar [aria-label=打开运行详情],.workspace-bar [aria-label=打开子代理]").length'),0);

@@ -1,3 +1,4 @@
+import {Share2} from 'lucide-react';
 import { Component, createContext, createRef, useContext, memo, useMemo, useRef, useState, useEffect, useLayoutEffect, type ReactNode } from 'react';
 import {WindowRow, LongText} from './HistoryWindow';
 import {MarkdownBlocks,plainFence} from './markdownBlocks';
@@ -208,9 +209,11 @@ function ViewedImages({cid, callId, images, onFile, onDetails}: {cid: string; ca
   </div>;
 }
 
+export const ShareAnswer = createContext<((text:string)=>void)|null>(null);
 const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, active, cid, answerOnly = false, changeSummary, readOnly = false, videoFiles }: {
   message: Message; active: boolean; cid: string; onAction: (action: string, message: Message) => void; onFile: (path: string) => void; answerOnly?: boolean; changeSummary?: ReactNode; readOnly?: boolean; videoFiles?: ReadonlyMap<string, unknown>;
 }) {
+  const share=useContext(ShareAnswer);
   const [copied, setCopied] = useState(false);
   const [more, setMore] = useState<'actions'|'formats'|null>(null), [failure, setFailure] = useState('');
   const menu = useRef<HTMLDivElement>(null);
@@ -262,6 +265,7 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, a
             {([['docx','Word 文档',FileText],['xlsx','Excel 表格',FileSpreadsheet],['pptx','PPT 演示文稿',Presentation]] as const).map(([format,label,Icon])=>
               <button key={format} onClick={()=>{setMore(null);onAction('office:'+format,message);}}><Icon size={16}/>{label}</button>)}
           </>:<>
+            {share&&!!text&&!message.tool_calls?.length&&<button onClick={()=>{setMore(null);share(text);}}><Share2 size={16}/>分享这一条</button>}
             <button onClick={()=>setMore('formats')}><FileOutput size={16}/>生成文件</button>
             <hr/>
             {!!text && !message.tool_calls?.length && <button onClick={()=>{setMore(null);onAction('task',message);}}><Star size={16}/>存为常用任务</button>}

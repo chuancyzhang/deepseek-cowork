@@ -3071,7 +3071,8 @@ class LLMWorker(TaskWorker):
         from .team_spaces import resolve_run_binding, task_context_message
         binding = resolve_run_binding(getattr(self, "chat_storage", None), self.conversation_id, self.run_context)
         if binding:
-            space_message = task_context_message(binding, current_messages)
+            space_message = (getattr(self._team_space_client, "project_message", None)
+                             if binding.get("project_chat") else task_context_message(binding, current_messages))
             if space_message:
                 self._append_ledger_message(current_messages, generated_messages, space_message)
         from .knowledge_library import knowledge_context_message
@@ -3183,6 +3184,11 @@ class LLMWorker(TaskWorker):
                 self._team_space_client = TeamSpaceClient(EnterpriseStore(space_binding["data_dir"]),
                     identity={"platform_id": space_binding["platform_id"], "member_id": space_binding["member_id"]})
                 self._team_space_client.session()
+                if space_binding.get("project_chat") and not self.is_subagent:
+                    from .team_projects import prepare_project_context
+                    prepare_project_context(self._team_space_client, space_binding, current_messages, self.request_id)
+                    if not self.run_context.get("knowledge_context") and getattr(self._team_space_client, "library_context", None):
+                        self.run_context["knowledge_context"] = self._team_space_client.library_context
             if "enterprise_capabilities" in self.run_context:
                 from core.enterprise_capability_runtime import EnterpriseCapabilityRuntime
                 manifest = self.run_context["enterprise_capabilities"]

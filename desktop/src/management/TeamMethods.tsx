@@ -51,7 +51,7 @@ function AppReview({value,onClose}:{value:Incoming;onClose:(notice?:string)=>voi
   </Dialog>;
 }
 
-export default function TeamMethods({space}:{space:Space}){
+export default function TeamMethods({space,canPublish=true}:{space:Space;canPublish?:boolean}){
   const c=useWorkbench();
   const account=useEnterpriseAccount().state;
   const identity=account?.member;
@@ -201,7 +201,7 @@ export default function TeamMethods({space}:{space:Space}){
     setNotice('已发布第 '+receipt.revision+' 版。');choose('');setUpdate(false);setDetail(undefined);page.refresh();reload(v=>v+1);
   }
   return <section className="studio-panel" aria-label="团队做法">
-    <p>分享做法后，同事可以用自己的资料再做一次。原聊天、附件、定时计划和私人例子都留在本机。</p>
+    {canPublish&&<><p>分享做法后，同事可以用自己的资料再做一次。原聊天、附件、定时计划和私人例子都留在本机。</p>
     <div className="studio-row">
       <select aria-label="选择要分享的做法" disabled={busy||loading||!!page.failure} value={choice} onChange={e=>{choose(e.target.value);setUpdate(false);}}>
         <option value="">从本机选择要分享的做法</option>
@@ -210,10 +210,11 @@ export default function TeamMethods({space}:{space:Space}){
       </select>
       <button className="secondary" disabled={busy||loading} onClick={()=>{page.refresh();reload(v=>v+1);setDetail(undefined);setUpdate(false);subscriptions.refresh();boards.refresh();kits.refresh();}}>刷新</button>
     </div>
+    </>}
     {incoming&&<AppReview value={incoming} onClose={message=>{setIncoming(undefined);if(message)setNotice(message);}}/>}
     {app&&!source&&!failure&&<p role="status">正在核对应用文件…</p>}
     {busy&&<p role="status">正在处理，请稍候…</p>}
-    {source&&<div className="studio-tip">
+    {source&&canPublish&&<div className="studio-tip">
       <strong>核对将要分享的内容 · {names[source.kind]}</strong>
       {source.kind==='task'||source.kind==='expert'?<>
         <small>{source.name} · {source.kind==='expert'?'接收后自行配置技能并启用':source.requires_files?'每次提供新文件':'按做法准备资料'}</small>

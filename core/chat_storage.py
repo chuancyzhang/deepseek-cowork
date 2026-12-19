@@ -1472,6 +1472,7 @@ class ChatStorage(AgentInboxStorage, ContextStorage, TeamSpaceConversationStorag
             where_clause = "WHERE c.id IN (" + ",".join("?" for _ in params) + ")" if conversation_ids is not None else ""
             if sidebar_only:
                 where_clause += (" AND " if where_clause else "WHERE ") + "COALESCE(json_extract(c.meta, '$.sidebar_visibility'), '') NOT IN ('schedule_only','workspace_only')"
+                where_clause += " AND json_extract(c.meta,'$.team_space_required') IS NULL AND COALESCE(json_extract(c.meta,'$.workspace_source'),'') != 'team_space'"
             limit_clause = ""
             if limit is not None:
                 limit_clause = "LIMIT ? OFFSET ?"

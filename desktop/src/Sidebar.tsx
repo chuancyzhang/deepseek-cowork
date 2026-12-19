@@ -8,12 +8,14 @@ import {conversationTime} from './runtime';
 import SidebarMenu, {type MenuAnchor} from './SidebarMenu';
 import SidebarAccount, {type SidebarIdentity, type FooterMenu} from './SidebarAccount';
 import {useSidebarDrag} from './sidebarDrag';
+import {editable,SharedIcon,TeamChildren,type useTeamActions,type Team} from './teamProjects';
 import './sidebar.css';
 
-type Project = ProjectRecord & {sessions: Conversation[]; groupId?: string; pinnedAt: number};
+type Project = ProjectRecord & {sessions: Conversation[]; groupId?: string; pinnedAt: number; team?:Team};
 type Item = {kind: 'chat'; chat: Conversation} | {kind: 'project'; project: Project};
 type Props = {
   apps?: React.ReactNode;
+  teams?: ReturnType<typeof useTeamActions>;
   projectApp?:(project:ProjectRecord)=>{defaultName?:string;linked:boolean;open:()=>void};
   chooseApp?:(project:ProjectRecord)=>void;
   account:SidebarIdentity;
@@ -45,7 +47,7 @@ const projectLabel = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1
 const entryOf = (item: Item): SidebarEntry => item.kind === 'project'
   ? {kind: 'project', id: projectLayoutPath(item.project)} : {kind: 'chat', id: item.chat.id};
 const entryKey = (entry: SidebarEntry) => entry.kind === 'project' ? 'project:' + pathKey(entry.id) : 'chat:' + entry.id;
-const destinations = [['capabilities', '能力', Sparkles], ['library', '资料库', BookOpen], ['favorites', '常用任务', Star], ['team', '团队空间', Users]] as const;
+const destinations = [['capabilities', '能力', Sparkles], ['library', '资料库', BookOpen], ['favorites', '常用任务', Star]] as const;
 const sidebarWidthKey = 'sidebar:width';
 const sidebarMinimum = 204, sidebarDefault = 240, sidebarMaximum = 320;
 const minimumMainWidth = 344;
@@ -60,14 +62,14 @@ function storedSidebarWidth() {
   return sidebarDefault;
 }
 
-function organize(conversations: Conversation[], supplemental: Conversation[], configured: ProjectRecord[], layout: SidebarLayout | null) {
+function organize(conversations: Conversation[], supplemental: Conversation[], configured: ProjectRecord[], layout: SidebarLayout | null, teams:Team[]) {
   const byId = new Map(conversations.map(chat => [chat.id, chat]));
   for (const chat of supplemental) byId.set(chat.id, chat);
-  const chats = [...byId.values()].sort((a, b) => b.updated_at - a.updated_at);
+  const chats = [...byId.values()].filter(c=>!c.meta.team_space_required&&c.meta.workspace_source!=='team_space').sort((a, b) => b.updated_at - a.updated_at);
   const projects = new Map<string, Project>();
   const byWorkspace = new Map<string, Project>();
   const placement = new Map(Object.values(layout?.projects || {}).map(item => [pathKey(item.path), item]));
-  const add = (project: ProjectRecord) => {
+  const add = (project: ProjectRecord & {team?:Team}) => {
     const key = pathKey(projectLayoutPath(project));
     const saved = placement.get(key);
     const pinnedAt = saved?.pinned_at ?? (project.pinned ? project.updated_at || 1 : 0);
@@ -77,6 +79,7 @@ function organize(conversations: Conversation[], supplemental: Conversation[], c
     return row;
   };
   for (const project of configured) add(project);
+  for (const team of teams) add({team,path:team.key,name:team.name,updated_at:team.updated_at});
   for (const chat of chats) {
     const key = chatWorkspace(chat);
     if (!key || chat.has_content === false) continue;
@@ -88,6 +91,7 @@ function organize(conversations: Conversation[], supplemental: Conversation[], c
     project?.sessions.push(chat);
   }
   for (const [key, saved] of placement) {
+    if(key.startsWith('team:')) continue;
     if (!projects.has(key) && (saved.group_id || saved.pinned_at)) add({path: saved.path, name: projectLabel(saved.path)});
   }
   const visible = chats.filter(chat => !chat.meta.archived && chat.has_content !== false && !archived(byWorkspace.get(chatWorkspace(chat))));
@@ -149,8 +153,17 @@ export default function Sidebar(props: Props) {
   const groupInput = useRef<HTMLInputElement>(null);
   const groupAdd = useRef<HTMLButtonElement>(null);
   const changing = useRef(false);
-  const model = useMemo(() => organize(props.conversations, props.supplemental, props.projects, props.layout),
-    [props.conversations, props.supplemental, props.projects, props.layout]);
+  // The creation preview has an isolated sidebar with no enterprise controller.
+  const teams=props.teams;
+  const [createMenu,setCreateMenu]=useState<{anchor:MenuAnchor;team?:Team}|null>(null);
+  const [showAll,setShowAll]=useState<Record<string,boolean>>({});
+  const model = useMemo(() => organize(props.conversations, props.supplemental, props.projects, props.layout,teams?.directory.items||[]),
+    [props.conversations, props.supplemental, props.projects, props.layout,teams?.directory.items]);
+  function addMenu(trigger:HTMLButtonElement,team?:Team){
+    const rect=trigger.getBoundingClientRect();
+    setMenu(null);
+    setCreateMenu({anchor:{trigger,x:rect.left,above:rect.top-4,below:rect.bottom+4},team});
+  }
   useLayoutEffect(() => {
     setSelection(previous => {
       if (!previous?.length) return previous;
@@ -221,9 +234,9 @@ export default function Sidebar(props: Props) {
   }, [saveWidth, setPreferredWidth, widthLimit]);
 
   useLayoutEffect(() => {
-    host.set('sidebar:overlay', Boolean(menu || groupMenu || batchMenu || drag.dragging || footerMenu));
+    host.set('sidebar:overlay', Boolean(menu || createMenu || groupMenu || batchMenu || drag.dragging || footerMenu));
     return () => {host.set('sidebar:overlay', false);};
-  }, [host, Boolean(menu || groupMenu || batchMenu || drag.dragging || footerMenu)]);
+  }, [host, Boolean(menu || createMenu || groupMenu || batchMenu || drag.dragging || footerMenu)]);
   useEffect(() => {
     groupInput.current?.focus();
     if (draft?.rename) groupInput.current?.select();
@@ -363,7 +376,11 @@ export default function Sidebar(props: Props) {
     if (host.get('sidebar:startingProject', '')) return;
     setMenu(null);
     setStartingProject(key);
-    try {await props.onNew(project.path);}
+    try {
+      if(project.team)await teams?.start(project.team);
+      else await props.onNew(project.path);
+      setOpen(key,true);
+    }catch(e){props.onError((e as Error).message);}
     finally {setStartingProject('');}
   }
   function more(item: Item, label: string) {
@@ -395,37 +412,44 @@ export default function Sidebar(props: Props) {
   function projectRow(project: Project) {
     const item = {kind: 'project', project} as const, entry = entryOf(item), key = entryKey(entry);
     const chats = archive ? project.sessions : project.sessions.filter(inProject);
-    const open = chats.length > 0 && (expanded[key] ?? chats.some(chat => chat.id === props.selected));
-    const workbench = archive ? undefined : props.projectApp?.(project);
-    const canToggle = workbench && chats.length > 0;
-    const Icon = workbench?.defaultName ? PanelsTopLeft : workbench?.linked ? FolderKanban : open ? FolderOpen : Folder;
-    const icon = <Icon size={16} className={workbench?.linked ? 'project-linked' : undefined} aria-hidden="true"/>;
+    const team=project.team;
+    const active=team&&props.route==='team'&&teams?.destination.id===team.id;
+    const open = expanded[key] ?? (team ? !!team.private?.some(c=>c.id===props.selected) : chats.some(chat => chat.id === props.selected));
+    const workbench = archive||team ? undefined : props.projectApp?.(project);
+    const canToggle = !!team||chats.length>0;
+    const Icon = team?Users:workbench?.defaultName?PanelsTopLeft:workbench?.linked?FolderKanban:open?FolderOpen:Folder;
+    const icon = <Icon size={16} className={team?'team-symbol':workbench?.linked?'project-linked':undefined} aria-label={team?'团队项目':workbench?.defaultName?'工作台':'个人项目'}/>;
     const destination = workbench?.defaultName ? '打开默认应用「' + workbench.defaultName + '」' : workbench?.linked ? '进入项目查看关联应用' : '';
     const dragProject = (event: React.PointerEvent<HTMLButtonElement>) => {
       if (groups.length && !archive) drag.press(event, {entry, label: project.name});
     };
     const newChatLabel = '在「' + project.name + '」中新建聊天';
     return <section className="project-group" key={key}>
-      <div className="project-heading" onContextMenu={event => selectMenu(event, item, true)}
+      <div className={'project-heading'+(active&&!teams?.destination.thread?' selected':'')} onContextMenu={event => selectMenu(event, item, true)}
         data-drag-source={drag.dragging && entryKey(drag.dragging.entry) === key ? '' : undefined}>
         {canToggle && <button className="project-toggle" title={open?'收起项目聊天':'展开项目聊天'}
           aria-label={(open?'收起':'展开')+'「'+project.name+'」的聊天'} aria-expanded={open}
           onPointerDown={dragProject} onClick={()=>setOpen(key,!open)}>
-          {icon}{open ? <ChevronUp size={15}/> : <ChevronDown size={15}/>}
+          {open ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
         </button>}
-        <button className="project-enter" title={[project.name,project.path,destination].filter(Boolean).join('\n')}
-          aria-description={destination || undefined} aria-expanded={workbench?undefined:open} onClick={() => workbench?workbench.open():setOpen(key,!open)}
+        <button className="project-enter" title={[project.name,team?'团队项目':project.path,destination].filter(Boolean).join('\n')}
+          aria-description={destination || undefined} onClick={() => team?void teams?.open({id:team.id}):workbench?workbench.open():setOpen(key,!open)}
           onPointerDown={dragProject}>
-          {!canToggle && icon}<span>{project.name}</span>
+          {icon}<span>{project.name}</span>
           {!open && chats.some(hasCompletion) && <CompletionDot/>}
         </button>
         {more(item, project.name + ' 项目操作')}
         {!archive && <button className="project-new-chat icon-button" title={newChatLabel} aria-label={newChatLabel}
-          disabled={Boolean(startingProject)} aria-busy={startingProject === key || undefined} onClick={() => void startProjectChat(project, key)}>
-          {startingProject === key ? <LoaderCircle size={15} className="spin"/> : <SquarePen size={15}/>}
+          disabled={Boolean(startingProject)} aria-busy={startingProject === key || undefined} onClick={e => team&&editable(team)?addMenu(e.currentTarget,team):void startProjectChat(project, key)}>
+          {startingProject === key ? <LoaderCircle size={15} className="spin"/> : <Plus size={15}/>}
         </button>}
       </div>
-      {open && <div className="project-conversations">{chats.slice(0, limit).map(chatRow)}</div>}
+      {open && (team?<TeamChildren team={team} selected={props.selected} route={props.route} running={props.running} onSelect={props.onSelect}/>:
+        <div className="project-conversations">{chats.slice(0,showAll[key]?undefined:5).map(chatRow)}
+          {!chats.length&&<span className="sidebar-empty">暂无对话</span>}
+          {chats.length>5&&<button className="sidebar-more" onClick={()=>setShowAll(old=>({...old,[key]:!old[key]}))}>
+            {showAll[key]?<ChevronUp size={13}/>:<ChevronDown size={13}/>}{showAll[key]?'收起':'查看全部'}</button>}
+        </div>)}
     </section>;
   }
   function toggleArchive() {
@@ -434,7 +458,7 @@ export default function Sidebar(props: Props) {
     setMenu(null);
   }
   const loadedCount = archive ? model.archiveChats.length : model.recent.length;
-  const moreChats = loadedCount > limit || [...model.projects.values()].some(project => project.sessions.length > limit)
+  const moreChats = loadedCount > limit
     || [...model.groupById.values()].some(group => group.chats.length > limit);
   const menuEntry = menu && entryOf(menu.item);
   const menuProject = menu?.item.kind === 'project' ? menu.item.project : null;
@@ -513,10 +537,11 @@ export default function Sidebar(props: Props) {
           })}
         </section>
         <section aria-label="项目">
-          <div className="sidebar-section spaced"><span>项目</span><div className="sidebar-section-actions">
+          <div className="sidebar-section spaced project-section"><button title="查看团队项目和邀请" onClick={()=>void teams?.open({})}>项目</button><div className="sidebar-section-actions">
             <button title="查看归档" aria-pressed={false} onClick={toggleArchive}><Archive size={14}/></button>
-            <button title="新建项目" onClick={props.onProject}><Plus size={15}/></button>
+            <button title="新建项目" aria-haspopup="menu" aria-expanded={!!createMenu&&!createMenu.team} onClick={e=>addMenu(e.currentTarget)}><Plus size={15}/></button>
           </div></div>
+          {teams?.directory.failure&&<button className="sidebar-more" title={teams?.directory.failure} onClick={teams.refresh}>团队项目未同步 · 重试</button>}
           {model.ungroupedProjects.slice(0, projectLimit).map(projectRow)}
           {model.ungroupedProjects.length > projectLimit && <button className="sidebar-more" onClick={() => setProjectLimit(projectLimit + 5)}><ChevronDown size={13}/>更多项目</button>}
         </section>
@@ -559,13 +584,24 @@ export default function Sidebar(props: Props) {
         setPreferredWidth(next);
         saveWidth(next);
       }}/>
+    {createMenu&&<SidebarMenu anchor={createMenu.anchor} label={createMenu.team?'新建项目对话':'新建项目'} onClose={()=>setCreateMenu(null)}
+      first={createMenu.team?<><button role="menuitem" onClick={()=>{
+        const project=model.projects.get(createMenu.team!.key);setCreateMenu(null);
+        if(project)void startProjectChat(project,entryKey(entryOf({kind:'project',project})));
+      }}><MessageSquare size={15}/>个人对话</button>
+      <button role="menuitem" onClick={()=>{setCreateMenu(null);void teams?.open({id:createMenu.team!.id,mode:'thread'});}}><SharedIcon size={15}/>共享对话</button></>:<>
+        <button role="menuitem" onClick={()=>{setCreateMenu(null);props.onProject();}}><Folder size={15}/>新建个人项目</button>
+        <button role="menuitem" onClick={()=>{setCreateMenu(null);void teams?.open({mode:'create'});}}><Users size={15}/>新建团队项目</button>
+        <button role="menuitem" onClick={()=>{setCreateMenu(null);void teams?.open({mode:'join'});}}><Plus size={15}/>加入团队项目</button>
+      </>}/>}
     {menu && menuEntry && <SidebarMenu key={entryKey(menuEntry)} anchor={menu.anchor}
       groups={canOrganize ? groups : undefined} currentGroup={currentGroup(menuEntry)}
       onMove={id => closeAction(() => void move(menuEntry, id, true))} onNew={() => beginGroup(menuEntry)} onClose={() => setMenu(null)}
       first={menuProject ? <>
+        {menuProject.team?<button role="menuitem" onClick={()=>closeAction(()=>void teams?.open({id:menuProject.team!.id}))}><Users size={15}/>打开团队项目</button>:<>
         <button role="menuitem" onClick={() => closeAction(() => props.onProjectAction('open_folder', menuProject))}><FolderOpen size={15}/>在资源管理器中打开</button>
         {!archive&&props.chooseApp&&<button role="menuitem" onClick={()=>closeAction(()=>props.chooseApp!(menuProject))}><PanelsTopLeft size={15}/>关联应用</button>}
-        <button role="menuitem" onClick={() => closeAction(() => props.onProjectAction('edit', menuProject))}><Pencil size={15}/>编辑项目</button>
+        <button role="menuitem" onClick={() => closeAction(() => props.onProjectAction('edit', menuProject))}><Pencil size={15}/>编辑项目</button></>}
         {!archive && <>
           <div className="sidebar-menu-separator" role="separator"/>
           <button role="menuitem" onClick={() => closeAction(() => void pinProject(menuProject))}>{menuProject.pinnedAt ? <PinOff size={15}/> : <Pin size={15}/>} {menuProject.pinnedAt ? '取消置顶' : '置顶项目'}</button>
@@ -574,7 +610,7 @@ export default function Sidebar(props: Props) {
         {!archive && <button role="menuitem" onClick={() => closeAction(() => props.onAction('pin', menuChat))}>{menuChat.meta.pinned ? <PinOff size={15}/> : <Pin size={15}/>} {menuChat.meta.pinned ? '取消置顶' : '置顶聊天'}</button>}
         <button role="menuitem" onClick={() => closeAction(() => props.onAction('rename', menuChat))}><Pencil size={15}/>重命名</button>
       </>}
-      last={menuProject ? <>
+      last={menuProject?.team?undefined:menuProject ? <>
         <div className="sidebar-menu-separator" role="separator"/>
         <button role="menuitem" onClick={() => closeAction(() => props.onProjectAction(archived(menuProject) ? 'restore' : 'archive', menuProject))}>
           {archived(menuProject) ? <Undo2 size={15}/> : <Archive size={15}/>} {archived(menuProject) ? '恢复项目' : '归档项目'}

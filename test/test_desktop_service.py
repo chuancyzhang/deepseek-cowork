@@ -459,6 +459,16 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertIn(cid, [row["id"] for row in call("conversation.list")])
         self.assertEqual(len([m for m in call("conversation.get", conversation_id=cid)["messages"] if m["role"]=="user"]), 2)
 
+    def test_team_placement_is_local_and_never_registered_as_a_folder(self):
+        key = "team:" + "a" * 64
+        group = uuid.uuid4().hex
+        layout = self.client.call("sidebar.create_group", group_id=group, name="活动",
+                                  entry={"kind": "project", "id": key})["value"]
+        self.assertEqual(layout["projects"][key]["group_id"], group)
+        pinned = self.client.call("sidebar.pin_project", path=key, pinned=True)["value"]
+        self.assertGreater(pinned["projects"][key]["pinned_at"], 0)
+        self.assertNotIn(key, [p["path"] for p in self.client.call("project.list")])
+
     def test_sidebar_groups_and_pins_persist_without_changing_workspaces(self):
         client = self.client
         workspace = Path(self.temp.name) / "project"

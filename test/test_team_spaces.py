@@ -66,6 +66,43 @@ class TeamSpaceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def test_shared_discussion_is_scoped_ordered_and_read_only_for_viewers(self):
+        self.join()
+        self.join("outsider", "viewer")
+        thread = self.command("member", "thread.create", title="读书会")["id"]
+        question = self.command("member", "message.send", thread_id=thread, body="@Cowork 定个计划")
+        answer = dict(thread_id=thread, reply_to=question["id"], body="先选书")
+        self.command("owner", "message.send", **answer, expected=409)
+        self.command("member", "message.send", **answer)
+        self.command("member", "message.send", **answer, expected=409)
+        page = self.get("outsider", "/messages?target_id=" + thread)
+        self.assertEqual([m["sequence"] for m in page["items"]], [2, 1])
+        self.assertEqual(page["items"][0]["author_name"], "member")
+        for action in ("message.send", "thread.create", "share.publish", "upload.prepare", "plan.create", "invite.create"):
+            self.command("outsider", action, expected=403)
+        other = self.command("owner", "space.create", name="其他项目")["id"]
+        self.command("owner", "message.send", space=other, thread_id=thread, body="不能跨项目发送", expected=404)
+        self.assertEqual(len(self.get("outsider", "/context")["discussions"]), 2)
+
+    def test_edited_team_capabilities_and_inherited_access(self):
+        from web.platform.server.team_space_tables import SpaceLibraryAccess
+        self.join()
+        record = dict(title="整理纪要", content_type="skill", body="先列待办", source_state="manual")
+        skill = self.command("member", "share.publish", **record)
+        self.command("owner", "share.publish", id=skill["id"], revision=1, **{**record, "body": "先列结论"})
+        self.assertEqual(self.get("member", "/context")["shares"][0]["body"], "先列结论")
+        self.command("member", "share.publish", title="工具", content_type="mcp", source_state="manual",
+                     body="https://me:key@host.example/mcp?token=secret", expected=400)
+        source = dict(url="https://kb.example", tenant_id="1", organization_id="org", kb_id="library",
+                      name="读书会", inherit=True)
+        self.command("owner", "space.update", revision=1, library=source)
+        self.assertEqual(self.get("member")["role"], "viewer")
+        self.command("member", "share.publish", **record, expected=403)
+        with self.db.transaction() as db:
+            db.add(SpaceLibraryAccess(member_id="member", grants=[{**source, "permission": "editor"}]))
+        self.command("member", "share.publish", **record)
+        self.assertEqual(self.get("member")["role"], "member")
+
     def upload(self, content=b"shared", person="owner", filename="input.txt"):
         item = self.command(person, "upload.prepare", filename=filename, size=len(content), sha256=hashlib.sha256(content).hexdigest())
         response = self.request(person, "PUT", f"/team-spaces/{self.space}/uploads/{item['id']}/content", content=content)

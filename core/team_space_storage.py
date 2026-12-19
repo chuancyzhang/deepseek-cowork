@@ -103,15 +103,24 @@ class TeamSpaceConversationStorage:
             meta = {**meta, "team_space_required": old["team_space_required"]}
         return meta
 
-    def list_team_space_conversations(self, platform_id, member_id, space_id):
+    def list_team_space_conversations(self, platform_id, member_id, space_id=None):
         with self._connect() as conn:
-            rows = conn.execute("SELECT c.id,c.title,c.status,c.updated_at,b.binding FROM conversations c "
-                "JOIN conversation_team_spaces b ON b.conversation_id=c.id ORDER BY c.updated_at DESC").fetchall()
+            rows = conn.execute("SELECT c.id,c.title,c.status,c.updated_at,b.binding,b.binding_hash,c.meta FROM conversations c "
+                "JOIN conversation_team_spaces b ON b.conversation_id=c.id "
+                "WHERE NOT COALESCE(json_extract(c.meta,'$.archived'),0) ORDER BY c.updated_at DESC").fetchall()
         result = []
         for row in rows:
             binding = json.loads(row["binding"])
-            if (binding.get("platform_id"), binding.get("member_id"), binding.get("space_id")) == (platform_id, member_id, space_id):
-                result.append({key: row[key] for key in ("id", "title", "status", "updated_at")})
+            if (binding.get("platform_id"), binding.get("member_id")) != (platform_id, member_id):
+                continue
+            if space_id is not None and binding.get("space_id") != space_id:
+                continue
+            if checksum(binding) != row["binding_hash"] or json.loads(row["meta"]).get("team_space_required") != row["binding_hash"]:
+                raise TeamSpaceError("项目对话归属校验失败，请检查本机数据。")
+            item = {key: row[key] for key in ("id", "title", "status", "updated_at")}
+            if space_id is None:
+                item["space_id"] = binding["space_id"]
+            result.append(item)
         return result
 
 

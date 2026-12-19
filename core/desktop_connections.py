@@ -335,17 +335,28 @@ class Connections:
         client = TeamSpaceClient(self.enterprise.store)
         space = str(p.get("space_id") or "")
         def operation(cancelled, progress):
+            from core import team_projects
+            if p.get("project_key") and p["project_key"] != team_projects.project_key(client.identity, space):
+                raise ValueError("企业账号已切换，请重新打开团队项目。")
             if action == "list":
+                if p.get("sidebar"):
+                    return team_projects.sidebar_projects(client, self.s.storage)
+                if p.get("inbox"):
+                    return client.request("GET", "/team-space-invites")
+                if "candidates" in p:
+                    return client.request("GET", "/team-space-members", params={"search": p["candidates"]})
                 return client.list(**p.get("filters", {}))
             if action == "detail":
-                return client.detail(space)
+                return {**client.detail(space), "key": team_projects.project_key(client.identity, space)}
             if action == "collection":
-                if p["collection"] not in {"plans", "assets", "shares", "snapshots", "members", "events", "invites", "comments"}:
+                if p["collection"] not in {"plans", "assets", "shares", "threads", "messages", "activity", "invites", "comments"}:
                     raise ValueError("未知的空间内容。")
                 return client.collection(space, p["collection"], **p.get("filters", {}))
             if action == "object":
                 return client.object(space, p["kind"], p["id"])
             if action == "execute":
+                if p["action"] == "thread.answer":
+                    return team_projects.answer_thread(client, self.s, space, p, cancelled, progress)
                 return client.execute(space, p["action"], p["payload"], operation_id=p["operation_id"])
             if action == "upload":
                 frozen = client.freeze_file(p["path"], cancel=cancelled)
@@ -354,6 +365,8 @@ class Connections:
             if action == "download":
                 return client.download(space, p["revision_id"], Path(p["path"]), cancel=cancelled)
             if action == "conversation":
+                if p.get("project_chat"):
+                    return team_projects.create_chat(client, self.s, space, p)
                 model_id = p.get("model_id")
                 profile = self.s.config.get_model_profile(model_id) if model_id else None
                 if not profile or profile.get("id") != model_id or profile.get("enterprise_unavailable"):
@@ -381,4 +394,4 @@ class Connections:
                 self.s.store.put_state("draft:" + cid, {"text": p["prompt"], "attachments": []})
                 return {"conversation_id": cid}
             raise ValueError("不支持的团队空间操作。")
-        return self.s.jobs.submit("团队空间", operation)
+        return self.s.jobs.submit("团队项目", operation, transient=action in {"list", "detail", "object", "collection"})

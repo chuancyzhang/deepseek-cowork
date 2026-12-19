@@ -1,3 +1,5 @@
+import {editable,useTeamActions,useTeamIndex} from '../teamProjects';
+import {LockKeyhole, Users} from 'lucide-react';
 import {useEnterpriseAccount} from '../host/EnterpriseAccount';
 import ModelSetup from '../ModelSetup';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, lazy, Suspense, useSyncExternalStore } from 'react';
@@ -14,7 +16,7 @@ import DraftRecovery from '../DraftRecovery';
 import Sidebar from '../Sidebar';
 import {useApps} from './useApps';
 import {SidebarApps} from './AppNavigation';
-import MessageBubble, {AssistantTurn, GenerationTaskStatus, RunStatus} from '../MessageBubble';
+import MessageBubble, {AssistantTurn, GenerationTaskStatus, RunStatus, ShareAnswer} from '../MessageBubble';
 import {activeReview} from '../reviews';
 import {WindowRow} from '../HistoryWindow';
 import HistoryEditor from '../HistoryEditor';
@@ -34,11 +36,12 @@ import {enterpriseExpertModel, type EnterpriseCapability} from '../enterpriseCap
 import {conversationAt} from '../host/conversations';
 import {readVideoTaskLayout, videoPathKey} from '../host/videoTasks';
 const Library = lazy(() => import('../management/Library'));
+const TeamEditor = lazy(()=>import('../management/TeamEditor'));
 const Management = lazy(() => import('../Management'));
 const ChatMediaTasks = lazy(() => import('./multimedia/ChatTasks'));
 const VideoTasks = lazy(() => import('./multimedia/ChatTasks').then(module => ({default: module.VideoTasks})));
 const CodeEditor = lazy(() => import('../CodeEditor'));
-const managementNames: Record<string, string> = { enterprise: '企业账号', settings: '设置', capabilities: '能力', library: '资料库', favorites: '常用任务', team: '团队空间' };
+const managementNames: Record<string, string> = { enterprise: '企业账号', settings: '设置', capabilities: '能力', library: '资料库', favorites: '常用任务', team: '团队项目' };
 
 const call = <T = any,>(method: string, params?: any) => window.cowork.call<T>(method, params);
 type Ask = { title: string; detail: string; choices: string[]; resolve: (index: number) => void };
@@ -132,6 +135,11 @@ export default function BuiltinWorkbench({embedded=false}:{embedded?:boolean}) {
   const historyPanel = useRef<HTMLDivElement>(null);
   const hasMessages = messages.length > 0 || Boolean(current?.has_more || current?.has_newer);
   const home = !hasMessages && !creationOpen;
+  useTeamIndex(current?.id||'',current?.meta.team_space_required&&!active?current.updated_at:undefined);
+  const teams=useTeamActions();
+  const team=teams.directory.items.find(t=>t.key===current?.meta.team_project_key||t.private?.some(row=>row.id===current?.id));
+  const [answer,shareAnswer]=useState('');
+  useEffect(()=>shareAnswer(''),[current?.id,teams.account]);
   const personalHome = !embedded&&home && !current?.meta.team_space_required && current?.meta.workspace_source !== 'team_space';
   useEffect(() => {
     if (!personalHome || route !== 'chat') host.set('home:open', false);
@@ -314,7 +322,7 @@ const fileTools = editor && current && <>{editor.file.payload.untitled?<input cl
 
 return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`}>
     {!embedded && <ModelSetup/>}
-    {sidebar&&!embedded&&!creationOpen && <Sidebar
+    {sidebar&&!embedded&&!creationOpen && <Sidebar teams={teams}
       chooseApp={project=>apps.setDialog({kind:'project',project})}
       projectApp={project=>({
         defaultName:apps.defaultApp(project)?.name, linked:apps.linked(project).length>0,
@@ -400,10 +408,11 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
             else if(remaining<el.clientHeight*.6 && current?.has_newer)void pageHistory('newer');
           }
         }}>
-          {!hasMessages ? <div className="welcome">{embedded?<h2>{apps.activeProject?.name||apps.active?.name}</h2>:personalHome ? <HomeWorkspace/> : home ? <h2>今天，想一起完成什么？</h2> : <>
+          {!hasMessages ? <div className="welcome">{embedded?<h2>{apps.activeProject?.name||apps.active?.name}</h2>:personalHome ? <HomeWorkspace/> : home ? <h2>{team?.name||'今天，想一起完成什么？'}</h2> : <>
             <h2>想做个什么？</h2>
           </>}</div> : <div className="messages">
 {current?.has_more && <button className="load-history" disabled={olderLoading} onClick={() => void loadOlder()}>{olderLoading ? <LoaderCircle size={14} className="spin"/> : <ChevronDown size={14}/>}更早的消息</button>}
+<ShareAnswer.Provider value={team&&editable(team)?shareAnswer:null}>
 {groups.map((group,index) => { const message = group.messages[0]; return <WindowRow key={cid+':'+group.id} id={message.id}
       source={message.meta?.ui_source_message_id || message.id} position={current?.message_positions?.[message.meta?.ui_source_message_id || message.id]} run={message.meta?.turn_id || message.meta?.ui_turn_id} virtual={groups.length>32 && group.id!==activeGroup} eager={index>=groups.length-5}>
       {historyEdit?.conversationId === current?.id && historyEdit?.prepared.message.id === message.id ? <div className="message-edit-container" key={message.id}><HistoryEditor openFile={path => void openFile(path)} conversationId={historyEdit.conversationId} prepared={historyEdit.prepared} onClose={() => setHistoryEdit(null)} onError={error} submit={async value => {
@@ -422,7 +431,7 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
       onHistoryRetry={rowHandlers.retry}
       messages={group.messages} cid={current!.id} onAction={onMessageAction} onFile={rowHandlers.file}
       videoFiles={videoLayout.files.size ? videoLayout.files : undefined} videoTasks={videoRows.get(group.id)}/>
-      : <MessageBubble key={current!.id + ':' + message.id} cid={current!.id} message={message} active={active} onAction={onMessageAction} onFile={onMessageFile}/>}</WindowRow>;}) }
+      : <MessageBubble key={current!.id + ':' + message.id} cid={current!.id} message={message} active={active} onAction={onMessageAction} onFile={onMessageFile}/>}</WindowRow>;}) }</ShareAnswer.Provider>
             {current?.has_newer && <button className="load-history" disabled={olderLoading} onClick={()=>void pageHistory('newer',true)}>较新的消息</button>}
             {videoLayout.hasOtherTasks && <Suspense fallback={null}><ChatMediaTasks key={cid} {...mediaProps}/></Suspense>}
             {active && !current?.has_newer && !activeGroup && (reviewTask ? <GenerationTaskStatus task={reviewTask} statusLabel={runLabel} waiting={current?.run?.status === 'queued'}/> : <RunStatus label={runLabel}/>)}
@@ -445,6 +454,12 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
             </div>}
         </div>
         <div className="composer-container">
+          {current?.meta.team_space_required&&<div className="team-private">
+            <button disabled={!team} onClick={()=>team&&void teams.open({id:team.id})}><Users className="team-symbol" size={15}/>{team?.name||'团队项目暂不可用'}</button>
+            <span><LockKeyhole size={12}/>仅自己可见</span>
+          </div>}
+          {team&&answer&&<Suspense fallback={null}><TeamEditor team={team} item={{kind:'result',answer}} close={()=>shareAnswer('')}
+            saved={()=>{shareAnswer('');teams.refresh();setNotice({text:'已分享到「'+team.name+'」。',conversationId:current!.id});}}/></Suspense>}
 <DraftRecovery pending={drafts.needsRecovery(selectedId.current)} busy={sending} recover={retry => void recoverSend(retry)}/>
           {current?.meta.ppt_agent_mode && <p className="muted" role="status">PPT 助手已下线，历史与文件保留。后续消息将通过普通对话处理。</p>}
           <Composer drafts={drafts} useAction={usePluginAction} modes={registry.inventory.modes} creation={creationOpen && Boolean(current?.meta.creation_session)} enterCreation={embedded&&apps.active?()=>apps.run(()=>apps.design(apps.active)):enterCreation} exitCreation={exitCreation} conversation={current} conversations={conversations} settings={settings} text={draft} setText={setDraft} attachments={attachments} setAttachments={setAttachments} skills={selectedSkills} active={active} sending={sending} textarea={composer} ensureConversation={ensureConversation} preferences={preferences} send={send} stop={stop} attach={attach} browseLibrary={browseLibrary} openFile={path => void openFile(path).catch(error)} route={async next => {if (next === 'settings') setSettingsTab('models'); await goRoute(next);}} error={error}
@@ -452,7 +467,7 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
             setupModel={() => host.set('setup:open', true)}
             selectModel={async id => {await preferences({selected_model_id: id}); setSettings(await call('settings.select_model', {model_id: id}));}}
             permission={async enabled => {setSettings(await call('settings.permission', {enabled}));}}/>
-          {home && !embedded && <HomeComposerFooter key={current?.id} conversation={current} projects={settings?.projects || []}
+          {personalHome && <HomeComposerFooter key={current?.id} conversation={current} projects={settings?.projects || []}
             disabled={!settings || active || sending || drafts.needsRecovery(selectedId.current)}
             selectProject={async project => {await newConversation(project?.path, selectedId.current);}}
             onOpenChange={setProjectMenuOpen} createProject={() => addProject()}

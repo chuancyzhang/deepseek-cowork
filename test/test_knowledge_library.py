@@ -25,6 +25,14 @@ class TestProtector:
 class Response:
     def __init__(self, payload, status=200):
         self.payload, self.status_code = payload, status
+        self.headers = {}
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+    def iter_content(self, chunk_size):
+        yield self.content
 
     def json(self):
         return self.payload
@@ -153,6 +161,33 @@ class KnowledgeLibraryTests(unittest.TestCase):
         self.transport.fail_status = 403
         self.assertCode("forbidden", lambda: self.service.preview_html(self.scope, "doc-a"))
 
+    def test_preview_stream_enforces_decoded_limit_and_closes_response(self):
+        from unittest.mock import Mock
+        response = Response({})
+        response.headers["Content-Length"] = "11"
+        response.iter_content = Mock(return_value=iter([b"first", b"block"]))
+        with patch.object(self.transport, "request", return_value=response) as request:
+            def download():
+                return self.service.preview_html(self.scope, "doc-a", preview_limit=10)
+
+            self.assertCode("preview_too_large", download)
+            self.assertTrue(request.call_args.kwargs["stream"])
+            response.iter_content.assert_not_called()
+            self.assertTrue(response.closed)
+            response.headers.clear()
+            self.assertEqual(download(), b"firstblock")
+            response.closed = False
+            blocks = iter([b"1234567890", b"!", b"never read"])
+            response.iter_content.return_value = blocks
+            self.assertCode("preview_too_large", download)
+            self.assertEqual(next(blocks), b"never read")
+            self.assertTrue(response.closed)
+            response.closed = False
+            response.iter_content.return_value = iter([b"first", b"block"])
+            cancelled = Mock(side_effect=[False, False, True])
+            self.assertCode("cancelled", lambda: self.service.preview_html(self.scope, "doc-a", cancelled))
+            self.assertTrue(response.closed)
+
     def test_folder_identity_uses_full_path_and_keeps_direct_files(self):
         parent = "项目交付"
         paths = [f"{parent}/阶段{number}" for number in "一二三四"]
@@ -164,6 +199,7 @@ class KnowledgeLibraryTests(unittest.TestCase):
                 patch.object(self.service, "files", return_value={"data": files, "total": 3}) as fetch:
             result = self.service.children(self.scope, "kb-a", parent)
         fetch.assert_called_once_with(self.scope, "kb-a", 1, parent)
+        self.assertEqual(result["folder_tree"], tree["folders"])
         folders = [item for item in result["items"] if item.get("is_folder")]
         self.assertEqual([item.get("item_id") for item in folders], paths)
         self.assertEqual([item.get("folder_path") for item in folders], paths)

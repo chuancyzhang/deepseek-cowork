@@ -313,7 +313,8 @@ example-skill/
 - **任务模型与计划模型**。从回答保存的任务记录来源模型 `model_id`。`core/desktop_studio.py` 试用时核对模型，`core/desktop_scheduler.py` 正式启动前校验可用性。定时执行时 `schedule.model_id` 优先，否则沿用任务模型。计划说明和模型分别配置。参见[常用任务的选模规则](user-guide.md#任务和定时计划用哪个模型)。
 - **持久防重调度（`TaskAutomationService`）**：`task-automation` 的 7 个工具、`favorites.*` 桌面 RPC 与后台 `DesktopScheduler` 共用同一服务实例，通过 `revision` 拦截并发编辑冲突。定时点到达时，先原子写入 `task_id + scheduled_at` 领取记录，再创建独立会话走标准提交流程（应用重启后核对真实状态，绝不重放结果未明的外部任务）。新计划保存标准 IANA 时区（随包携带 `tzdata`，正确处理夏令时跳过、重复时刻单次执行与月末天数对齐，旧计划兼容保留 `local`）。任务完成后，消息渠道通知进入独立的持久化投递队列分段发送，任务终态与投递终态分开记录。
 - **跨进程 IM 渠道与子任务**：`core/im_gateway_registry.py` 通过 `ProviderSpec` 统一注册飞书、钉钉、企业微信、QQ 与微信渠道，由 `core/daemon.py` 经认证本地接口转发至同一 `RuntimeCoordinator`；`SessionAgentManager` 为子任务维护独立上下文与收件队列，父会话只接收精炼汇总，子会话保留完整工具轨迹。
-- **资料库浏览与入库**。管理页和按会话隔离的工作区共用 `Library`。本地封面只读取可见区附近的小图、文本片段或 PDF 首页。PDF 和 Office 分别复用 `PdfReader` 与 `NativeOfficePreview`。WeKnora 目录核对、建库配置与远程管理由 `core/library_management.py` 处理。扫描和提交共用 `core/knowledge_library.py` 中的 WeKnora v0.9.1 导入格式清单，格式不支持的文件不参与指纹去重，也不创建传输记录。整理任务以独立的无工具模型请求生成草稿，保存仍通过既有文件或手写文档接口。
+- **资料库浏览与预览**。管理页和按会话隔离的工作区共用 `Library`。目录树复用 WeKnora 首屏返回的文件夹层级，本地展开非当前目录时只读取直接子目录。书架按文件名绘制封面，按需加载本地缩略图和小型 PDF 首页。PDF 和 Office 分别复用 `PdfReader` 与 `NativeOfficePreview`。WeKnora 预览下载按解码后的累计字节数检查上限，PDF 为 100 MiB，其他文件为 25 MiB。
+- **资料入库**。WeKnora 目录核对、建库配置与远程管理由 `core/library_management.py` 处理。扫描和提交共用 `core/knowledge_library.py` 中的 WeKnora v0.9.1 导入格式清单，格式不支持的文件不参与指纹去重，也不创建传输记录。整理任务以独立的无工具模型请求生成草稿，保存仍通过既有文件或手写文档接口。
 - **本地与云端资料库**：`core/local_library.py` 管理独立于项目的公共资料库（含应用内回收站整批还原）并按规范路径去重汇总未归档项目目录；WeKnora、腾讯文档与腾讯乐享适配器在任务提交时绑定账号身份与选定范围，缓存按授权代次严格隔离。
 
 ### 2. 企业管理中心、部门授权与合规审计

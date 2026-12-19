@@ -10,6 +10,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from functools import wraps
+from io import BytesIO
 from urllib.parse import quote, urlsplit
 
 import requests
@@ -314,6 +315,24 @@ def knowledge_context_message(scope, request_id, previous_messages=()):
     }
 
 
+def _preview_bytes(response, limit, cancelled):
+    """Bound decoded data even when Content-Length is missing or compressed."""
+    def too_large():
+        raise KnowledgeError("preview_too_large", f"文件超过内置预览上限 {limit / (1024 * 1024):g} MiB，请在原平台打开。")
+
+    length = response.headers.get("Content-Length", "")
+    if not response.headers.get("Content-Encoding") and length.isdecimal() and int(length) > limit:
+        too_large()
+    with BytesIO() as data:
+        for block in response.iter_content(chunk_size=1024 * 1024):
+            if cancelled and cancelled():
+                raise KnowledgeError("cancelled", "资料库操作已停止。")
+            if data.tell() + len(block) > limit:
+                too_large()
+            data.write(block)
+        return data.getvalue()
+
+
 class KnowledgeService:
     source = "weknora"
     display_name = "WeKnora"
@@ -332,6 +351,8 @@ class KnowledgeService:
         readonly = method == "GET" or path == "/api/v1/knowledge-search"
         request_id = uuid.uuid4().hex
         started = time.monotonic()
+        if raw_preview:
+            kwargs["stream"] = True
         for attempt in range(6 if readonly else 1):
             if cancelled and cancelled():
                 raise KnowledgeError("cancelled", "资料库操作已停止。")
@@ -339,6 +360,18 @@ class KnowledgeService:
             try:
                 response = self.transport.request(method, base + path, headers=headers,
                                                   timeout=(5, 30), allow_redirects=False, **kwargs)
+                if raw_preview:
+                    try:
+                        if 200 <= response.status_code < 300:
+                            content = _preview_bytes(response, preview_limit, cancelled)
+                            log.info("knowledge_preview complete id=%s bytes=%s duration=%.3f",
+                                     request_id, len(content), time.monotonic() - started)
+                            return content
+                    except KnowledgeError as exc:
+                        log.info("knowledge_preview stopped id=%s code=%s limit=%s", request_id, exc.code, preview_limit)
+                        raise
+                    finally:
+                        response.close()
             except requests.RequestException:
                 error = KnowledgeError("unavailable" if readonly else "outcome_unknown",
                                        "无法连接 WeKnora，请检查服务和网络。" if readonly else "请求结果未确认，请核对远端记录后再操作。")
@@ -346,12 +379,6 @@ class KnowledgeService:
                 if 200 <= response.status_code < 300:
                     if response.status_code == 204 and method == "DELETE":
                         return {"success": True}
-                    if raw_preview:
-                        content = response.content
-                        if len(content) > preview_limit:
-                            raise KnowledgeError("preview_too_large", "文件超过内置预览大小限制，请在原平台打开。")
-                        log.info("knowledge_preview complete id=%s duration=%.3f", request_id, time.monotonic() - started)
-                        return content
                     try:
                         payload = response.json()
                     except ValueError:
@@ -596,7 +623,8 @@ class KnowledgeService:
                 raise KnowledgeError("invalid_response", "WeKnora 返回的文件夹缺少有效路径，请刷新或在原平台核对。")
             return path
 
-        folders = self.folders(scope, kb_id).get("folders", []) if page == 1 else []
+        roots = self.folders(scope, kb_id).get("folders", []) if page == 1 else []
+        folders = roots
         if folders and parent:
             pending = list(folders)
             folders = []
@@ -614,7 +642,12 @@ class KnowledgeService:
         items.extend(files)
         log.info("knowledge_children kb=%s page=%s count=%s folders=%s has_more=%s",
                  kb_id, page, len(files), len(folders), more)
-        return {"items": items, "has_more": more, "total": total}
+        # On a nested page the sidebar also needs siblings of the current branch.
+        # At the root the same tree is already present in the first page of items.
+        result = {"items": items, "has_more": more, "total": total}
+        if parent and page == 1:
+            result["folder_tree"] = roots
+        return result
 
     def manual_document(self, scope, collection, item, cancelled=None):
         document = response_data(self.request(scope, "GET", f"/api/v1/knowledge/{segment(item)}", cancelled=cancelled))

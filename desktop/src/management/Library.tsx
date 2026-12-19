@@ -1,8 +1,9 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ArchiveRestore, ArrowLeft, BookOpen, Check, ChevronDown, ChevronRight, ClipboardPaste, Clock3, Copy, Ellipsis, ExternalLink, FileText, Folder, FolderOpen, FolderPlus, Link2, LogOut, MapPin, Pencil, Plus, RefreshCw, Scissors, Search, Trash2, Upload, Users, X } from 'lucide-react';
-import { CloudUpload, Columns2, Expand, LayoutGrid, List, Minimize2, MoveRight, Settings2, Sparkles, Star } from 'lucide-react';
-import { FileMark, LibraryCover, LibraryMark, fileTitle as title } from './LibraryCovers';
+import { CloudUpload, Columns2, Expand, LibraryBig, List, Minimize2, MoveRight, Settings2, Sparkles, Star } from 'lucide-react';
+import { FileMark, FolderMark, LibraryCover, LibraryMark, fileTitle as title } from './LibraryCovers';
+import LibraryFolders, {folderId} from './LibraryFolders';
 import LibraryActions, { type LibraryPanel } from './LibraryActions';
 import LibraryWriting, { type WritingMode, type WritingState } from './LibraryWriting';
 import './library.css';
@@ -105,7 +106,7 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
   const [reading, setReading] = useState(false), [readJob, setReadJob] = useState<any>(null);
   const readRequest = useRef<AbortController | null>(null);
   const generation = useRef(0), alive = useRef(true), pending = useRef(false);
-  const anchor = useRef(''), scroller = useRef<HTMLDivElement>(null), searchInput = useRef<HTMLInputElement>(null);
+  const anchor = useRef(''), browser = useRef<HTMLDivElement>(null), scroller = useRef<HTMLDivElement>(null), searchInput = useRef<HTMLInputElement>(null);
   const nameInput = useRef<HTMLInputElement>(null), allInput = useRef<HTMLInputElement>(null);
   const rangePick = useRef(false);
   const newFolderButton = useRef<HTMLButtonElement>(null);
@@ -128,7 +129,7 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
   const heading = title(location || {title: categoryTitle});
   const folder = (item: any) => directory || Boolean(item.is_folder);
   const itemCollection = (item: any) => String(item.collection_id ?? item.knowledge_base_id ?? collection?.id ?? '');
-  const pathId = (item: any) => source === 'weknora' ? String(item.folder_path ?? item.path ?? libraryItemId(item)) : libraryItemId(item);
+  const pathId = (item:any) => folderId(source, item);
   const referenceable = (item: any) => !folder(item) && item.readable !== false && Boolean(libraryItemId(item));
   const canPick = (item: any) => !directory && (publicFiles || referenceable(item));
   const pickable = visible.filter(canPick), chosen = visible.filter(item => selection.has(libraryItemKey(item)));
@@ -143,7 +144,9 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
   const manualWrite = source === 'weknora' && remoteUpload && (!collection.type || collection.type === 'document');
   const showSpace = directory && !local && source !== 'tencent-docs' && category === 'all';
   const showPath = local && (directory || searching);
-  const showType = !directory && (source === 'tencent-docs' || source === 'lexiang');
+  const showType = !directory && (source === 'tencent-docs' || source === 'lexiang')
+    && visible.some(item=>!item.is_folder && (item.file_type || item.item_type) && (item.file_type || item.item_type)!=='document');
+  const showDate = !spaceList && visible.some(item=>item.updated_at || item.update_time || item.modified_time);
   const showOrigin = searching && !local && source !== 'tencent-docs';
   const detailColumn = showSpace || showPath || showType || showOrigin;
   const editableLibrary=source==='weknora'&&collection?.group==='mine'&&(!collection.type||collection.type==='document');
@@ -298,7 +301,7 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
   function focusRow(item: any) {
     const key = libraryItemKey(item);
     requestAnimationFrame(() => {
-      [...(scroller.current?.querySelectorAll<HTMLElement>('[data-library-row]') || [])]
+      [...(browser.current?.querySelectorAll<HTMLElement>('[data-library-row]') || [])]
         .find(node => node.dataset.libraryRow === key)?.querySelector<HTMLButtonElement>('.library-item-name')?.focus({preventScroll:true});
     });
   }
@@ -353,6 +356,7 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
     const nextRows = appendLibraryRows(nextPage > 1 ? rows : [], items);
     const scroll = preserve || nextPage > 1 ? previousScroll : 0;
     update({collection:target, parents:trail, page:nextPage, rows:nextRows,
+      ...(nextPage===1 ? {folderTree:value.folder_tree || []} : {}),
       more:term && !local ? false : local || source === 'weknora' ? value.has_more : Boolean(value[1]),
       loaded:true, searching:Boolean(term), searchTerm:term, unavailable:value.unavailable || [], total:value.total, scroll,
       ...(nextPage === 1 ? {refreshRequired:false, publicRevision} : {})});
@@ -995,16 +999,65 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
     </div>
     {naming.error && <p role="alert" className="error-text" id={'library-name-error-' + scope}>{naming.error}</p>}
   </form>;
-  const folderInsert = visible.findIndex(item => !item.is_folder);
+  const treeView = gallery && collection && !searching && (local || source==='weknora');
+  const treeFolders = treeView ? visible.filter(folder) : [];
+  const showTree = treeView && (treeFolders.length>0 || parents.length>0);
+  const mainRows = showTree ? visible.filter(item=>!folder(item)) : visible;
+  const folderInsert = mainRows.findIndex(item => !item.is_folder);
+
+  async function navigateTree(trail:any[]) {
+    if (!await discardName()) return;
+    update({query:''});
+    if (await children(collection,trail) && trail.length) remember(trail.at(-1),collection,trail.slice(0,-1));
+  }
 
   const listing=!preview&&!editor&&!recycle&&!recent;
   const breadcrumb = listing && (parents.length > 0 || collection && !publicFiles || category.startsWith('org:'));
-  const icon=(label:string,Icon:typeof Plus,action:()=>void,selected=false)=> <button className="icon-button" aria-label={label}
-    title={label} aria-pressed={selected||undefined} disabled={busy||composing} onClick={action}><Icon size={17}/></button>;
+  const icon=(label:string,Icon:typeof Plus,action:()=>void,selected?:boolean)=> <button className="icon-button" aria-label={label}
+    title={label} aria-pressed={selected} disabled={busy||composing} onClick={action}><Icon size={17}/></button>;
   const favoriteButton=(item:any)=>{
     const visit=favoriteVisit(item);
     return visit&&icon(favorite(visit)?'取消收藏':'收藏资料',Star,()=>toggleFavorite(visit),favorite(visit));
   };
+  function renderRow(item:any,inTree=false) {
+    const key = libraryItemKey(item);
+    const selected = selection.has(key);
+    const isFolder = folder(item), name = title(item), ext = isFolder ? name.length : suffixStart(name);
+    const meta = showPath ? (directory ? item.path : item.relative) : showSpace ? (item.sharedWith?.join('、') || (item.group === 'mine' ? '我的知识库' : ''))
+      : showOrigin ? title([...collections, collection].find(entry => entry?.id === itemCollection(item)) || {title:'—'})
+      : isFolder ? '' : item.file_type || item.item_type || '';
+    const disclosure = (event: MouseEvent<HTMLButtonElement>) => showMenu(item, event.currentTarget);
+    if (namingKey === key) return nameEditor;
+    return <div className={'library-row' + (selected ? ' library-selected' : '') + (isFolder?' lib-folder':'')} data-library-row={key}
+        onContextMenu={event => {
+          if (directory) return;
+          event.preventDefault(); event.stopPropagation();
+          showMenu(item, event.currentTarget.querySelector('.library-item-name'), {x:event.clientX, y:event.clientY});
+        }}
+        onClick={event => {
+          if ((event.target as HTMLElement).closest('button,.library-check')) return;
+          void browse(item);
+        }}>
+        {!directory && <label className="library-check">{canPick(item) &&
+          <input type="checkbox" aria-label={'选择 ' + name} disabled={busy || Boolean(naming)} checked={selected}
+            onClick={event => {rangePick.current = event.shiftKey;}}
+            onChange={() => {choose(item,true,rangePick.current);rangePick.current = false;}}/>}</label>}
+        <button type="button" className="library-item-name" disabled={busy || Boolean(naming)}
+          title={item.relative || name} aria-label={name} onClick={() => void browse(item)}>
+          {gallery&&!inTree&&<LibraryCover source={source} item={item} folder={isFolder} collection={directory&&!local} space={spaceList}/>}
+          <span className="lib-caption">
+            {inTree && <FolderMark name={name}/>}
+            {isFolder?(!gallery&&(spaceList?<Users size={17}/>:directory&&!local?<BookOpen size={17}/>:<Folder size={17}/>)):<FileMark item={item}/>}
+            <span className="library-name"><span>{name.slice(0, ext)}</span>{ext < name.length && <span>{name.slice(ext)}</span>}</span>
+          </span>
+        </button>
+        {!gallery&&detailColumn && <span className="library-item-meta" title={meta}>{meta}</span>}
+        {!gallery&&showDate&&<time className="library-date">{date(item.updated_at || item.update_time || item.modified_time)}</time>}
+        {!directory&&<span className="lib-star">{favoriteButton(item)}</span>}
+        {directory ? <ChevronRight size={16} className="library-row-more" aria-hidden="true"/> : <button type="button" className="icon-button library-row-more" aria-haspopup="menu"
+          aria-expanded={Boolean(menu?.row && libraryItemKey(menu.row) === key)} aria-label={'操作 ' + name} title="更多操作" disabled={busy || Boolean(naming)} onClick={disclosure}><Ellipsis size={17}/></button>}
+      </div>;
+  }
   const start=(mode:WritingMode,items:any[]=[])=>startDocument(local?'md':undefined,mode,items);
   const extLabel=local?'在本机打开':source==='weknora'?'在 WeKnora 打开知识库':'在原平台打开';
   const readScope=scope+':'+source+':'+view.identity;
@@ -1053,7 +1106,10 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
           <button type="button" className="primary" disabled={busy||composing} onClick={()=>void saveDocument()}><Check size={16}/>保存</button></>}
         {listing&&<div className="library-toolbar">
           {icon('搜索资料',Search,()=>{setSearchOpen(!searchOpen);requestAnimationFrame(()=>searchInput.current?.focus())},searchOpen)}
-          {icon(gallery?'清单管理':'封面画廊',gallery?List:LayoutGrid,()=>{setLayout(gallery?'list':'gallery');if(scroller.current)scroller.current.scrollTop=0})}
+          <div className="lib-views" role="group" aria-label="资料视图">
+            {icon('立体书架',LibraryBig,()=>{setLayout('gallery');if(scroller.current)scroller.current.scrollTop=0},gallery)}
+            {icon('清单管理',List,()=>{setLayout('list');if(scroller.current)scroller.current.scrollTop=0},!gallery)}
+          </div>
           {canOrganize&&<button className="lib-ai" title="AI 整理" aria-label="AI 整理" disabled={busy||Boolean(naming)} onClick={()=>start('ai',chosen)}><Sparkles size={17}/><span>AI 整理</span></button>}
           {publicFiles&&clipboard&&icon('粘贴到当前文件夹',ClipboardPaste,()=>void paste())}
           {local&&directory&&<button className="primary" onClick={()=>addProject(false)}><FolderPlus size={16}/>新建项目</button>}
@@ -1189,72 +1245,42 @@ function LibrarySource({source, setSource, onError, onReference, registerLeave, 
           </div>}
           {dragging&&<p className="muted" role="status">{publicFiles?'松开以复制到公共资料':'松开以核对上传内容'}</p>}
           {view.unavailable?.length > 0 && <p className="error-text">目录不可用：{view.unavailable.join('、')}。恢复目录后刷新。</p>}
-          <div ref={scroller} className={'library-list-scroll'+(gallery?' library-gallery':'')} data-multi={!directory || undefined} data-detail={detailColumn || undefined} data-space-list={spaceList || undefined}
-            onScroll={event => {dismissMenu(); if (!preview && !recycle) update({scroll:event.currentTarget.scrollTop});}}
-            onContextMenu={event => {
-              if (!publicFiles || (event.target as HTMLElement).closest('input,button,.library-row')) return;
-              event.preventDefault(); showMenu(undefined, null, {x:event.clientX, y:event.clientY});
-            }}
-            onClick={event => {if (event.target === event.currentTarget) clearSelection();}}>
-            {!gallery && !spaceList && (visible.length > 0 || naming) && <div className="library-columns">
-              {!directory && <label className="library-check" title={selectedCount === pickable.length && pickable.length > 0 ? '取消全选' : '全选已加载资料 · Ctrl+A'}>
-                <input ref={allInput} type="checkbox" aria-label="全选已加载资料" disabled={busy || !pickable.length || Boolean(naming)}
-                  checked={pickable.length > 0 && selectedCount === pickable.length}
-                  onChange={event => {
-                    const checked = event.target.checked;
-                    if (checked) setSelection(new Set(pickable.map(libraryItemKey))); else clearSelection();
-                    dismissMenu();
-                  }}/>
-              </label>}
-              <span className="library-name-heading">名称</span>
-              {detailColumn && <span className="library-item-meta">{showSpace ? (source === 'lexiang' ? '团队' : '所属空间') : showPath ? '位置' : showOrigin ? '知识库' : '类型'}</span>}
-              <span className="library-date">修改时间</span>
-            </div>}
-            {visible.map((item, index) => {
-              const key = libraryItemKey(item);
-              const selected = selection.has(key);
-              const isFolder = folder(item), name = title(item), ext = isFolder ? name.length : suffixStart(name);
-              const meta = showPath ? (directory ? item.path : item.relative) : showSpace ? (item.sharedWith?.join('、') || (item.group === 'mine' ? '我的知识库' : ''))
-                : showOrigin ? title([...collections, collection].find(entry => entry?.id === itemCollection(item)) || {title:'—'})
-                : isFolder ? '' : item.file_type || item.item_type || '';
-              const disclosure = (event: MouseEvent<HTMLButtonElement>) => showMenu(item, event.currentTarget);
-              return <Fragment key={key}>
-                {naming && !naming.item && index === folderInsert ? nameEditor : null}
-                {namingKey === key ? nameEditor : <div className={'library-row' + (selected ? ' library-selected' : '') + (isFolder?' lib-folder':'')} data-library-row={key}
-                  onContextMenu={event => {
-                    if (directory) return;
-                    event.preventDefault(); event.stopPropagation();
-                    showMenu(item, event.currentTarget.querySelector('.library-item-name'), {x:event.clientX, y:event.clientY});
-                  }}
-                  onClick={event => {
-                    if ((event.target as HTMLElement).closest('button,.library-check')) return;
-                    void browse(item);
-                  }}>
-                  {!directory && <label className="library-check">{canPick(item) &&
-                    <input type="checkbox" aria-label={'选择 ' + name} disabled={busy || Boolean(naming)} checked={selected}
-                      onClick={event => {rangePick.current = event.shiftKey;}}
-                      onChange={() => {choose(item,true,rangePick.current);rangePick.current = false;}}/>}</label>}
-                  <button type="button" className="library-item-name" disabled={busy || Boolean(naming)}
-                    title={item.relative || name} aria-label={name} onClick={() => void browse(item)}>
-                    {gallery&&<LibraryCover source={source} item={item} folder={isFolder} collection={directory&&!local} space={spaceList}/>}
-                    <span className="lib-caption">
-                      {isFolder?(!gallery&&(spaceList?<Users size={17}/>:directory&&!local?<BookOpen size={17}/>:<Folder size={17}/>)):<FileMark item={item}/>}
-                      <span className="library-name"><span>{name.slice(0, ext)}</span>{ext < name.length && <span>{name.slice(ext)}</span>}</span>
-                    </span>
-                  </button>
-                  {!gallery&&detailColumn && <span className="library-item-meta" title={meta}>{meta}</span>}
-                  {!gallery&&!spaceList&&<time className="library-date">{date(item.updated_at || item.update_time || item.modified_time)}</time>}
-                  {!directory&&<span className="lib-star">{favoriteButton(item)}</span>}
-                  {directory ? <ChevronRight size={16} className="library-row-more" aria-hidden="true"/> : <button type="button" className="icon-button library-row-more" aria-haspopup="menu"
-                    aria-expanded={Boolean(menu?.row && libraryItemKey(menu.row) === key)} aria-label={'操作 ' + name} title="更多操作" disabled={busy || Boolean(naming)} onClick={disclosure}><Ellipsis size={17}/></button>}
-                </div>}
-              </Fragment>;
-            })}
-            {naming && !naming.item && folderInsert < 0 && nameEditor}
-            {!busy && !naming && !visible.length && <Empty title={searching || query.trim() ? '没有找到资料' : publicFiles ? '此文件夹为空' : spaceList ? '暂无' + labels.groups : '这里还没有资料'}
-              detail={local && directory && !query.trim() ? '可新建项目或关联本机目录。' : ''}/>}
-            {busy && !job && <p className="muted" role="status">正在处理…</p>}
-            {!directory && more && <button className="secondary library-load-more" disabled={busy || Boolean(naming)} onClick={() => void children(collection, parents, page + 1, searchTerm)}>加载更多</button>}
+          <div className="lib-browser" ref={browser}>
+            {showTree&&<LibraryFolders key={JSON.stringify([source,view.identity,collection.id])} source={source} collection={collection}
+              parents={parents} folders={treeFolders} roots={view.folderTree||[]} disabled={busy||Boolean(naming)}
+              renderFolder={item=>renderRow(item,true)} navigate={trail=>void navigateTree(trail)}/>}
+            <div ref={scroller} className={'library-list-scroll'+(gallery?' library-gallery':'')+(gallery&&!directory?' lib-books':'')}
+              data-multi={!directory || undefined} data-detail={detailColumn || undefined} data-no-date={!showDate || undefined}
+              onScroll={event => {dismissMenu(); if (!preview && !recycle) update({scroll:event.currentTarget.scrollTop});}}
+              onContextMenu={event => {
+                if (!publicFiles || (event.target as HTMLElement).closest('input,button,.library-row')) return;
+                event.preventDefault(); showMenu(undefined, null, {x:event.clientX, y:event.clientY});
+              }}
+              onClick={event => {if (event.target === event.currentTarget) clearSelection();}}>
+              {!gallery && !spaceList && (visible.length > 0 || naming) && <div className="library-columns">
+                {!directory && <label className="library-check" title={selectedCount === pickable.length && pickable.length > 0 ? '取消全选' : '全选已加载资料 · Ctrl+A'}>
+                  <input ref={allInput} type="checkbox" aria-label="全选已加载资料" disabled={busy || !pickable.length || Boolean(naming)}
+                    checked={pickable.length > 0 && selectedCount === pickable.length}
+                    onChange={event => {
+                      const checked = event.target.checked;
+                      if (checked) setSelection(new Set(pickable.map(libraryItemKey))); else clearSelection();
+                      dismissMenu();
+                    }}/>
+                </label>}
+                <span className="library-name-heading">名称</span>
+                {detailColumn && <span className="library-item-meta">{showSpace ? (source === 'lexiang' ? '团队' : '所属空间') : showPath ? '位置' : showOrigin ? '知识库' : '类型'}</span>}
+                {showDate&&<span className="library-date">修改时间</span>}
+              </div>}
+              {mainRows.map((item,index)=><Fragment key={libraryItemKey(item)}>
+                {naming&&!naming.item&&index===folderInsert&&nameEditor}
+                {renderRow(item)}
+              </Fragment>)}
+              {naming && !naming.item && folderInsert < 0 && nameEditor}
+              {!busy && !naming && !mainRows.length && !more && <Empty title={searching || query.trim() ? '没有找到资料' : treeFolders.length ? '此目录下只有文件夹' : publicFiles ? '此文件夹为空' : spaceList ? '暂无' + labels.groups : '这里还没有资料'}
+                detail={local && directory && !query.trim() ? '可新建项目或关联本机目录。' : ''}/>}
+              {busy && !job && <p className="muted" role="status">正在处理…</p>}
+              {!directory && more && <button className="secondary library-load-more" disabled={busy || Boolean(naming)} onClick={() => void children(collection, parents, page + 1, searchTerm)}>加载更多</button>}
+            </div>
           </div>
         </div>
       </>}

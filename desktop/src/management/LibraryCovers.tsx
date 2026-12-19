@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react';
+import {memo, useEffect, useRef, useState} from 'react';
 import {BookOpen, Boxes, File, FileBarChart, FileImage, FileSpreadsheet, FileText, Folder, LibraryBig, Presentation, Users} from 'lucide-react';
 import {rpc} from '../managementApi';
 import {libraryItemId} from './libraryCatalog';
@@ -62,28 +62,66 @@ async function local(item:any):Promise<Cover>{
   }
 }
 
-function Illustration({kind,seed}: {kind:string;seed:number}) {
-  if (kind==='sheet') return <span className="cover-table">{[0,1,2,3,4].map(i=><i key={i} style={{marginLeft:12+i*13+'%',width:20+(seed+i*9)%17+'%'}}/>)}</span>;
-  if (kind==='slides') return <svg viewBox="0 0 360 216" preserveAspectRatio="none">
-    {Array.from({length:29},(_,i)=><path key={i} d={`M-5 ${145+i*3} C 108 ${96+i*6}, 176 ${324-i*4}, 268 ${141-i*2} S 370 ${54+i*6}, 404 ${68+i*4}`} fill="none" stroke="currentColor" strokeWidth=".8"/>)}
-  </svg>;
-  if (kind==='doc') return <svg viewBox="0 0 360 216" preserveAspectRatio="none">
-    <circle cx="280" cy="120" r="35" fill="currentColor" opacity=".16"/>
-    {Array.from({length:40},(_,i)=>{const h=12+(seed+i*23)%33+(i>19&&i<34?35:0);return <rect key={i} x={i*9} y={216-h} width={8} height={h} fill="currentColor" opacity={.21+i%5*.09}/>})}
-    <path fill="currentColor" d="m214 216 14-131 16 131zm55 0 15-85 8 85z" opacity=".69"/>
-  </svg>;
-  if (kind==='pdf'&&seed%2===0) return <svg viewBox="0 0 360 216" preserveAspectRatio="none">
-    {Array.from({length:14},(_,i)=><path key={i} stroke="currentColor" strokeWidth=".75" opacity=".4" fill="none"
-      d={`M ${180+i*8} 242 l 38 -37 v -58 l ${82-i*3} -58 h 94`}/>)}
-    {[0,1,2,3].map(i=><path key={i} d={`M176 ${155-i*14} l66 -31 66 31 -66 32 Z`} stroke="currentColor" strokeWidth={1.4}
-      fill="var(--cover-paper)" opacity={.46+i*.17}/>)}
-  </svg>;
-  if (kind==='pdf'||kind==='image') return <svg viewBox="0 0 360 216" preserveAspectRatio="none">
-    <circle cx="283" cy="100" r="25" fill="var(--lib-sun)"/>
-    {[0,1,2,3].map(j=><path key={j} fill="currentColor" opacity={.17+j*.14} d={'M0 216 '+Array.from({length:73},(_,i)=>'L'+i*5+' '+(119+20*j+17*Math.sin(i*.1+j*3+seed)+4*Math.sin(i*.49+j)+Math.cos(i*3))).join(' ')+'V216Z'}/>)}
-  </svg>;
-  return null;
+function titleSeed(name:string){
+  // Mix the whole name so language variants of the same document keep distinct covers.
+  return Array.from(name).reduce((n,c)=>Math.imul(n^c.charCodeAt(0),16777619),2166136261)>>>16;
 }
+
+export function FolderMark({name}:{name:string}){
+  return <span aria-hidden="true" className={'lib-folder-mark tint-'+titleSeed(name)%5}/>;
+}
+
+const Illustration = memo(function Illustration({variant}:{variant:number}) {
+  const series=(length:number,draw:(i:number)=>string)=>Array.from({length},(_,i)=>draw(i)).join(' ');
+  const sun=<circle cx="149" cy="41" r="17" fill="var(--book-sun)"/>;
+  let art;
+  switch(variant){
+    case 0:
+    case 8:
+      art=<>{sun}<path fill="none" stroke="currentColor" strokeWidth=".9"
+        d={series(32,i=>'M-4 '+(135-i*1.6)+' C68 '+(58+i*2.7)+' 115 '+(195-i*5)+' 220 '+(-32+i*4.9))}/></>;
+      break;
+    case 1:
+      art=<><path fill="none" strokeWidth="7" stroke="currentColor" d={series(7,i=>'M'+(42+i*11)+' 172V'+(98+i*2)+'a68 68 0 0 1 68 -68h100')}/>
+        <circle cx="52" cy="37" r="20" fill="var(--book-sun)"/></>;
+      break;
+    case 2:
+      art=<><path fill="none" stroke="currentColor" strokeWidth="2" d="M23 118h37V82h60v49h57m-57-49V34h61M60 82V41H33"/>
+        <circle cx="61" cy="82" r="13"/><path d="M26 34h14v14H26zM121 67l15 15-15 15-15-15ZM166 121h19v19h-19Z"/>
+        <circle cx="121" cy="131" r="12" fill="var(--book-sun)"/></>;
+      break;
+    case 3:
+    case 11:
+      art=<>{Array.from({length:20},(_,i)=><ellipse key={i} cx="109" cy="88" rx="78" ry={variant===3?29:44}
+        transform={'rotate('+i*9+' 109 88)'} stroke="currentColor" strokeWidth=".85" fill="none"/>)}
+        <circle cx="109" cy="88" r="15" fill="var(--book-sun)"/></>;
+      break;
+    case 4:
+      art=<><path fill="none" strokeWidth="1.2" stroke="currentColor" d={series(13,i=>'M'+(14*i-30)+' 170l98 -119 -12 -16 84 -58')}/>
+        <path fill="var(--book-sun)" d="M78 95l47-48 47 48-47 49Z"/><path fill="var(--book-paper)" opacity=".5" d="M78 95h94l-47 49Z"/></>;
+      break;
+    case 5:
+    case 10:
+      art=<><circle cx="159" cy="65" r="47" fill="var(--book-sun)"/>
+        {Array.from({length:13},(_,i)=><path key={i} d={'M'+(15+i*10)+' 174v-'+(36+i*7)+'l65 -45v144'} stroke="currentColor" strokeWidth="1.2" fill="var(--book-paper)"/>)}</>;
+      break;
+    case 6:
+      art=<>{Array.from({length:20},(_,i)=><ellipse key={i} cx={115+i*1.5} cy={104+i*1.7} rx={102-i*2.3} ry={32+i*.53}
+        transform={'rotate('+(i*2-44)+' 114 100)'} stroke="currentColor" fill="none"/>)}{sun}</>;
+      break;
+    case 9:
+      art=<>{[0,90,180,270].map(deg=><path key={deg} transform={'translate(109 84)rotate('+deg+')'} stroke="currentColor" strokeWidth="1.7" fill="none"
+        d={series(8,i=>'M'+(-30+i*8)+' -32v-11l8 -8v-18')}/>)}
+        <rect x="76" y="51" width="66" height="66" stroke="currentColor" fill="var(--book-sun)" strokeWidth="7"/>
+        <path d={series(8,i=>'M'+(88+i*6)+' 62v44')} stroke="var(--book-paper)" strokeWidth="3"/></>;
+      break;
+    default:
+      art=<><circle cx="135" cy="52" r="32"/><path d="M0 92Q59 55 123 82T205 68V166H0Z" fill="var(--book-sun)"/>
+        <path d="M0 84Q43 113 112 102T204 82V166H0Z" fill="var(--book-ink)"/>
+        <path d={series(10,i=>'M0 '+(110+i*5)+'q66 '+(21-i)+' 129 -4t74 -3')} stroke="var(--book-paper)" strokeWidth=".7" fill="none"/></>;
+  }
+  return <svg viewBox="0 0 200 164" preserveAspectRatio="none" fill="currentColor">{art}</svg>;
+});
 
 export function LibraryCover({item,source,folder=false,space=false,collection=false}:{
   item:any;source:string;folder?:boolean;space?:boolean;collection?:boolean;
@@ -95,7 +133,7 @@ export function LibraryCover({item,source,folder=false,space=false,collection=fa
   const cover=loaded?.key===key?loaded.data:undefined;
   useEffect(()=>{
     const node=element.current;
-    if(!node||folder||source!=='local'||!item.revision||item.size>25*1024*1024||!['docx','pptx','xlsx','pdf','md','log','txt','markdown','png','jpg','jpeg','webp','gif','bmp','csv','tsv'].includes(ext))return;
+    if(!node||folder||source!=='local'||!item.revision||item.size>25*1024*1024||!['docx','pptx','xlsx','pdf','png','jpg','jpeg','webp','gif','bmp'].includes(ext))return;
     let alive=true;
     const observer=new IntersectionObserver(entries=>{
       if(!entries.some(e=>e.isIntersecting))return;
@@ -105,18 +143,20 @@ export function LibraryCover({item,source,folder=false,space=false,collection=fa
     observer.observe(node);
     return ()=>{alive=false;observer.disconnect()};
   },[key,source,ext,folder]);
-  const seed=Array.from(name).reduce((n,c)=>(n*31+c.charCodeAt(0))%997,0);
+  const seed=titleSeed(name);
   if (folder) {
     const Icon=space?Users:collection?BookOpen:Folder;
-    return <span className={'library-folder-cover tint-'+seed%4}><Icon size={28} strokeWidth={1.6}/></span>;
+    return <span className={'library-folder-cover tint-'+seed%5}>{space||collection?<Icon size={24} strokeWidth={1.6}/>:<FolderMark name={name}/>}</span>;
   }
-  const variant=kind==='doc'?1:kind==='pdf'?(seed%2?1:3):seed%4;
-  const excerpt=String(cover?.text || item.summary || item.description || '').replace(/[#*_]/g,'').trim();
-  return <span aria-hidden="true" ref={element} className={'library-cover art-'+kind+' tint-'+variant}>
+  const label=name.replace(/\.[a-zA-Z][a-zA-Z0-9]{0,7}$/,'')||name;
+  const variant=seed%12;
+  const readme=label.match(/^README_([a-z-]+)$/i);
+  return <span aria-hidden="true" ref={element} className={'library-cover art-'+kind+' book-'+variant}>
     {cover?.image?<img src={cover.image} alt=""/>:<>
-      <Illustration kind={kind} seed={seed}/>
-      <span className="cover-title">{name.replace(/\.[a-zA-Z0-9]{1,8}$/,'')}</span>
-      {kind==='note'&&<span className="cover-excerpt">{excerpt.slice(0,200)}</span>}
+      <Illustration variant={variant}/>
+      <span className="cover-title" data-long={label.length>12||/[A-Z_]{10}/.test(label)||undefined}>
+        {readme?<>README<strong>{readme[1]}</strong></>:label}
+      </span>
     </>}
   </span>;
 }

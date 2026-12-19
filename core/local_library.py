@@ -393,6 +393,7 @@ class LocalLibrary:
                 raise ValueError("请选择项目中的文件夹。")
             projects = [{**project, "scan_root": str(target)}]
         recursive = bool(query or not collection)
+        folders_only = not recursive and params.get("folders_only") is True
         found, seen, unavailable = [], set(), []
         def failed(_error):
             unavailable.append(project["name"])
@@ -407,7 +408,7 @@ class LocalLibrary:
             for folder, dirs, files in os.walk(project.get("scan_root", root), onerror=failed, followlinks=False):
                 dirs[:] = sorted(name for name in dirs if (public or not name.startswith(".") and name not in EXCLUDED)
                                  and not Path(folder, name).is_symlink() and not Path(folder, name).is_junction())
-                names = files if recursive else [*dirs, *files]
+                names = files if recursive else (dirs if folders_only else [*dirs, *files])
                 for name in names:
                     if cancelled.is_set():
                         raise JobCancelled("已取消读取，本地文件未改变。")
@@ -430,7 +431,8 @@ class LocalLibrary:
                     break
         found.sort(key=lambda row: (not row["is_folder"], -row["updated_at"], row["title"].casefold(), row["path"]))
         page = max(1, int(params.get("page", 1))); start = (page - 1) * 100
-        log.info("local_library_list projects=%s count=%s page=%s unavailable=%s", len(projects), len(found), page, len(set(unavailable)))
+        log.info("local_library_list projects=%s count=%s page=%s folders_only=%s unavailable=%s",
+                 len(projects), len(found), page, folders_only, len(set(unavailable)))
         return {"items": found[start:start + 100], "has_more": start + 100 < len(found), "total": len(found),
                 "unavailable": sorted(set(unavailable))}
 

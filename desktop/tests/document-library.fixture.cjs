@@ -53,19 +53,28 @@ Backend.prototype.call=async function(method,p={}){
     }
     if(p.source==='weknora'){
       if(p.collection==='research'){
-        const samples=['大模型应用实践与趋势.pptx','深圳全球大模型应用开发者大会演讲稿.docx','AI 芯片设计思路与挑战.pdf','算力产业观察.pdf','研发进度表.xlsx','行业调研纪要.md'];
-        return {items:samples.map((title,index)=>({title,id:'sample-'+index,knowledge_base_id:p.collection,parse_status:'completed',
-          summary:index===5?'一、调研范围\n企业知识库中的团队协作。\n二、后续安排\n核对访谈记录和原始资料。':'',url})),has_more:false,total:samples.length};
+        const samples=['大模型应用实践与趋势.pptx','深圳全球大模型应用开发者大会演讲稿.docx','AI 芯片设计思路与挑战.pdf','算力产业观察.pdf','研发进度表.xlsx','行业调研纪要.md',
+          '湾区金科沙龙.docx','公司治理研究报告.pdf','产品设计手册.docx','智能应用架构.pptx'];
+        const groups=['行业研究','公司调研','会议纪要','策略周报','AI 应用','政策法规'].map(name=>({
+          name,is_folder:true,path:name,item_id:name,folder_path:name,knowledge_base_id:p.collection,
+          children:name==='行业研究'?['半导体','证券科技','人工智能'].map(part=>({name:part,path:name+'/'+part})):[]
+        }));
+        const documents=samples.map((title,index)=>({title,id:'sample-'+index,knowledge_base_id:p.collection,parse_status:'completed',url}));
+        return {items:[...groups,...documents],has_more:false,total:samples.length};
       }
-      const names=!p.parent?['项目交付']:p.parent==='项目交付'?['阶段一','阶段二','阶段三','阶段四']:[];
-      const folders=names.map(name=>{
-        const path=p.parent?p.parent+'/'+name:name;
-        return {name,path,item_id:path,folder_path:path,is_folder:true,knowledge_base_id:p.collection,url};
-      });
+      const stages=['阶段一','阶段二','阶段三','阶段四'].map(name=>({name,path:'项目交付/'+name}));
+      const roots=[{name:'项目交付',path:'项目交付',children:stages},{name:'团队规范',path:'团队规范'}];
+      const folders=(!p.parent?roots:p.parent==='项目交付'?stages:[]).map(row=>({
+        ...row,item_id:row.path,folder_path:row.path,is_folder:true,knowledge_base_id:p.collection,url
+      }));
       const documents=!p.parent?files:p.parent==='项目交付'?['项目概览.pdf','交付清单.xlsx','验收说明.docx'].map((title,i)=>
         ({id:'project-'+i,title,folder_path:p.parent,knowledge_base_id:p.collection,url})):[];
-      return {items:[...folders,...documents],has_more:false,total:documents.length};
+      return {items:[...folders,...documents],folder_tree:p.parent?roots:[],has_more:false,total:documents.length};
     }
+    if(p.source==='tencent-docs'&&p.collection==='@personal')return [[...files.map(row=>({...row,file_type:'document'})),...Array.from({length:22},(_,i)=>({
+      title:['从赋能到重塑 · 人工智能应用实践路径与治理体系探索','全球智能应用开发与架构大会演讲稿','湾区金科沙龙','数字员工体系'][i%4]+' '+(i+1),
+      id:'tencent-'+i,item_type:'document',url
+    }))],false];
     return [files,false];
   }
   if(method==='library.references'&&p.source!=='local')return p.items.map(item=>({
@@ -189,7 +198,7 @@ async function run(){
   await checkLibraryHover();
   assert.equal(await read('document.querySelectorAll(".library-gallery .library-cover").length'),2);
   await click('清单管理');await until('Boolean(document.querySelector(".library-columns"))');
-  await click('封面画廊');await mark('outside.md');await click('AI 整理','.library-toolbar');
+  await click('立体书架');await mark('outside.md');await click('AI 整理','.library-toolbar');
   await click('生成草稿');await until('document.querySelector(".lib-paper article")?.textContent.includes("已引用选中的原文")');
   await snapshot('library-ai');
   await click('撤销整理');await click('对照原文');await until('document.querySelector(".lib-original article")?.textContent.includes("工作目录外的正文")');
@@ -205,7 +214,28 @@ async function run(){
   await input('.library-naming input','交接资料');
   await click('确认名称');
   await until('Boolean('+fileButton('交接资料')+')');
+  const folderPath=(await rpc('library.folder',{source:'local',collection:'public'})).path;
+  const libraryFolder=path.join(folderPath,'交接资料');
+  for(const name of ['attachments','conversation-references','website','third_party','tests','src','scripts','licenses','native','docs','bridge']){
+    await fs.mkdir(path.join(libraryFolder,name));
+  }
+  await fs.mkdir(path.join(libraryFolder,'docs','guides'));
+  for(const name of ['README','README_zh','README_zh-TW','README_ja','README_en','README_fr','README_es','README_pt-BR','README_ko','README_it','README_de','README_ru','SECURITY','CONTRIBUTING','CHANGELOG']){
+    await fs.writeFile(path.join(libraryFolder,name+'.md'),'# '+name);
+  }
+  await click('展开交接资料','.lib-folder-tree');
+  await until('document.querySelector(".lib-folder-tree")?.textContent.includes("conversation-references")');
+  assert.equal(await read('document.querySelector(".library-heading h2").textContent'),'公共资料');
   await open('交接资料');
+  await until('document.querySelectorAll(".lib-books .library-cover").length===15');
+  assert.equal(await read('document.querySelectorAll(".lib-folder-tree .library-item-name").length'),11);
+  await click('展开docs','.lib-folder-tree');
+  await until('document.querySelector(".lib-folder-tree")?.textContent.includes("guides")');
+  await snapshot('library-local-tree');
+  await click('guides','.lib-folder-tree');
+  await until('document.querySelector(".library-heading h2")?.textContent==="guides"');
+  await click('交接资料','.library-breadcrumb');
+  await until('document.querySelectorAll(".lib-books .library-cover").length===15');
   await click('添加','.library-toolbar');
   await click('Markdown 文档','.library-menu');
   await input('[aria-label=文件名]','验收记录.md');
@@ -280,8 +310,9 @@ async function run(){
   await click('更多设置','.library-dialog');await click('完成','.library-dialog');
   await input('[aria-label=知识库名称]','团队研究资料');
   await click('创建','.library-dialog');
-  await until('document.querySelectorAll(".library-gallery .library-cover").length===6');
+  await until('document.querySelectorAll(".library-gallery .library-cover").length===10');
   await click('关闭提示');
+  await click('展开行业研究','.lib-folder-tree');
   await snapshot('library-gallery');
   const previous=electron.dialog.showOpenDialog;
   electron.dialog.showOpenDialog=async(_window,options)=>{
@@ -310,6 +341,7 @@ async function run(){
   await click('收藏','.library-spaces');await until('document.querySelector(".library-recent-list")?.textContent.includes("研发进度表.xlsx")');
   await click('收藏','.library-spaces');await click('资料库操作');await click('删除知识库','.library-menu');
   await click('删除知识库','dialog[open]');await until('document.querySelectorAll(".library-row").length===2');
+  await click('关闭提示');
   assert.equal(sampleKB,null);
   const collection=async name=>{
     await click('切换目录');await click('全部知识库','.library-collections');
@@ -323,11 +355,19 @@ async function run(){
   assert.equal(await read('Boolean(document.querySelector(".library-load-more"))'),false);
   await snapshot('library-shared');
   await click('团队资料','.library-list-view');
+  await click('展开项目交付','.lib-folder-tree');
+  await until('document.querySelector(".lib-folder-tree")?.textContent.includes("阶段一")');
+  assert.equal(await read('document.querySelectorAll(".lib-books .library-cover").length'),2);
   await open('项目交付');
   await until('Boolean('+fileButton('阶段一')+')');
   const projectRows='[...document.querySelectorAll(".library-list-view .library-item-name .library-name")].map(el=>el.textContent)';
   const expected=['阶段一','阶段二','阶段三','阶段四','项目概览.pdf','交付清单.xlsx','验收说明.docx'];
   assert.deepEqual(await read(projectRows),expected);
+  assert.equal(await read('document.querySelector(".lib-folder-tree [aria-current=location]").textContent'),'项目交付');
+  assert.equal(await read('document.querySelectorAll(".lib-books .library-cover").length'),3);
+  await click('清单管理');
+  assert.deepEqual(await read(projectRows),expected);
+  await click('立体书架');
   await snapshot('library-folders');
   await click('资料库操作');await click('刷新资料','.library-menu');
   await open('阶段一');
@@ -371,11 +411,25 @@ async function run(){
   await click('切换目录');await click('个人文件','.library-collections');
   await until('Boolean('+fileButton('培训说明.pdf')+')');
   assert.ok(libraryRequests.some(request=>request.source==='tencent-docs'&&request.collection==='@personal'));
+  await until('document.querySelectorAll(".lib-books .library-cover").length===24');
+  assert.ok(await read('(()=>{const h=document.querySelector(".library-breadcrumb h2");return h.clientWidth>=h.scrollWidth})()'));
+  assert.ok(await read(`(()=>{
+    const covers=[...document.querySelectorAll(".lib-books .library-cover")].map(el=>el.getBoundingClientRect());
+    return covers.every((r,i)=>r.height>r.width && covers.slice(i+1).every(b=>r.right<=b.left||r.bottom<=b.top));
+  })()`),'shelf rows must not overlap');
+  await snapshot('library-tencent');
+  await click('清单管理');
+  assert.equal(await read('document.querySelectorAll(".library-columns .library-date,.library-columns .library-item-meta").length'),0);
+  await click('立体书架');
   await rightClick('工作说明');
   assert.match(await read('document.querySelector(".library-menu").textContent'),/在原平台打开/);
   assert.doesNotMatch(await read('document.querySelector(".library-menu").textContent'),/重命名|回收站/);
   await click('切换目录');await click('协作空间','.library-collections');
   await click('产品协作');
+  await until('Boolean('+fileButton('培训说明.pdf')+')');
+  await click('清单管理');
+  assert.deepEqual(await read('[...document.querySelectorAll(".library-row .library-item-meta")].map(e=>e.textContent)'),['pdf','md']);
+  await click('立体书架');
   await mark('培训说明.pdf');
   await mark('工作说明',true);
   await until('document.querySelectorAll(".library-selected").length===2');
@@ -408,6 +462,16 @@ async function run(){
   await snapshot('library-narrow-dark');
   await source('local','公共资料');
   await click('切换目录');await click('公共资料','.library-collections');
+  await open('交接资料');
+  await until('document.querySelectorAll(".lib-books .library-cover").length===16');
+  assert.ok(await read(`(()=>{
+    const tree=document.querySelector(".lib-folder-tree").getBoundingClientRect();
+    const books=document.querySelector(".lib-books").getBoundingClientRect();
+    return tree.bottom<=books.top && tree.height>0 && books.height>0;
+  })()`));
+  await snapshot('library-local-narrow');
+  await click('返回上一级');
+  await until('document.querySelector(".library-heading h2")?.textContent==="公共资料"');
   await rightClick('工作说明.log');
   await click('编辑','.library-menu');
   await until('document.querySelector(".library-editor textarea")?.value.includes("可编辑的交接笔记")');

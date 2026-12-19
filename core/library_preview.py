@@ -7,7 +7,7 @@ import uuid
 
 from core.desktop_jobs import JobCancelled
 from core.deliverable_editing import decode_text_bytes
-from core.file_capabilities import file_capability
+from core.file_capabilities import MIB, file_capability
 from core.knowledge_library import response_data, segment
 
 log = logging.getLogger(__name__)
@@ -34,9 +34,9 @@ def weknora_preview(provider, scope, item, data_dir, cancelled, progress):
     if not capability:
         raise ValueError("此文件类型暂不支持内置预览，请在原平台打开。")
     progress("正在下载预览文件…")
-    raw = provider.preview_html(scope, item, cancelled.is_set, preview_limit=25 * 1024 * 1024)
-    check_cancelled(cancelled)
     kind = capability.preview_kind
+    raw = provider.preview_html(scope, item, cancelled.is_set, preview_limit=(100 if kind == "pdf" else 25) * MIB)
+    check_cancelled(cancelled)
     if kind in {"markdown", "text", "html"}:
         text, *_ = decode_text_bytes(raw)
         log.info("library_preview_ready source=weknora kind=%s bytes=%s", kind, len(raw))

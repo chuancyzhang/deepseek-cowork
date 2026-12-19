@@ -518,6 +518,8 @@ def test_local_library_aggregates_projects_and_keeps_file_scope(tmp_path):
     pid = projects[0]['id']
     result = library.files({'collection':pid},cancelled,progress)
     assert any(item['is_folder'] and item['title']=='folder' for item in result['items'])
+    branch = library.files({'collection':pid, 'folders_only':True},cancelled,progress)
+    assert [item['title'] for item in branch['items']] == ['folder']
     assert library.read({'collection':pid,'item':str(first/'notes.md')})['text']=='# first'
     assert library.files({'query':'detail'},cancelled,progress)['total']==1
     with pytest.raises(ValueError,match='不属于'):
@@ -672,6 +674,7 @@ def test_library_binary_preview_identity_and_content_types(tmp_path):
     provider.preview_html.return_value = b"%PDF-1.4\npreview"
     result = weknora_preview(provider, scope, "doc", tmp_path, threading.Event(), Mock())
     assert result["payload"]["preview_kind"] == "pdf"
+    assert provider.preview_html.call_args.kwargs["preview_limit"] == 100 * 1024 * 1024
     assert Path(result["path"]).read_bytes().startswith(b"%PDF-")
     json.dumps(result)
     adapter = Connections.__new__(Connections)
@@ -692,6 +695,7 @@ def test_library_binary_preview_identity_and_content_types(tmp_path):
     provider.preview_html.return_value = buffer.getvalue()
     with patch("core.document_preview.render_office_pdf", return_value=(result["path"], "fingerprint")) as render:
         office = weknora_preview(provider, scope, "doc", tmp_path, threading.Event(), Mock())
+        assert provider.preview_html.call_args.kwargs["preview_limit"] == 25 * 1024 * 1024
     assert office["payload"]["preview_kind"] == "office_native"
     render.assert_not_called()
     from core.native_office_preview import release_native_preview

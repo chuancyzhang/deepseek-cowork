@@ -6,15 +6,16 @@ DeepSeek Cowork is a local Windows desktop agent workspace that brings conversat
 
 This is an independent personal project, unaffiliated with DeepSeek.
 
-Documented version: **5.4.6** · [Version notes](docs/releases/5.4.6.md) · [Release history](docs/releases/index.md)
+Documented version: **5.4.7** · [Version notes](docs/releases/5.4.7.md) · [Release history](docs/releases/index.md)
 
 ## Key capabilities
 
 - **Conversations and multitasking**: bind a project to one or multiple local folders or run standalone chats, scroll back through long conversations even while output is streaming, steer running tasks at any time, inspect parallel tool progress and delegated subtasks in dedicated tabs, and get notified via sidebar completion dots and native Windows notifications.
 - **File reading, editing, and change tracking**: preview Word and PPT files natively offline without launching Office software (or switch to Print Layout when checking page breaks) alongside PDF reading and AI layout checks, edit spreadsheets, code, HTML, and Markdown in place, inspect wide Excel sheets in region-reading mode, and review either per-turn file changes or live Git working-tree diffs.
 - **Data analysis, charts, and media**: run data analysis and Jupyter notebooks with bundled Python libraries, render Mermaid diagrams, interactive Visualize views, and sandboxed HTML/JavaScript previews, and configure dedicated models for image and video generation or video understanding.
-- **Knowledge libraries and extensibility**: organize public and project files locally, connect WeKnora (with LDAP single-login integration in the enterprise edition), Tencent Docs, and Lexiang, install Skills from SkillHub or local packages, connect MCP servers, switch conversation experts, and automate either the built-in browser or an external Chrome / Edge browser.
-- **Schedules and enterprise collaboration**: save recurring tasks with schedules and review execution results in centralized Run History, connect Feishu, DingTalk, WeCom, QQ, or WeChat for remote triggers and result delivery, and use the enterprise edition for department-based access control, shared Skills/MCP/experts, custom enterprise branding (name and logo), configurable login lifetimes, team spaces, and chat-request compliance auditing.
+- **Knowledge libraries and extensions**. Browse local and WeKnora documents by folder or cover, take notes beside the source, and [draft a summary across files](docs/user-guide.md#用-ai-整理资料). Connect Tencent Docs and Lexiang, install Skills from SkillHub or local packages, connect MCP servers, switch experts, and automate the built-in browser or Chrome / Edge.
+- **Schedules and messaging**. Schedule recurring tasks and review results in Run History. Send tasks and receive results through Feishu, DingTalk, WeCom, QQ, or WeChat.
+- **Enterprise collaboration**. In a [team project](docs/enterprise/employee-guide.md#共同完成任务), draft privately with shared materials, invite `@Cowork` into a group discussion, and share selected results or workflows. The [enterprise console](docs/enterprise/README.md) manages department access, models, Skills, MCP services, experts, branding, session lifetimes, WeKnora integration through LDAP, and chat request audits.
 - **From a reply to a workspace of your own**. Turn a reply into a file, reusable task, or Skill. In [Creation Mode](docs/user-guide.md#创造模式界面主题与插件), describe an app, try the preview, and save it when it works for you. Use it on its own or across projects, with an optional Python backend.
 
 ## Get started
@@ -59,6 +60,7 @@ Packaging outputs the runnable directory, `cowork-desktop-vVERSION-windows-x64.z
 
 - **Everything is Tool**: executable actions share one tool registration, authorization, execution, and result pipeline; Skills package workflows and references, while experts combine roles with selected capabilities.
 - **Design as you work**. Start with a real task, try changes with sample data, and decide which workflows, layouts, and themes to keep. See [the thinking behind Creation Mode](docs/creation-mode.md).
+- **Draft privately with your team's knowledge**. Use shared work to get started, try a few versions on your own, and choose what to pass on. See [the thinking behind team projects](docs/team-projects.md).
 - **Experience over fine-tuning**: chat history preserves the exact process, long-term memory stores durable facts, experience records proven methods, and Skills turn recurring workflows into reusable assets.
 
 ## Documentation

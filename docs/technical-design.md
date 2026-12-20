@@ -1,6 +1,6 @@
 # DeepSeek Cowork 技术文档
 
-文档适用版本：**5.4.6** · [文档首页](README.md) · [本版说明](releases/5.4.6.md) · [用户手册](user-guide.md) · [企业部署指南](enterprise/deployment.md)
+文档适用版本：**5.4.7** · [文档首页](README.md) · [本版说明](releases/5.4.7.md) · [用户手册](user-guide.md) · [企业部署指南](enterprise/deployment.md)
 
 本文面向开发者和扩展维护者。可以从一次任务在桌面端的入口出发，沿着宿主、Python 服务和持久化记录定位实现。
 
@@ -11,6 +11,7 @@
 | 如何扩展工作台并保留原有会话 | [创造模式与应用运行](#创造模式与应用运行) · [UI SDK](../desktop/sdk/README.md) · [实时预览](../desktop/sdk/live-preview.md) |
 | 如何接入工具、审阅草稿和交付文件 | [Skill 与 MCP 开发](#skill-与-mcp-开发) · [回答草稿](#3-长期记忆自主经验与回答草稿) · [工作区与编辑器](#工作区编辑器与交付物引擎) |
 | 定时计划如何选模型，企业如何分配授权 | [自动化调度与企业协同平台](#自动化调度与企业协同平台) · [管理员指南](enterprise/admin-guide.md) |
+| 团队项目如何隔离个人与共享对话 | [团队项目与访问边界](#3-团队项目与访问边界) · [成员与权限](enterprise/employee-guide.md#管理成员与权限) · [数据库迁移](enterprise/deployment.md#迁移范围与保留内容) |
 | 如何在本地验证并生成发行包 | [构建与发布](#构建与发布) · [开发与测试](#3-开发与测试验证) · [发布记录](releases/index.md) |
 
 ---
@@ -66,7 +67,8 @@ flowchart TB
 | | `core/document_preview.py`、`core/preview_versions.py`、`core/document_review.py` | Office/WPS/LibreOffice 页面渲染、版本化缓存与独立模型视觉版式审阅 |
 | | `core/workbench.py`、`core/workbench_transport.py` | 工作区网页/终端标签状态与桌面工具双向桥接 |
 | **自动化、资料与企业端** | `core/daemon.py`、`core/im_gateway_registry.py`、`core/im_gateway/` | IM 渠道跨进程 Socket 适配、五渠道 Provider 注册与计划结果投递 |
-| | `core/local_library.py`、`core/desktop_connections.py` | 本地公共/项目资料库、远程知识库（WeKnora / 腾讯文档 / 乐享）与桌面企业连接 |
+| | `core/local_library.py`、`core/library_management.py`、`core/library_preview.py` | 本地资料、远程知识库、文档预览与 AI 整理 |
+| | `core/desktop_connections.py`、`core/team_projects.py`、`core/team_resources.py` | 桌面企业连接、团队项目的个人与共享对话、资料版本校验与读取 |
 | | `core/enterprise_capabilities.py`、`core/enterprise_capability_runtime.py`、`core/enterprise_chat_audit.py` | 桌面端企业能力目录、请求级版本挂载与本地脱敏审计上传队列 |
 | | `web/platform/` | 独立部署的企业管理中心（FastAPI + PostgreSQL + 同源静态管理后台） |
 
@@ -323,14 +325,28 @@ example-skill/
 
 - **模型调用方式**。数据库结构版本 12 为模型增加 `delivery`，原模型默认 `gateway`。仅管理员启用的 `direct` 模型允许桌面会话通过 `POST /api/v1/desktop/model-authorizations` 取得固定密钥。每次签发核对登录、成员、授权范围、模型版本及数据安全策略版本。普通模型列表、管理页读取和桌面 RPC 均不返回企业模型密钥。
 - **本机授权与续期**。`core/enterprise_client.py` 使用系统凭据保护接口加密本机副本，绑定企业、员工、登录代次、服务地址、模型配置和数据安全策略。登录到期与模型授权到期取较早者。连接中断保留有效授权，明确拒绝、退出或变更身份会使旧授权不可用。`core/desktop_connections.py` 在后台按服务端比例续期。要求在线校验时每次直连前重新确认授权。
-- **请求路径**。`core/llm/enterprise.py` 在 HTTP 传输层区分直连和转发。直连保留 SDK 生成的请求正文及工具顺序，向指定模型服务发送供应商认证头，不附加企业平台令牌或内部网关字段。两种方式沿用本机脱敏和审计队列。企业能力与团队空间的实时检查保持生效。普通聊天在企业中心失联时可以沿用仍有效且允许失联使用的直连授权。
+- **请求路径**。`core/llm/enterprise.py` 在 HTTP 传输层区分直连和转发。直连保留 SDK 生成的请求正文及工具顺序，向指定模型服务发送供应商认证头，不附加企业平台令牌或内部网关字段。两种方式沿用本机脱敏和审计队列。企业能力与团队项目的实时检查保持生效。普通聊天在企业中心失联时可以沿用仍有效且允许失联使用的直连授权。
 - **授权范围**。`web/platform/server/departments.py` 计算多级部门继承。员工可用的资源包括全员开放、个人直接授权、所在部门和全部上级部门授权的资源。管理员可在多个全员模型中[指定一个默认模型](enterprise/admin-guide.md#选择全员模型和默认模型)。
 - **能力分发**。管理员上传的 Skill / 专家 ZIP 由 `web/platform/server/capability_packages.py` 在内存中完成无解压安全校验（拒绝路径穿越、符号链接、加密包、私钥凭据及超过 `4 MiB` 的内容，专家包支持随附 1–8 个关联 Skill 草稿）。发送消息时，`core/enterprise_capabilities.py` 锁定本轮已发布能力版本并由 `core/enterprise_capability_runtime.py` 注入运行环境。企业 Streamable HTTP MCP 的员工个人 Bearer 令牌仅加密保存在桌面本机。
-- **企业数据安全**。`web/platform/server/data_security.py` 管理策略，`core/data_security.py` 按当前企业身份和策略处理受保护的请求。企业模型以及使用企业能力或团队空间的自配模型任务适用[企业脱敏规则](enterprise/admin-guide.md#配置数据安全)。普通个人聊天使用自配模型时不执行企业脱敏。聊天审计单独配置。
-- **团队共享**。团队空间用 `content_type` 区分成果与做法。工作台应用使用 `cowork.shared.v1` 的 `app` 类别和版本化附件。接收人先检查示例和权限，确认后才写入本机应用。详见[应用的分享与接收](user-guide.md#分享和接收工作台应用)。
+- **企业数据安全**。`web/platform/server/data_security.py` 管理策略，`core/data_security.py` 按当前企业身份和策略处理受保护的请求。企业模型以及使用企业能力或团队项目的自配模型任务适用[企业脱敏规则](enterprise/admin-guide.md#配置数据安全)。普通个人聊天使用自配模型时不执行企业脱敏。聊天审计单独配置。
 - **脱敏最新请求审计**由 `core/enterprise_chat_audit.py` 采集实际请求的副本。客户端和服务端各自剥离凭据、密钥文本与内嵌文件或媒体二进制数据，再按紧凑 UTF-8 JSON 计量。单条正文上限为 `32 MiB`，超限仅保留元数据。客户端将加密副本写入 SQLite 待传队列，最多缓存 64 个会话，按退避策略重试并校验企业身份代次。**队列只重传审计副本，绝不重放模型推理请求**。服务端 `web/platform/server/chat_audit.py` 按“成员 + 会话”保留最新一条记录 **30 天**，平台管理操作记录独立保留 **90 天**。
 - **审计查询**的列表、留存分布和 Excel 导出仅读取元数据。分布按浏览器本地日期边界在数据库聚合，时间段和精确模型筛选与导出共用。管理员点选记录后才读取正文并记录查阅事件。`web/platform/ui/audit.js` 按请求顺序展示 Chat Completions 和 Responses 的消息与工具内容，按调用标识关联返回，Anthropic 只显示原始正文。长文本分段展示，复制 JSON 使用完整审计副本。
 - **企业品牌、登录有效期与 LDAP 资料库联动**：管理员发布的企业名称与标准化 PNG（浅/深色 Logo）保存在平台数据库并拥有独立品牌修订号，随企业客户端封装写入离线品牌种子（已有客户端联网按修订号增量同步，个人标准版桌面始终隔离不换标）。平台登录有效期由后台配置覆盖默认环境变量并自下次登录生效；LDAP 认证支持 `ldaps` / `starttls` / `plain` 及可选的 WeKnora v0.9.1 联动（建连失败不阻断企业登录，账号切换或退出时同步清理关联的资料库连接）。
+
+### 3. 团队项目与访问边界
+
+[团队空间](team-projects.md)在桌面端以团队项目呈现。服务端沿用 `team-spaces` 接口，客户端用企业、成员和空间三个标识生成项目键。个人项目和团队项目可以放在同一分组里，分组及置顶只影响本机侧栏。服务端按项目校验权限。
+
+| 路径 | 状态与执行位置 | 关键约束 |
+| --- | --- | --- |
+| 项目内个人对话 | `core/team_projects.py` 绑定本机工作目录和会话，客户端按问题筛选资料目录、共享成果和近期讨论 | 个人提问和历史不提交给团队协作接口。模型请求另受企业数据安全与审计策略约束 |
+| 共享对话 | `web/platform/server/team_spaces.py` 按对话分配消息序号。提问人的客户端根据共享内容生成并发布回答 | 仅发起人可重试本人的 `@Cowork` 问题。操作标识由原问题 ID 生成，服务端用唯一的 `reply_to` 限制每个问题只发布一条 AI 回答 |
+| 项目文件 | `core/team_resources.py` 根据 `asset_id` 和 `revision_id` 获取指定版本，核对 SHA-256 后搜索或分段读取 | 共享消息的 `assets` 记录版本与可选页码。文件移入回收站后停止读取原文，已发布的消息保留 |
+| 共享成果与能力 | `content_type` 区分成果、做法、Skill 和 MCP。工作台应用沿用 `cowork.shared.v1` 的 `app` 类别和版本化附件 | 成员[核对并保存应用](user-guide.md#分享和接收工作台应用)后才写入本机。项目共享的 Skill 只含正文，MCP 只含 HTTP 服务地址 |
+
+共享回答只开放 `team_resource`，不挂载个人会话的工具集。检索关联知识库时核对当前成员的 WeKnora 连接与项目关联。列出或调用共享 MCP 工具前，需提问人逐次确认，再校验共享配置版本。请求不使用个人 MCP 凭据。
+
+项目角色和知识库授权的关系见[员工指南](enterprise/employee-guide.md#关联-weknora-知识库)。数据库变更与升级顺序见[部署指南](enterprise/deployment.md#迁移范围与保留内容)。
 
 ---
 
@@ -427,6 +443,7 @@ $env:COWORK_QA_ROOT = $taskRoot
 | **模型协议、工具注册与 Skill 系统** | `test/test_desktop_management.py`、`test/test_tool_registry.py`、`test/test_skill_system_v2.py`、`test/test_skill_catalog.py` |
 | **打包审计与更新回滚事务** | `test/test_package_release.py`、`test/test_package_default_config.py`、`test/test_packaging_runtime.py`、`test/test_update_coordinator.py`、`test/test_updater.py` |
 | **企业管理平台、客户端与部署** | `test/test_enterprise_platform.py`、`test/test_enterprise_capability_packages.py`、`test/test_enterprise_deployment.py`、`test/test_enterprise_client.py` |
+| **团队项目、资料版本与知识库** | `test/test_team_space_client.py`、`test/test_team_spaces.py`、`test/test_knowledge_library.py` |
 | **跨平台底层适配** | `test/test_cross_platform.py`、`test/test_platform_integration.py` |
 
 完成文档或版本号更新后，执行以下命令校验全仓链接、标题锚点、图片引用与空白格式：

@@ -17,7 +17,7 @@ from core.app_version import APP_VERSION
 
 CURRENT_DOCS = tuple(ROOT / name for name in (
     "README.md", "README_CN.md", "docs/README.md",
-    "docs/user-guide.md", "docs/creation-mode.md",
+    "docs/user-guide.md", "docs/creation-mode.md", "docs/team-projects.md",
     "docs/technical-design.md", "docs/enterprise/README.md",
     "docs/enterprise/employee-guide.md", "docs/enterprise/admin-guide.md",
     "docs/enterprise/deployment.md",

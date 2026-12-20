@@ -1,45 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { ErrorState } from '../Management';
 import { rpc } from '../managementApi';
-
-export type AppearanceInventory = {
-  active: string;
-  themes: { id: string; name: string; builtin?: boolean; description?: string; overrides?: {density?:string; font_scale?:number} }[];
-  appearance: { mode: string; reading: Record<string, string | number> };
-};
-type Patch = { mode?: string; reading?: Record<string, string | number | null> };
-
-export function useAppearanceInventory() {
-  const [value, setValue] = useState<AppearanceInventory | null>(null);
-  const [failure, setFailure] = useState('');
-  const generation = useRef(0);
-  const mounted = useRef(false);
-  const queue = useRef(Promise.resolve());
-  const load = useCallback(async () => {
-    if (!mounted.current) return;
-    const request = ++generation.current;
-    try {
-      await queue.current;
-      if (request !== generation.current) return;
-      const data = await rpc<AppearanceInventory>('themes.list');
-      if (request === generation.current) { setValue(data); setFailure(''); }
-    } catch (error) { if (request === generation.current) setFailure((error as Error).message); }
-  }, []);
-  useEffect(() => {
-    mounted.current = true;
-    void load();
-    const off = window.cowork.onEvents(events => {
-      if (events.some(e => e.event === 'appearance_changed')) void load();
-    });
-    return () => { mounted.current = false; generation.current++; off(); };
-  }, [load]);
-  function write(patch: Patch) {
-    const task = queue.current.then(() => rpc('themes.appearance', {patch}));
-    queue.current = task.then(() => {}, () => {});
-    return task;
-  }
-  return {value, failure, load, write};
-}
+import { readingScales, type AppearanceInventory, type AppearancePatch as Patch } from './appearance';
 
 const modes = [['system','跟随系统'], ['light','浅色'], ['dark','深色']];
 const densities = [['comfortable','舒适'], ['standard','标准'], ['compact','紧凑']];
@@ -52,8 +14,7 @@ export function AppearanceControls({value, write}: {
   const [errors, setErrors] = useState<Record<string, {message: string; patch: Patch}>>({});
   const reading = value.appearance.reading;
   const defaults = value.themes.find(theme => theme.id === value.active)?.overrides;
-  const scale = Number(reading.font_scale ?? defaults?.font_scale ?? 1);
-  const scales = Array.from(new Set([.9,1,1.1,1.2,1.3,1.5,scale])).sort((a,b)=>a-b);
+  const {scale, scales} = readingScales(value);
   async function loadFonts() {
     if (loadingFonts) return;
     setLoadingFonts(true);

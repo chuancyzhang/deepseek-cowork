@@ -339,7 +339,8 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
         if(project&&!groupId)await apps.newChat(project);
         else await newConversation(workspace, undefined, groupId).catch(failure => error(failure.message));
       }}
-      onUpdateDetails={() => void openSettings('update')} onRoute={next => void goRoute(next)} onProject={() => void addProject()}
+      onUpdateDetails={() => void openSettings('update')} onAppearanceSettings={() => void openSettings('appearance')}
+      onRoute={next => void goRoute(next)} onProject={() => void addProject()}
       onProjectAction={(action, project) => void projectAction(action, project)} onAction={(action, item) => void conversationAction(action, item)} onMore={moreConversations} hasMore={hasMoreConversations}/>}
     <main style={{'--workspace-width': (workspaceView.width || 46) + '%'} as React.CSSProperties} className={`main-shell ${route === 'chat' && workspaceOpen ? 'chat-workspace' : ''} ${workspaceExpanded && route === 'chat' ? 'workspace-expanded' : ''}`}><header className="app-header"><div className="header-title">{route !== 'chat' && <button className="back-link" onClick={() => void goRoute('chat')}><ArrowLeft size={16}/>返回聊天</button>}
       {route === 'chat' && current && historyOrigin === current.id && <button className="back-link" onClick={() => {

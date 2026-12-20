@@ -1,8 +1,10 @@
 import {useLayoutEffect, useRef, type CSSProperties} from 'react';
-import {ArrowDown, ArrowUp, ArrowUpRight, Building2, ChevronRight, ChevronsUpDown, CircleAlert, LoaderCircle, LogOut, Settings, UserRound} from 'lucide-react';
+import {ArrowDown, ArrowUp, ArrowUpRight, Building2, ChevronRight, ChevronsUpDown, CircleAlert, LoaderCircle, LogOut, Palette, Settings, UserRound} from 'lucide-react';
 import {enterpriseIdentity} from './host/enterpriseIdentity';
 import {footerUpdate, type FooterUpdate, type UpdateState} from './host/updates';
 import {UpdateMenuContent, updateLabels} from './management/Updates';
+import {useAppearanceInventory} from './management/appearance';
+import SidebarAppearance from './SidebarAppearance';
 import SidebarMenu, {type MenuAnchor} from './SidebarMenu';
 import type {useEnterpriseAccount} from './host/EnterpriseAccount';
 
@@ -10,6 +12,7 @@ export type SidebarIdentity = Pick<ReturnType<typeof useEnterpriseAccount>,
   'state'|'statusFailure'|'signedIn'|'busy'|'loggingOut'|'logout'|'activeAction'|'job'|'failure'|'act'|'reopenLogin'|'cancelLogin'> & {packageBrandName?:string};
 export type FooterMenu = {kind:'account'|'update';anchor:MenuAnchor};
 type Props = {account:SidebarIdentity;route:string;onRoute:(route:string)=>void;update:UpdateState|null;
+  onAppearanceSettings?:()=>void;onError:(message:string)=>void;
   onUpdateDetails:()=>void;menu:FooterMenu|null;setMenu:(menu:FooterMenu|null)=>void};
 
 function UpdateMark({kind,percent}:{kind:FooterUpdate;percent:number}) {
@@ -22,7 +25,10 @@ function UpdateMark({kind,percent}:{kind:FooterUpdate;percent:number}) {
   return <span className="update-mark"><LoaderCircle className="spin" size={18}/></span>;
 }
 
-export default function SidebarAccount({account,route,onRoute,update,onUpdateDetails,menu,setMenu}:Props) {
+export default function SidebarAccount({account,route,onRoute,update,onUpdateDetails,onAppearanceSettings,onError,menu,setMenu}:Props) {
+  // The creation sample does not receive the real workbench's appearance actions.
+  const appearance = useAppearanceInventory(!!onAppearanceSettings && menu?.kind === 'account');
+  const currentTheme = appearance.value?.themes.find(theme => theme.id === appearance.value?.active)?.name;
   const {state,statusFailure,signedIn,busy,loggingOut,logout,activeAction,job}=account;
   const identity=enterpriseIdentity(state,statusFailure,signedIn,account.packageBrandName);
   const login=activeAction==='login';
@@ -68,6 +74,13 @@ export default function SidebarAccount({account,route,onRoute,update,onUpdateDet
           {job?.id&&<button role="menuitem" onClick={()=>void account.cancelLogin()}>取消登录</button>}</>:
           direct?<button role="menuitem" disabled={busy} onClick={()=>{setMenu(null);menu.anchor.trigger?.focus({preventScroll:true});void account.act('enterprise.login');}}>{identity.action} <ArrowUpRight size={14}/></button>:enterpriseItem(identity.action)}
         {account.failure&&<p className="inline-error" role="alert">{account.failure}</p>}
+      </>}
+      branch={onAppearanceSettings && {
+        label:'外观与阅读', className:'sidebar-appearance', width:302, minWidth:258,
+        trigger:<><Palette size={15}/><span>外观与阅读</span><small title={currentTheme}>{currentTheme}</small></>,
+        content:<SidebarAppearance inventory={appearance} onError={onError} onMore={()=>{setMenu(null);onAppearanceSettings();}}/>,
+      }}
+      last={<>
         <button role="menuitem" data-route="settings" aria-current={route==='settings'?'page':undefined} onClick={()=>open('settings')}><Settings size={15}/><span>设置</span><small>Ctrl+,</small></button>
         {identity.showLogout&&!login&&<><div className="sidebar-menu-separator" role="separator"/><button className="account-logout" role="menuitem" disabled={busy} onClick={()=>{setMenu(null);void logout(menu.anchor.trigger);}}><LogOut size={15}/><span>退出登录</span></button></>}
       </>}/>}

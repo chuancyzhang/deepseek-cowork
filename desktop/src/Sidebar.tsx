@@ -30,6 +30,7 @@ type Props = {
   onSelect: (id: string) => void;
   onNew: (workspace?: string, groupId?: string) => void | Promise<void>;
   onUpdateDetails: () => void;
+  onAppearanceSettings?: () => void;
   onRoute: (route: string) => void;
   onProject: () => void;
   onAction: (action: string, conversation: Conversation) => void;
@@ -565,7 +566,8 @@ export default function Sidebar(props: Props) {
         const trigger=e.currentTarget,r=trigger.getBoundingClientRect();setBatchMenu({trigger,x:r.left,below:r.bottom+4,above:r.top-4});
       }}>{targetGroup ? '添加到「' + targetGroup.name + '」' : '移到分组'}{selection.length?'（'+selection.length+'）':''}</button><button disabled={saving} onClick={leaveSelection}>取消</button></div>}
       <div className="sidebar-destinations">{destinations.map(([route, label, Icon]) => <button key={route} className={props.route === route || route === 'capabilities' && props.route === 'plugins' ? 'selected' : ''} onClick={() => props.onRoute(route)}><Icon size={17}/><span>{label}</span></button>)}</div>
-      <SidebarAccount account={props.account} route={props.route} onRoute={props.onRoute} update={update} onUpdateDetails={props.onUpdateDetails} menu={footerMenu} setMenu={value=>{setMenu(null);setFooterMenu(value);}}/>
+      <SidebarAccount account={props.account} route={props.route} onRoute={props.onRoute} update={update} onUpdateDetails={props.onUpdateDetails}
+        onAppearanceSettings={props.onAppearanceSettings} onError={props.onError} menu={footerMenu} setMenu={value=>{setMenu(null);setFooterMenu(value);}}/>
     </div>
     <div className="sidebar-resizer" role="separator" tabIndex={0} aria-label="调整侧栏宽度" aria-orientation="vertical"
       aria-controls={listId} aria-valuemin={sidebarMinimum} aria-valuemax={widthLimit} aria-valuenow={width}

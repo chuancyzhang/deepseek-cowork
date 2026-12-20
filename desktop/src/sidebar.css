@@ -178,6 +178,47 @@
 .footer-update-menu progress{width:100%;accent-color:var(--primary)}
 .sidebar .footer-update-menu button.primary{justify-content:center;color:var(--on-primary);background:var(--primary)}
 .account-menu .account-logout {color:var(--error)}
+.account-menu > button[aria-haspopup] {gap:5px}
+.account-menu > button[aria-haspopup] > span {flex:1 0 auto;margin-left:3px}
+.account-menu > button[aria-haspopup] > small {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.account-menu > button[aria-haspopup] svg {flex:none}
+.account-menu > button[aria-expanded=true] svg {color:var(--primary)}
+.sidebar-appearance {z-index:151;max-height:calc(100vh - 54px);overscroll-behavior:contain}
+.sidebar-appearance.inline {position:static;width:100%;min-width:0;max-height:none;box-shadow:none;border:0;border-bottom:1px solid var(--line);border-radius:0;padding-inline:0}
+.account-menu > .inline-trigger svg:last-child {transform:rotate(90deg)}
+.account-menu > .inline-trigger[aria-expanded=true] svg:last-child {transform:rotate(-90deg)}
+.quick-appearance {display:grid;gap:12px;font-size:13px;padding:7px 8px 12px;min-width:0}
+.quick-appearance > * {min-width:0}
+.quick-appearance strong {font-weight:600}
+.quick-appearance small {float:right;color:var(--muted)}
+.quick-themes {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:8px}
+.sidebar .quick-themes button {position:relative;flex-direction:column;gap:5px;padding:3px;min-width:0;font-size:12px;color:var(--muted)}
+.quick-themes button > span {max-width:100%}
+.quick-themes .theme-swatch {position:relative;width:100%;height:37px;border-left-width:15px}
+.quick-themes .theme-swatch::before,.quick-themes .theme-swatch::after {content:"";position:absolute;height:3px;border-radius:2px}
+.quick-themes .theme-swatch::before {top:8px;left:14%;width:40%;background:currentColor}
+.quick-themes .theme-swatch::after {top:16px;left:14%;width:70%;background:currentColor;box-shadow:0 6px currentColor;opacity:.3}
+.sidebar .quick-themes button[aria-checked=true] {color:var(--primary);font-weight:600}
+.quick-themes button[aria-checked=true] .theme-swatch {outline:2px solid var(--primary)}
+.sidebar .quick-themes button > svg {position:absolute;top:0;right:0;padding:2px;border-radius:50%;background:var(--primary);color:var(--on-primary);stroke-width:3}
+.quick-custom-themes {margin-top:6px;max-height:100px;overflow:auto}
+.quick-custom-themes .theme-swatch {width:23px;height:19px;border-left-width:7px}
+.quick-custom-themes button[aria-checked=true] {background:var(--hover)}
+.quick-modes {display:grid;grid-template-columns:1fr 1fr 1.35fr;gap:2px;border-radius:8px;background:var(--soft);padding:3px}
+.sidebar .quick-modes button {padding:5px 2px;gap:5px;justify-content:center;min-height:30px;color:var(--muted);border:1px solid transparent;white-space:nowrap}
+.sidebar .quick-modes button[aria-checked=true] {background:var(--bg);color:var(--text);font-weight:550;border-color:var(--line)}
+.sidebar .quick-modes button[aria-checked=true] svg {color:inherit}
+.quick-scale,.quick-scale > div {display:flex;align-items:center;justify-content:space-between}
+.quick-scale > div {border:1px solid var(--line);border-radius:7px}
+.quick-scale output {min-width:50px;text-align:center;font-variant-numeric:tabular-nums}
+.sidebar .quick-scale button {width:32px;min-height:28px;justify-content:center;padding:4px}
+.quick-appearance button[aria-disabled=true] {cursor:default}
+.quick-appearance[aria-busy=false] button[aria-disabled=true] {opacity:.45}
+.quick-appearance [role=alert],.quick-appearance p {margin:0;overflow-wrap:anywhere;font-size:12px;color:var(--muted)}
+.quick-appearance [role=alert] {color:var(--error)}
+.sidebar .quick-appearance [role=alert] button {width:auto;color:var(--text);text-decoration:underline}
+.sidebar .quick-appearance-more {border-top:1px solid var(--line);padding:9px 8px 7px}
+.sidebar-appearance button:focus-visible {outline-offset:-1px}
 
 .sidebar .batch-toggle{width:auto;padding:0 7px;font-size:12px}
 .sidebar .batch-chat,.sidebar .batch-actions,.sidebar .batch-feedback{display:flex;align-items:center;gap:8px}

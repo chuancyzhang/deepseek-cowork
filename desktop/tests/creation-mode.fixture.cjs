@@ -648,6 +648,11 @@ async function checkApplications(original){
 }
 async function run(){
   await until('Boolean(document.querySelector("[aria-label=消息输入]"))');
+  if ((await rpc('app.bootstrap')).new_installation) {
+    await until('!!document.querySelector(".setup-later")');
+    await read('document.querySelector(".setup-later").click()');
+    await until('!document.querySelector(".model-setup")');
+  }
   await input('保留原对话输入');
   await read('document.querySelector("[aria-label=添加上下文]").click()');await click('模式');
   await until('document.querySelector(".composer-submenu")?.textContent.includes("创造模式") || [...document.querySelectorAll(".picker-row")].some(el=>el.textContent.includes("创造模式"))');
@@ -673,6 +678,11 @@ async function run(){
   await until('document.querySelector(".creation-error")?.textContent.includes("操作较多")');
   window.webContents.send('cowork:events',[{event:'appearance_changed'}]);
   await until('!document.querySelector(".creation-error")');
+  // The sample sidebar must never expose the live account's instant theme switches.
+  await read('document.querySelector(".creation-sample-sidebar .identity-trigger").click()');
+  await until('!!document.querySelector(".creation-sample-sidebar .account-menu")');
+  assert.equal(await read('document.querySelector(".creation-sample-sidebar .account-menu").textContent.includes("外观与阅读")'),false);
+  await read('document.querySelector(".creation-sample-sidebar .identity-trigger").click()');
   await click('选择界面区域');
   await read('(()=>{const el=document.querySelector("[data-creation-region=侧栏导航]");el.focus();el.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));})()');
   await until('document.querySelector("[aria-label=修改范围]").value==="侧栏导航"');
@@ -792,6 +802,11 @@ async function run(){
   await click('Cowork');
   await until('document.querySelector("[aria-label=消息输入]")?.value==="保留原对话输入"');
   await snapshot('workbench-sidebar');
+  await read('document.querySelector(".identity-trigger").click()');
+  await until('document.querySelector(".account-menu [aria-haspopup=menu]")?.textContent.includes("柔和阅读")');
+  await read('document.querySelector(".account-menu [aria-haspopup=menu]").click()');
+  await until('document.querySelector(".quick-custom-themes [aria-checked=true]")?.textContent.includes("柔和阅读")');
+  await read('document.querySelector(".identity-trigger").click()');
   await click('专注工作台');await until('!!document.querySelector(".app-bar [aria-label=继续设计]")');
   assert.equal((await rpc('plugins.inventory')).apps[0].chatId,opened.chatId);
   slowDesign=cid;

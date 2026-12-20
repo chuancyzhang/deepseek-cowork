@@ -16,6 +16,18 @@ from core.conversation_agents import builtin_agent_profiles
 
 log = logging.getLogger("desktop.management")
 
+
+def _builtin_theme_entry(theme_id, name, description):
+    # Keep the two small swatches in sync with the presets without resolving
+    # an entire theme over IPC for each button whenever a menu opens.
+    swatches = {}
+    for mode in ("light", "dark"):
+        profile = builtin_theme(theme_id, dark=mode == "dark")
+        tokens = profile["overrides"].get("tokens") or default_design_tokens()
+        swatches[mode] = {key: tokens[key] for key in ("bg_main", "bg_sidebar", "primary")}
+    return {"id": theme_id, "name": name, "description": description, "builtin": True, "swatches": swatches}
+
+
 class Management:
     methods = frozenset({
         "jobs.list", "jobs.get", "jobs.cancel", "skills.inventory", "skills.get", "skills.enable",
@@ -308,13 +320,16 @@ class Management:
                 snapshot = self.themes.load()
                 appearance = self.themes.load_appearance()
                 return {"active": snapshot.active_theme_id, "appearance": appearance,
-                        "themes": [{"id": key, "name": value[0], "description": value[1], "builtin": True} for key, value in BUILTIN_THEMES.items()] + list(snapshot.themes),
+                        "themes": [_builtin_theme_entry(key, *value) for key, value in BUILTIN_THEMES.items()] + list(snapshot.themes),
                         "preview": themes.load_preview()}
             if action == "resolve":
                 appearance = self.themes.load_appearance()
                 return self.theme(p.get("id"), dark=bool(p.get("dark")), reading=appearance["reading"])
             if action == "activate":
+                source = p["id"] if p["id"] in BUILTIN_THEMES else "custom"
+                log.debug("theme_activation_started theme=%s", source)
                 self.themes.activate_theme(p["id"])
+                log.info("theme_activated theme=%s", source)
             elif action == "appearance":
                 if "patch" in p:
                     self.themes.save_appearance(p["patch"], patch=True)

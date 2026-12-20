@@ -339,11 +339,12 @@ async function checkProjectActions(original, occupied) {
   await read('document.querySelector('+expand+'+"[aria-expanded=false]")?.click()');
   await until('document.querySelector('+JSON.stringify(row)+').textContent.includes("项目历史记录")');
   await read('document.querySelector('+expand+').click()');
+  assert.equal(await read('document.querySelector('+expand+').getAttribute("aria-expanded")'),'false');
   await read('document.querySelector('+newChat+').focus()');
   assert.equal(await read('getComputedStyle(document.querySelector('+newChat+')).opacity'),'1');
   await read('(()=>{const button=document.querySelector('+newChat+');button.click();button.click();})()');
   await until('document.querySelector(".home-project-trigger")?.title==='+JSON.stringify(replacement)+' && document.activeElement===document.querySelector("[aria-label=消息输入]")');
-  assert.equal(await read('document.querySelector('+expand+').getAttribute("aria-expanded")'),'false');
+  await until('document.querySelector('+expand+').getAttribute("aria-expanded")==="true"');
   assert.equal((await rpc('conversation.list')).filter(chat=>chat.meta.workspace_dir===replacement).length,1);
   assert.equal((await rpc('conversation.get',{conversation_id:oldChat.id})).meta.workspace_dir,original);
 }
@@ -877,7 +878,13 @@ async function checkEnterpriseLogin() {
   window.webContents.send('cowork:events',[{event:'update_state',data:beforeUpdate}]);
   await read('document.querySelector(".sidebar-utilities > button").click()');
   await until('document.querySelector(".account-summary")?.textContent.includes("星河科技")');
+  await read('document.querySelector(".account-menu button[aria-haspopup=menu]").click()');
+  await until('!!document.querySelector(".sidebar-appearance .quick-themes button[aria-checked=true]")');
   await snap('enterprise-account-menu');
+  await read('document.querySelector(".quick-appearance-more").click()');
+  await clickText('dialog button','继续编辑');
+  assert.equal(await read('document.querySelector(".settings-content textarea").value'),'保留未保存的回答偏好');
+  await read('document.querySelector(".identity-trigger").click()');
   await read('document.querySelector(".account-logout").click()');
   await clickText('dialog button','取消');
   await until('document.activeElement.matches(".sidebar-utilities > button")');
@@ -984,8 +991,13 @@ async function checkSidebar() {
   command('sidebar');await until('document.querySelectorAll(".brand .navigation-tools button").length===2');
   const projectActions='.sidebar [aria-label="项目"] .sidebar-section-actions';
   await read('document.activeElement?.blur()');
+  // Project actions are persistent. Group actions still reveal on hover or keyboard focus.
+  assert.equal(await read(`getComputedStyle(document.querySelector(${JSON.stringify(projectActions)})).opacity`),'1');
   const hover=await read('matchMedia("(hover: hover) and (pointer: fine)").matches');
-  if(hover)assert.equal(await read(`getComputedStyle(document.querySelector(${JSON.stringify(projectActions)})).opacity`),'0');
+  const groupActions='.sidebar-group-section > .sidebar-section .sidebar-section-actions';
+  if(hover)assert.equal(await read(`getComputedStyle(document.querySelector(${JSON.stringify(groupActions)})).opacity`),'0');
+  await read(`document.querySelector(${JSON.stringify(groupActions)}).querySelector('button').focus()`);
+  assert.equal(await read(`getComputedStyle(document.querySelector(${JSON.stringify(groupActions)})).opacity`),'1');
   await read(`document.querySelector(${JSON.stringify(projectActions)}).querySelector('button').focus()`);
   assert.equal(await read(`getComputedStyle(document.querySelector(${JSON.stringify(projectActions)})).opacity`),'1');
   await read('document.activeElement?.blur()');
@@ -1280,10 +1292,90 @@ async function checkModelListScroll() {
   })()`));
   await clickText('.settings-nav button','外观与阅读');
 }
+async function checkQuickAppearance() {
+  const entry='.account-menu button[aria-haspopup=menu]';
+  const draft='请帮我整理这份会议记录，列出待办事项。';
+  const before=await rpc('themes.list');
+  const key=value=>read(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:${JSON.stringify(value)},bubbles:true,cancelable:true}))`);
+  const open=async()=>{
+    // Resizing closes transient menus. Let Chromium deliver the new viewport before opening.
+    await read('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
+    await read('document.querySelector(".identity-trigger").click()');
+    await until(`document.querySelector('${entry} small')?.textContent`);
+  };
+  window.setSize(1040,720);
+  await until('!!document.querySelector(".composer textarea") && innerWidth<=1040');
+  await fill('.composer textarea',draft);
+  await open();
+  const point=await read(`(()=>{const b=document.querySelector('${entry}');const r=b.getBoundingClientRect();
+    return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
+  await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+  await until('!!document.querySelector(".quick-themes button[aria-checked=true]")');
+  assert.ok(await read(`(()=>{const b=document.querySelector('${entry}'),a=b.parentElement.getBoundingClientRect(),
+    s=document.querySelector('.sidebar-appearance').getBoundingClientRect();
+    return b.nextElementSibling.dataset.route==='settings' && s.left>=a.right && s.right<=innerWidth && s.top>=0 && Math.abs(s.bottom-a.bottom)<2})()`));
+  assert.equal((await rpc('themes.list')).active,before.active);
+  settingsProbe=async method=>{if(method==='themes.activate'){settingsProbe=null;throw Error('测试主题写入失败');}};
+  await clickText('.quick-themes button','暖纸');
+  await until('document.querySelector(".sidebar-appearance [role=alert]")?.textContent.includes("测试主题写入失败")');
+  assert.equal((await rpc('themes.list')).active,before.active);
+  await clickText('.sidebar-appearance button','重试');
+  await until(`document.querySelector('${entry} small').textContent==='暖纸' && document.querySelector('.quick-themes [aria-checked=true]').textContent==='暖纸'`);
+  assert.equal((await rpc('themes.resolve')).id,'builtin_paper');
+  await read('document.activeElement.blur()');
+  await snap('account-appearance');
+  await clickText('.quick-modes button','深色');
+  await until('document.documentElement.dataset.theme==="dark"');
+  await read('document.querySelector(".quick-scale [aria-label=增大字号]").click()');
+  await until('document.querySelector(".quick-scale output").textContent==="110%" && document.documentElement.style.getPropertyValue("--font-scale")==="1.1"');
+  const saved=await rpc('themes.list');
+  assert.equal(saved.active,'builtin_paper');
+  assert.equal(saved.appearance.mode,'dark');
+  assert.equal(saved.appearance.reading.font_scale,1.1);
+  assert.equal(await read('document.querySelector(".composer textarea").value'),draft);
+  await read('document.querySelector(".quick-appearance-more").click()');
+  await until('document.querySelector(".appearance-page select[aria-label=字号缩放]")?.value==="1.1"');
+  assert.ok(await read('document.querySelector(".appearance-design").textContent.includes("暖纸")'));
+  await read('document.querySelector(".back-link").click()');
+  await until('!!document.querySelector(".composer textarea")');
+  assert.equal(await read('document.querySelector(".composer textarea").value'),draft);
+  await fill('.composer textarea','');
+  window.setSize(850,660);
+  for (const zoom of [1.25,1.75,2]) {
+    window.webContents.setZoomFactor(zoom);
+    await until('Math.abs(innerWidth-'+Math.round(window.getContentSize()[0]/zoom)+')<=2');
+    await open();
+    await read(`document.querySelector('${entry}').focus()`);
+    await key('ArrowRight');
+    await until('document.activeElement.matches(".quick-themes button[aria-checked=true]")');
+    const layout=await read(`(()=>{const p=document.querySelector('.sidebar-appearance'),a=document.querySelector('.account-menu');
+      const r=document.activeElement.getBoundingClientRect(),outer=a.getBoundingClientRect(),inner=p.getBoundingClientRect();
+      return {inline:a.contains(p),separate:inner.left>=outer.right && inner.right<=innerWidth,
+        fits:r.top>=0 && r.bottom<=innerHeight && p.scrollWidth<=p.clientWidth+1 && a.scrollWidth<=a.clientWidth+1}})()`);
+    assert.ok(layout.fits && (zoom===2 ? layout.inline : layout.separate),JSON.stringify({zoom,layout}));
+    await snap('account-appearance-dark-'+zoom);
+    if (zoom===2) {
+      await read('document.querySelector(".quick-themes button").focus()');
+      await key('ArrowUp');
+      await until('document.activeElement.matches(".quick-appearance-more")');
+      assert.ok(await read('document.activeElement.getBoundingClientRect().bottom<=innerHeight'));
+    }
+    await key('Escape');
+    await until(`document.activeElement.matches('${entry}') && !document.querySelector('.sidebar-appearance')`);
+    await key('Escape');
+    await until('document.activeElement.matches(".identity-trigger") && !document.querySelector(".account-menu")');
+  }
+  window.webContents.setZoomFactor(1);
+  window.setSize(1390,900);
+  await rpc('themes.activate',{id:before.active});
+  await rpc('themes.appearance',{value:before.appearance});
+  await until('innerWidth>1100 && document.documentElement.dataset.theme==="light"');
+}
 async function checkSettings() {
   // A hidden offscreen window otherwise updates activeElement without dispatching focusin.
   window.webContents.debugger.attach('1.3');
   await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true});
+  await checkQuickAppearance();
   await openAccountMenu('settings');
   window.setSize(1390,900);
   await until('document.querySelector(".appearance-design") && document.querySelector(".settings-nav").offsetWidth>0');

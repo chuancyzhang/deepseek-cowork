@@ -1,7 +1,17 @@
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { Check, X } from 'lucide-react';
 import Dialog from './Dialog';
 import { themeStyle } from './theme';
+import type { AppearanceTheme } from './management/appearance';
+
+export function ThemeSwatch({theme}: {theme:AppearanceTheme}) {
+  const light = theme.swatches?.light ?? theme.overrides?.tokens;
+  const dark = theme.swatches?.dark ?? light;
+  return <i aria-hidden="true" className="theme-swatch" style={{
+    '--swatch-bg':light?.bg_main, '--swatch-side':light?.bg_sidebar, '--swatch-ink':light?.primary,
+    '--swatch-dark-bg':dark?.bg_main, '--swatch-dark-side':dark?.bg_sidebar, '--swatch-dark-ink':dark?.primary,
+  } as CSSProperties}/>;
+}
 
 export function ThemeSample({ theme }: { theme: any }) {
   return <div className="theme-live-preview" style={themeStyle(theme)}><aside><span/><span/><span/></aside><section><h3>把想法变成成果</h3><div className="preview-user">帮我整理今天的资料</div><p>已经按主题整理好了。接下来可以查看要点，或继续完善文稿。</p><div className="preview-document">一份清晰的工作文稿</div><div className="preview-composer">继续写下你的想法…<span>↑</span></div></section></div>;

@@ -4,12 +4,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ChevronRight, Copy, Download, Ellipsis, KeyRound, LoaderCircle, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { Empty, ErrorState, Field, JobProgress, PageHead, useFormDraft } from '../Management';
 import { operation, rpc } from '../managementApi';
-import { AppearanceControls, useAppearanceInventory } from './AppearanceControls';
+import { AppearanceControls } from './AppearanceControls';
+import { useAppearanceInventory } from './appearance';
 import { useSettingsExit } from './settingsExit';
 import GatewaySetup from './GatewaySetup';
 import ModelSelection from './ModelSelection';
 import Dialog from '../Dialog';
-import { ThemeSample } from '../ThemePreview';
+import { ThemeSample, ThemeSwatch } from '../ThemePreview';
 import type { Settings } from '../types';
 import { useHostField } from '../host/context';
 import { useWorkbench } from '../host/Host';
@@ -248,7 +249,7 @@ export function Appearance({ onError, confirm, previewChanged, applied }: Props 
   useEffect(()=>{if(preview)previewChanged?.(preview);},[preview,previewChanged]);
   return <><PageHead compact title="外观与阅读" detail="先预览，找到适合你的颜色与阅读节奏。"><button className="secondary" onClick={async () => { const path = await rpc('dialog.choose', { kind: 'theme' }); if (path) { try { await rpc('themes.import', { path }); await load(); } catch (error) { setFailure((error as Error).message); } } }}><Download size={15}/>导入主题</button></PageHead>
     {(failure || loadError) && <ErrorState message={failure || loadError} retry={load}/>}{value && <>
-      <div className="appearance-layout"><div className="theme-inventory">{value.themes.map((theme: any) => <button className={`theme-tile ${selected === theme.id ? 'selected' : ''}`} key={theme.id} onClick={() => setSelected(theme.id)}><span className={'theme-swatch ' + theme.id}/><span><strong>{theme.name}</strong><small>{theme.description || '自定义主题'}</small></span>{value.active === theme.id && <Check size={16}/>}</button>)}</div>
+      <div className="appearance-layout"><div className="theme-inventory">{value.themes.map(theme => <button className={`theme-tile ${selected === theme.id ? 'selected' : ''}`} key={theme.id} onClick={() => setSelected(theme.id)}><ThemeSwatch theme={theme}/><span><strong>{theme.name}</strong><small>{theme.description || '自定义主题'}</small></span>{value.active === theme.id && <Check size={16}/>}</button>)}</div>
       {!previewChanged&&<ThemeSample theme={preview}/>}</div>
       <div className="form-actions"><button className="secondary" disabled={!selected || value.themes.find((item: any) => item.id === selected)?.builtin} onClick={async () => { const path = await rpc('dialog.save', { name: (preview?.name || '主题') + '.cowork-theme' }); if (path) { try { await rpc('themes.export', { id: selected, path }); onError('主题已导出。'); } catch (error) { setFailure((error as Error).message); } } }}>导出主题</button><button className="secondary" disabled={value.themes.find((item:any) => item.id === selected)?.builtin} onClick={async () => {if (await confirm("删除自定义主题？", "如果它正在使用，工作台会恢复内置主题。", ["取消","删除"]) === 1) {try {await rpc("themes.delete",{id:selected});await load();}catch(error){setFailure((error as Error).message);}}}}>删除主题</button><button className="primary" disabled={selected === value.active} onClick={async () => { try { await rpc('themes.activate', { id: selected }); await load(); applied?.(value.active); } catch (error) { setFailure((error as Error).message); } }}><Check size={16}/>应用主题</button></div>
       <AppearanceControls value={value} write={write}/>

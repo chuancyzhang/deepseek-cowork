@@ -1656,7 +1656,7 @@ class ConfigManager:
         from .platform_capabilities import skill_unavailable_reason
         if skill_unavailable_reason(skill_name):
             return False
-        if skill_name == "browser-automation":
+        if skill_name in {"browser-automation", "computer-use"}:
             default_enabled = False
         if skill_name in self.config.get("disabled_skills", []):
             return False

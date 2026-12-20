@@ -285,6 +285,9 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, a
 export default MessageBubble;
 
 const toolTitles = new Map([
+  ['computer_windows', '查找桌面窗口'],
+  ['computer_observe', '查看窗口内容'],
+  ['computer_action', '操作桌面软件'],
   ['run_python_code', '运行 Python'],
   ['run_node_code', '运行 JavaScript'],
   ['bash', '运行命令'],
@@ -399,8 +402,10 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
   }
   function toolRow(message: Message, tool: any, result?: Message) {
     const resultObject = result?.result_obj;
-    const failed = Boolean(resultObject?.error || ['failed', 'error', 'partial_error', 'denied'].includes(resultObject?.status));
     const toolName = tool.function?.name || tool.name || result?.meta?.tool_name;
+    const desktop = ['computer_windows','computer_observe','computer_action'].includes(toolName);
+    const interrupted = desktop && ['cancelled','unknown'].includes(resultObject?.status);
+    const failed = !interrupted && Boolean(resultObject?.error || ['failed', 'error', 'partial_error', 'denied'].includes(resultObject?.status));
     // Waiting updates the original invocation; its protocol records remain in history/details.
     if (toolName === 'wait_tool') return null;
     if (!readOnly && agentTools.has(toolName)) {
@@ -425,14 +430,14 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
       args={args} result={resultObject ?? result?.content} progress={parallelProgress?.get(parallelProgressKey(runId,tool.id))} running={running}
       details={()=>onAction('tool',{...message,tool_call_id:tool.id})} onFile={onFile}/>;
     const paths = ['path','file_path','filename','file'].flatMap(key => typeof args?.[key] === 'string' ? [args[key]] : []);
-    const images = toolName === 'view_image' && result && !failed ? (resultObject?.content_parts || []).filter((part: any) => part.type === 'input_image' && typeof part.path === 'string') : [];
-    if (images.length) return <ViewedImages key={tool.id} cid={cid} callId={tool.id} images={images} onFile={onFile} onDetails={() => onAction('tool', {...message, tool_call_id: tool.id})}/>;
+    const images = (toolName === 'view_image' || desktop) && result && !failed ? (resultObject?.content_parts || []).filter((part: any) => part.type === 'input_image' && typeof part.path === 'string') : [];
+    if (images.length && !desktop) return <ViewedImages key={tool.id} cid={cid} callId={tool.id} images={images} onFile={onFile} onDetails={() => onAction('tool', {...message, tool_call_id: tool.id})}/>;
     const documentRender = toolName === 'document_render';
     const documentPath = String(args.path || resultObject?.path || '');
     return <ToolProcess key={cid+':'+(message.meta?.turn_id || message.meta?.ui_turn_id || timing?.id || activeRun || '')+':'+tool.id} cid={cid} runId={message.meta?.turn_id || message.meta?.ui_turn_id || timing?.id || activeRun} callId={tool.id}
-      title={documentRender ? documentRenderTitle(resultObject, args) : title} name={toolName || ''} state={state} running={running} failed={failed} readOnly={readOnly} showName={!documentRender}
+      title={documentRender ? documentRenderTitle(resultObject, args) : title} name={toolName || ''} state={state} running={running} failed={failed} readOnly={readOnly} showName={!documentRender && !desktop}
       result={result ? messageText(resultObject?.output_preview || resultObject?.content || resultObject?.stdout || result.content).slice(-8192) : ''}
-      expandedContent={documentRender && resultObject && !failed && resultObject.ok !== false
+      expandedContent={desktop && images.length ? <ImageAttachments cid={cid} files={images} onOpen={onFile}/> : documentRender && resultObject && !failed && resultObject.ok !== false
         ? <DocumentRenderPreview cid={cid} callId={tool.id} sourcePath={documentPath} result={resultObject} onFile={onFile}/> : undefined}
       details={() => onAction('tool', {...message, tool_call_id: tool.id})}>
       {documentRender && documentPath ? <div className="document-render-source"><button className="text-link process-path" title={documentPath} onClick={() => onFile(documentPath)}>{documentPath.split(/[\\/]/).pop() || documentPath}</button>
@@ -440,6 +445,7 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
         ? <ImagePreviewLink key={path} cid={cid} file={{path, name:path.split(/[\\/]/).pop() || path}} onOpen={onFile}>{path}</ImagePreviewLink>
         : <button className="text-link process-path" key={path} onClick={() => onFile(path)}>{path}</button>)}
       {failed && <p className="process-tool-error error-text">{processError(resultObject?.error)}</p>}
+      {interrupted && resultObject?.content && <p className="muted">{resultObject.content}</p>}
       {toolQuestions.map(questionRow)}
     </ToolProcess>;
   }

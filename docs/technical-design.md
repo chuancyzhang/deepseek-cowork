@@ -245,6 +245,16 @@ example-skill/
 - **MCP 接入**：独立 MCP 保存各自连接与认证信息；随技能分发的托管 MCP 在 `skill.json` 的 `mcp_server_presets` 中声明（支持 `stdio` 与 `Streamable HTTP`，自动展开 `{{ENV_NAME}}` 变量，设 `runtime: skill_python` 时复用所属技能的隔离 Python 环境）。
 - **统一安装器**：`core/skill_install.py` 统一解析本地文件夹/ZIP、HTTPS Git 仓库（固定真实 commit）与直接 ZIP/Markdown 地址，在临时副本完成解析后交由 `core/skill_package.py` 做路径安全与结构校验并原子发布（同名冲突拒绝覆盖，批量安装部分失败时保留原技能完好，安装成功与“待完成连接配置”状态分开报告）。SkillHub 安装通过 `.skillhub.json` 记录上游来源基线；需要外部身份授权的技能通过受信任 `authorization.provider` 在隔离流程中签发凭据。
 
+#### Windows 电脑操作
+
+可选技能 `ai_skills/computer-use/` 默认关闭，仅在启用后由会话选择或 `tool_search` 暴露。三个工具共享主任务的授权、停止令牌和执行记录。桌面控制权属于本次运行，不随历史恢复。所有调用都会更新观察状态，不能放进只读并行组。该技能不改变浏览器路由或全局系统指令。
+
+- `core/computer_use_component.py` 由技能详情页的可取消任务下载指定版本的 [WinApp CLI](https://github.com/microsoft/WinAppCli/blob/v0.8.0/docs/ui-automation.md)，校验包和文件的 SHA-256，仅提取 Windows x64 执行文件、图形库和许可证。准备组件不会启用技能。
+- `core/computer_use_backend.py` 将窗口和单次观察绑定到执行授权，首次操作取得跨进程独占锁。重新观察、接管、交还或运行结束使旧观察失效。用户接管会暂停当前任务，后续必须重新观察。发送动作后无法回读时记录为 `unknown`，禁止自动重放。
+- `core/computer_use_driver.py` 只执行受控的 `winapp ui` 子命令。目标以窗口句柄、进程和控件状态校验。坐标按可见窗口物理像素映射，复核局部画面及实际命中窗口。截图沿用 `core/tool_images.py` 会话附件链路。
+
+Windows 上可用 `.venv/Scripts/python.exe -B scripts/smoke_computer_use.py` 验证独立 WinForms 窗口，需系统 .NET Framework C# 编译器，首次运行会下载组件。加 `--live` 用本机 Cowork 中已配置的官方 `deepseek-flash` 发起计费请求，加 `--live --visual` 验证截图定位。真实请求测试从当前应用数据目录读取模型配置，技能启用、完全访问、对话、截图与测试客户端均在隔离目录内。文本用例核对随机编号，视觉用例核对点击位置，均由客户端独立确认仅操作一次。
+
 ### 3. 长期记忆、自主经验与回答草稿
 
 - **自主经验更新**：执行阶段模型验证出值得跨轮次复用的项目惯例或避坑结论时，可调用内置 `update_experience(scope, experience, previous_experience?)` 将其合并写入项目或全局长期记忆摘要的“可复用经验”小节（精确去重或更新旧条，拷问阶段只读，创造模式设计会话与普通无项目聊天不会污染全局或原项目记忆）。底层与人工编辑、“从历史更新”共用 `MemoryStore` 文件锁、内容比对防覆盖与原子备份，修改从下一轮任务生效。

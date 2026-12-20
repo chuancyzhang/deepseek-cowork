@@ -1,0 +1,54 @@
+{
+  "version": 2,
+  "name": "computer-use",
+  "display_name": "电脑操作",
+  "kind": "knowledge",
+  "capability_group": "optional-plugin",
+  "source_type": "bundled_plugin",
+  "default_enabled": false,
+  "description": "Inspect, operate and verify open native Windows desktop applications through UI Automation and optional window screenshots.",
+  "description_cn": "读取并操作已打开的 Windows 桌面软件，可填写表单、点击控件、检查结果。鼠标和键盘操作会占用前台。",
+  "presentation": {
+    "category": "search_browse",
+    "short_name": "电脑操作",
+    "summary": "在 Windows 客户端中读取内容、填写表单和点击控件。首次使用请打开详情准备组件。",
+    "examples": ["查询 ERP 客户端报表", "检查桌面软件界面", "在记事本输入文字"],
+    "access_note": "可读取窗口内容并操作真实应用。需要看图时会将目标窗口截图保存到当前会话并提供给模型。"
+  },
+  "tags": ["Windows", "desktop", "UI Automation", "电脑操作", "桌面自动化", "客户端"],
+  "triggers": ["操作电脑", "桌面软件", "操作窗口", "点击按钮", "Windows 应用", "桌面客户端", "computer use", "desktop automation"],
+  "anti_triggers": ["web search", "网页搜索"],
+  "tool_refs": ["computer_windows", "computer_observe", "computer_action"],
+  "tools": [
+    {
+      "name": "computer_windows", "description": "List open Windows app windows. Filter by title or process substring. Use returned window_id only. Replaces prior window ids and observations.",
+      "search_hint": "电脑操作 操作电脑 桌面自动化 桌面软件 桌面客户端 操作窗口 查找窗口 记事本 计算器 ERP desktop automation Windows UI Automation computer use",
+      "requires_workspace": false, "read_only": false,
+      "parameters": {"type":"object","additionalProperties":false,"properties":{"query":{"type":"string","description":"Target app or window title substring. Prefer a narrow filter."}}}
+    },
+    {
+      "name": "computer_observe", "description": "Inspect a specific window and its UI elements. Text by default. Request a window screenshot only for visual tasks with an image-capable model. Only the latest observation_id is usable.",
+      "search_hint": "电脑操作 操作电脑 桌面自动化 桌面软件 桌面客户端 操作窗口 读取控件 窗口截图 记事本 计算器 ERP desktop automation Windows UI Automation computer use",
+      "requires_workspace": false, "read_only": false,
+      "parameters": {"type":"object","additionalProperties":false,"required":["window_id"],"properties":{
+        "window_id":{"type":"string"}, "query":{"type":"string","description":"Optional element text/type filter."},
+        "offset":{"type":"integer","minimum":0}, "include_screenshot":{"type":"boolean"}
+      }}
+    },
+    {
+      "name": "computer_action", "description": "Apply ONE action to the latest observation and return fresh UI state. Use invoke for buttons, set_value for editable fields, focus to activate the window or element. Mouse and keys need foreground. Never replay uncertain input.",
+      "search_hint": "电脑操作 操作电脑 桌面自动化 桌面软件 桌面客户端 操作窗口 点击按钮 键盘 记事本 计算器 ERP desktop automation Windows UI Automation computer use",
+      "requires_workspace": false, "read_only": false, "destructive": true,
+      "parameters": {"type":"object","additionalProperties":false,"required":["window_id","observation_id","action"],"properties":{
+        "window_id":{"type":"string"},"observation_id":{"type":"string"},
+        "action":{"type":"string","enum":["invoke","select","toggle","expand","collapse","set_value","focus","type","key","scroll","click","right_click","double_click","click_at","drag"]},
+        "element_id":{"type":"string","description":"Required except for click_at, drag, key and window focus. Use a current e-id."},
+        "text":{"type":"string","description":"set_value replaces text. type inserts literal text in the focused element."},
+        "key":{"type":"string","description":"One application shortcut or key, e.g. ctrl+s, enter."},
+        "direction":{"type":"string","enum":["up","down","left","right"]},
+        "x":{"type":"integer","description":"click_at or drag start in the latest screenshot pixels."},
+        "y":{"type":"integer"},"to_x":{"type":"integer"},"to_y":{"type":"integer"}
+      }}
+    }
+  ]
+}

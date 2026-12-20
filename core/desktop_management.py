@@ -33,6 +33,7 @@ class Management:
         "jobs.list", "jobs.get", "jobs.cancel", "skills.inventory", "skills.get", "skills.enable",
         "skills.configure", "skills.read", "skills.write", "skills.import", "skills.export", "skills.delete",
         "skills.browser_status", "skills.browser_action",
+        "skills.computer_status", "skills.computer_prepare", "skills.computer_control",
         "mcp.list", "mcp.parse", "mcp.save", "mcp.delete", "mcp.test", "experts.list", "experts.save", "experts.delete",
         "favorites.list", "favorites.save", "favorites.delete", "favorites.history", "favorites.run", "favorites.reuse",
         "favorites.from_answer",
@@ -76,6 +77,8 @@ class Management:
         return result
 
     def dispatch(self, method, p):
+        if method == "skills.computer_control":
+            return self.computer_control(p)
         with self.lock:
             return self._dispatch(method, p)
 
@@ -140,6 +143,11 @@ class Management:
         if method.startswith("jobs."):
             return self.s.jobs.list(query=p.get("query", ""), status=p.get("status", ""), before=p.get("before", ""), limit=p.get("limit", 100)) if action == "list" else getattr(self.s.jobs, action)(str(p["id"]))
         if method.startswith("skills."):
+            if action in {"computer_status", "computer_prepare"}:
+                from core import computer_use_component
+                if action == "computer_status":
+                    return {**computer_use_component.status(), "enabled": self.config.is_skill_enabled("computer-use", False)}
+                return self.s.jobs.submit("准备电脑操作组件", computer_use_component.prepare)
             if action in {"browser_status", "browser_action"}:
                 return self.browser_component(action, p)
             catalog = self.s.state.skill_catalog
@@ -403,6 +411,36 @@ class Management:
             self.s.publish({"event": "settings_changed"})
             return self.s.public_settings()
         raise ValueError("不支持的管理操作。")
+
+    def computer_control(self, p):
+        from .computer_use_backend import get_session
+        cid, run = p.get("conversation_id"), p.get("run_id")
+        command = p.get("command", "status")
+        if not cid or not run or command not in {"status", "take", "return"}:
+            raise ValueError("请指定当前电脑操作任务。")
+        state = self.s.state
+        with state.lock:
+            active = state.active_workers.get(cid) or {}
+            worker = active.get("worker")
+            if not worker or active.get("run_id") != run or worker.is_stopped:
+                raise ValueError("电脑操作任务已结束。")
+            auth = worker.execution_authorization
+            if (auth.session_id != cid or auth.run_id != run
+                    or not (auth._computer_state or worker.skill_manager.get_tools_for_skill("computer-use"))):
+                raise ValueError("当前任务尚未开始操作电脑。")
+            session = get_session(auth)
+            if command != "status":
+                session.transfer(command == "take")
+                if session.human:
+                    worker.pause()
+                else:
+                    worker.resume()
+                log.info("computer.control session=%s run=%s human=%s", cid, run, session.human)
+        if command == "take":
+            # Wait outside the coordinator lock for an interrupted native call.
+            with session.serial:
+                pass
+        return {"human": session.human}
 
     def browser_component(self, action, p):
         from core import browser_skill_component as component

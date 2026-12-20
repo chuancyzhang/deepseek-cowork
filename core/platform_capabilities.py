@@ -3,6 +3,7 @@ import platform
 import sys
 
 _WINDOWS_ONLY_SKILLS = {
+    "computer-use": "电脑操作需要 Windows 桌面。",
     "browser-automation": "此平台首版仅支持应用内浏览器，暂不接管外部浏览器。",
     "wecom-unified": "此平台首版暂不提供企业微信办公套件；机器人消息渠道独立配置。",
 }

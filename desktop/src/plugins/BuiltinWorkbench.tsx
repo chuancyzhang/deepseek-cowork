@@ -51,6 +51,28 @@ import {useWorkbench} from '../host/Host';
 import {resolveTaskNotice} from '../host/taskNotices';
 import {useHostField, useSessionField} from '../host/context';
 import {ProjectPage} from './ProjectPage';
+
+function DesktopControl({cid, run, error}: {cid:string; run:string; error:(message:string)=>void}) {
+  const [human, setHuman] = useState(false), [busy, setBusy] = useState(true);
+  const control = useCallback((command:string) =>
+    call<{human:boolean}>('skills.computer_control', {conversation_id:cid, run_id:run, command}), [cid, run]);
+  useEffect(() => {
+    let alive = true;
+    void control('status').then(result => {if (alive) setHuman(result.human);})
+      .catch(reason => {if (alive) error(reason.message);}).finally(() => {if (alive) setBusy(false);});
+    return () => {alive = false;};
+  }, [control]);
+  async function toggle() {
+    setBusy(true);
+    try {setHuman((await control(human ? 'return' : 'take')).human);}
+    catch (reason) {error((reason as Error).message);}
+    finally {setBusy(false);}
+  }
+  return <button className="toolbar-button" disabled={busy} onClick={() => void toggle()}
+    title={human ? '电脑操作已暂停，交还后 AI 将重新观察窗口' : '暂停当前任务并接管电脑'}>
+    {human ? '交还电脑' : '接管电脑'}</button>;
+}
+
 export default function BuiltinWorkbench({embedded=false}:{embedded?:boolean}) {
   const account=useEnterpriseAccount();
   const apps=useApps();
@@ -196,6 +218,9 @@ export default function BuiltinWorkbench({embedded=false}:{embedded?:boolean}) {
   useSyncExternalStore(registry.subscribe,registry.snapshot);
   const usageToolbar = registry.resolve('toolbar','chat')[0]?.extension;
   const activeRunId = current?.run?.status === 'running' ? current.run.id : undefined;
+  const computerCalls = useMemo(() => new EventSelection(e => e.type === 'tool_call' &&
+    ['computer_windows','computer_observe','computer_action'].includes(e.data?.name)), [current?.id]);
+  const usingComputer = activeRunId && computerCalls.read(events).some(event => event.run_id === activeRunId);
   const parallelSelection=useMemo(()=>new EventSelection(e=>e.type==='observability' && e.data?.type==='parallel_tool_subcall'),[current?.id]);
   const parallelEvents=parallelSelection.read(events);
   const parallelProgress=useMemo(()=>parallelSubcallProgress(parallelEvents),[parallelEvents]);
@@ -352,6 +377,7 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
       }}>加入侧栏</button>}
       </div><div className="header-actions">{themeCandidate && !creationOpen && <button className="toolbar-button" title="查看 AI 主题候选" onClick={async () => {try {const value = await call('themes.preview'); setThemeCandidate(value.preview); if (value.preview) setThemePreview(value);} catch (failure) {error((failure as Error).message);}}}><Sparkles size={16}/>主题预览</button>}
       {route === 'chat' && <div className="chat-header-tools" role="group" aria-label="聊天工具">
+        {usingComputer && activeRunId && <DesktopControl key={activeRunId} cid={cid} run={activeRunId} error={error}/>}
         {personalHome && <button type="button" className="toolbar-button" aria-haspopup="dialog" onClick={() => host.set('home:open', true)}>
           <SlidersHorizontal size={15}/>定制首页</button>}
         {hasMessages && <button ref={historyTrigger} className="icon-button" aria-label="历史提问"

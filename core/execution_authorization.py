@@ -57,6 +57,7 @@ class ExecutionAuthorization:
     policy_version: int = 1
     _cancelled: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
     _browser_state: dict = field(default_factory=dict, repr=False, compare=False)
+    _computer_state: dict = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
     def start(cls, config, session_id, run_id="", workspace_dir=None):
@@ -242,6 +243,7 @@ class PreparedAction:
     targets: tuple
     state: tuple
     free_write: bool
+    summary: str = ""
 
 
 @dataclass(frozen=True)
@@ -296,17 +298,25 @@ def prepare_action(name, args, handler, context, authorization, *, preparation=N
         runtime = {"kind": runtime_kind, "executable": (sandbox_runtime._RUNTIME_CACHE or {}).get(runtime_kind) or "由当前应用运行时解析"}
     payload = {"tool": name, "arguments": args, "cwd": cwd, "targets": targets,
                "runtime": runtime, "preparation": preparation, "scripts": script_states}
+    summary = ""
+    if (name in {"computer_windows", "computer_observe", "computer_action"}
+            and implementation == os.path.normcase(os.path.realpath(os.path.join(_ROOT, "ai_skills", "computer-use", "impl.py")))):
+        from .computer_use_backend import approval_summary
+        summary = approval_summary(authorization, name, args)
+        payload["desktop_action"] = summary
     fingerprint = hashlib.sha256((json.dumps(payload, ensure_ascii=False, sort_keys=True) + repr(state)).encode("utf-8")).hexdigest()
     details = json.dumps({**payload, "scripts": [path for path, _state in script_states]}, ensure_ascii=False, sort_keys=True, indent=2)
     free_write = bool(targets) and all(_inside(authorization.artifact_root, path) for path in targets)
     # Moving/deleting has existing product confirmations, retained even for artifacts.
-    return PreparedAction(name, kind, fingerprint, details, targets, state, free_write)
+    return PreparedAction(name, kind, fingerprint, details, targets, state, free_write, summary)
 
 
 def decide(action, *, needs_preparation=False):
     if not needs_preparation and (action.kind in {"read", "control"} or action.free_write):
         return AuthorizationDecision("allow")
-    if action.kind == "file":
+    if action.summary:
+        summary = action.summary
+    elif action.kind == "file":
         names = {"apply_patch": "应用文件补丁", "workspace_rename_path": "移动或重命名", "workspace_delete_path": "删除"}
         summary = names.get(action.name, action.name) + f"，涉及 {len(action.targets)} 个位置：\n" + "\n".join(action.targets[:3])
         if len(action.targets) > 3:

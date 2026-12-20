@@ -361,6 +361,7 @@ function SkillEditor({ item, onDirty, onError, confirm, back, saved }: Props & {
   const [config, setConfig] = useState<any>({});
   return <><PageHead title={detail?.display_name || item.display_name || item.name} detail={detail?.user_description || item.user_description || detail?.description || item.description} back={back}><button className="secondary" onClick={async () => { const target = await rpc('dialog.save', { name: item.name + '.zip' }); if (target) { try { await rpc('skills.export', { name: item.name, path: target }); onError('技能包已导出。'); } catch (error) { onError((error as Error).message); } } }}><Download size={16}/>导出</button></PageHead>
     {item.name === 'browser-automation' && <BrowserSkillSetup saved={saved}/>}
+    {item.name === 'computer-use' && <ComputerSetup saved={saved}/>}
     {failure && <ErrorState message={failure}/>} {detail?.fields?.length > 0 && <section className="settings-section"><h3>连接配置</h3><form onSubmit={async e => { e.preventDefault(); try { await rpc('skills.configure', { name: item.name, values: config }); setConfig({}); await saved(); onError('配置已保存。'); } catch (error) { setFailure((error as Error).message); } }}><div className="form-grid">{detail.fields.map((field: any) => <Field key={field.name} label={field.label} help={field.help}>
       {field.kind === 'select' ? <select value={config[field.name] ?? detail.values[field.name] ?? field.default} onChange={e => setConfig({ ...config, [field.name]: e.target.value })}>{field.options.map((o: any) => <option key={o.value} value={o.value}>{o.label}</option>)}</select> : <input type={field.kind === 'secret' ? 'password' : 'text'} autoComplete="off" placeholder={detail.configured_fields.includes(field.name) ? '已配置，填写可替换' : field.placeholder} value={config[field.name] ?? detail.values[field.name] ?? ''} onChange={e => setConfig({ ...config, [field.name]: e.target.value })}/>}
     </Field>)}</div><button className="primary">保存配置</button></form></section>}
@@ -368,6 +369,37 @@ function SkillEditor({ item, onDirty, onError, confirm, back, saved }: Props & {
       {file && <SkillFile key={path} name={item.name} path={path} content={file.content} editable={detail.files.editable} onDirty={onDirty} onError={onError} saved={saved}/>}</section>}
   </>;
 }
+function ComputerSetup({saved}: {saved: () => Promise<void>}) {
+  const [status, setStatus] = useState<{enabled:boolean; ready:boolean; version:string}>();
+  const [busy, setBusy] = useState(false), [failure, setFailure] = useState(''), [job, setJob] = useState<any>(null);
+  const refresh = useCallback(async () => {setStatus(await rpc('skills.computer_status')); setFailure('');}, []);
+  useEffect(() => {void refresh().catch(error => setFailure(error.message));}, [refresh]);
+  async function change(enabled?:boolean) {
+    setBusy(true); setFailure('');
+    try {
+      if (enabled === undefined) await operation('skills.computer_prepare', {}, setJob);
+      else await rpc('skills.enable', {name:'computer-use', enabled});
+      await refresh();
+      if (enabled !== undefined) await saved();
+    } catch (error) {setFailure((error as Error).message);}
+    finally {setBusy(false); setJob(null);}
+  }
+  return <section className="settings-section">
+    <div className="section-heading"><h3>Windows 桌面</h3>
+      <label className="check-line"><input type="checkbox" checked={Boolean(status?.enabled)}
+        disabled={busy || !status} onChange={e => void change(e.target.checked)}/>启用电脑操作</label>
+    </div>
+    {status ? <p role="status">WinApp CLI {status.version} {status.ready ? '已就绪' : '尚未就绪，请先下载并校验组件。'}</p>
+      : !failure && <p role="status">正在检查电脑操作组件…</p>}
+    {status && !status.ready && <button className="primary" disabled={busy} onClick={() => void change()}>
+      <Download size={16}/>准备或修复组件</button>}
+    <JobProgress job={job}/>
+    {failure && <ErrorState message={failure} retry={() => void refresh().catch(error => setFailure(error.message))}/>}
+    <p>打开目标软件，在聊天里选用“电脑操作”，说明窗口名称和要完成的操作。任务期间可在聊天顶部接管电脑，处理完再交还。</p>
+    <p>默认读取控件文字。需要看图时，目标窗口截图会保存在当前会话中并发送给支持图片的模型。</p>
+  </section>;
+}
+
 function BrowserSkillSetup({saved}: {saved: () => Promise<void>}) {
   const [status,setStatus]=useState<any>(null), [failure,setFailure]=useState(''), [busy,setBusy]=useState(false), [job,setJob]=useState<any>(null);
   const refresh=useCallback(async()=>{setStatus(await rpc('skills.browser_status'));setFailure('');},[]);

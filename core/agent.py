@@ -3131,6 +3131,13 @@ class LLMWorker(TaskWorker):
                 except Exception as exc:
                     logging.getLogger(__name__).error("enterprise.chat_audit_schedule_failed reason=%s", type(exc).__name__)
             self._close_tool_tasks()
+            if not self.is_subagent and self.execution_authorization._computer_state:
+                from core.computer_use_backend import finish_run as finish_computer_run
+                try:
+                    finish_computer_run(self.execution_authorization)
+                except OSError as exc:
+                    self.observability_signal.emit({"type": "computer_cleanup_error", "error": str(exc),
+                                                   "run_id": self.execution_authorization.run_id})
             runtime = self._enterprise_capability_runtime
             if runtime is not None:
                 try:

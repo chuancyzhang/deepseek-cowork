@@ -431,7 +431,7 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
         {(current?.has_newer || !following) && <button className="history-latest" onClick={returnToLatest}>回到最新</button>}
         <div className="message-scroll chat-reading-content" ref={scroll} onScroll={event=>{
           const el=event.currentTarget, remaining=el.scrollHeight-el.scrollTop-el.clientHeight;
-          trackReading(!current?.has_newer && remaining<120);
+          if (!trackReading(!current?.has_newer && remaining<120)) return;
           if(!olderLoading && el.scrollHeight>el.clientHeight) {
             if(el.scrollTop<el.clientHeight*.6 && current?.has_more)void pageHistory('older');
             else if(remaining<el.clientHeight*.6 && current?.has_newer)void pageHistory('newer');

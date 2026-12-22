@@ -68,16 +68,19 @@ function CodeBlock({ children, text }: { children?: React.ReactNode; text?:strin
 }
 
 const MarkdownContext = createContext<{previewScope: string; offset?:number; fenceSource?:string; cid?: string; files?: FileReference[]; onFile?: (path: string) => void}>({previewScope:''});
-function remarkDiagramState({streaming}: {streaming: boolean}) {
+function remarkMarkdownLayout({streaming}: {streaming: boolean}) {
   return (tree: any, file: any) => {
-    const visit = (node: any) => {
+    const visit = (node: any, topLevel=false) => {
       if (node.type === 'code') {
         const original = String(file.value).slice(node.position?.start.offset, node.position?.end.offset);
         const fence = original.match(/^\s*(`{3,}|~{3,})/);
         const closed = fence && new RegExp('\\n[ \\t]*' + fence[1][0] + '{' + fence[1].length + ',}[ \\t]*$').test(original);
         node.data = {...node.data, hProperties: {...node.data?.hProperties, 'data-diagram-pending': streaming && !closed, 'data-code-complete': Boolean(closed)}};
+      } else if (topLevel && node.position) {
+        // Rewrapping earlier paragraphs can move this one within the same block.
+        node.data = {...node.data, hProperties: {...node.data?.hProperties, 'data-markdown-start':node.position.start.offset}};
       }
-      node.children?.forEach(visit);
+      node.children?.forEach((child:any)=>visit(child,node===tree));
     };
     visit(tree);
   };
@@ -148,14 +151,14 @@ const MarkdownPart=memo(function MarkdownPart({text,onFile,files=emptyFiles,stre
     return markdownUrl(url);
   };
   return <MarkdownContext.Provider value={{previewScope, cid, files, onFile, offset, fenceSource:fence?.source}}><ReactMarkdown urlTransform={resolveUrl}
-    remarkPlugins={[remarkGfm, [remarkFileReferences, files], [remarkDiagramState, {streaming}]]} components={markdownComponents}>{fence?.markdown ?? text}</ReactMarkdown></MarkdownContext.Provider>;
+    remarkPlugins={[remarkGfm, [remarkFileReferences, files], [remarkMarkdownLayout, {streaming}]]} components={markdownComponents}>{fence?.markdown ?? text}</ReactMarkdown></MarkdownContext.Provider>;
 });
 
-export function Markdown(props:MarkdownProps) {
+export function Markdown({part,...props}:MarkdownProps & {part?:number}) {
   const projection=useMemo(()=>new MarkdownBlocks(),[props.previewScope]);
   const blocks=useMemo(()=>projection.read(props.text,props.streaming),[projection,props.text,props.streaming]);
   return <>{blocks.map((block,index)=>
-    <WindowRow key={block.offset} block={block.offset} virtual={blocks.length>1}
+    <WindowRow key={block.offset} block={block.offset} part={part} virtual={blocks.length>1}
       eager={index===0} estimate={Math.max(50,block.text.length/50*22)}>
       <MarkdownPart {...props} text={block.text} offset={block.offset} streaming={props.streaming && index===blocks.length-1}/>
     </WindowRow>)}</>;
@@ -190,7 +193,7 @@ function UserText({text, scope}: {text: string; scope: string}) {
     setExpanded(!expanded);
   }
   return <><div className={'user-text' + (long && !expanded ? ' user-text-folded' : '')}>
-    <div ref={content}><LongText text={text}/></div>
+    <div ref={content}><LongText text={text} reading={!long || expanded}/></div>
   </div>{long && <button type="button" className="text-link user-text-toggle" aria-expanded={expanded} onClick={toggle}>
     {expanded ? '收起' : '展开全文'}{expanded ? <ChevronUp size={13}/> : <ChevronDown size={13}/>}
   </button>}</>;
@@ -203,7 +206,7 @@ function MessageTimestamp({createdAt}: {createdAt?: number}) {
 
 function ViewedImages({cid, callId, images, onFile, onDetails}: {cid: string; callId: string; images: {path: string; name: string}[]; onFile: (path: string) => void; onDetails: () => void}) {
   const [open, setOpen] = useDisclosure<boolean>('viewed-images:' + cid + ':' + callId, false);
-  return <div className="process-step tool-step viewed-images"><ImageIcon className="timeline-node" size={14}/>
+  return <div className="process-step tool-step viewed-images" data-reading-key={'tool:'+callId}><ImageIcon className="timeline-node" size={14}/>
     <div className="viewed-images-heading"><button className="process-tool" aria-expanded={open} onClick={() => setOpen(!open)}><span>已查看 {images.length} 张图片</span>{open ? <ChevronDown size={13}/> : <ChevronRight size={13}/>}</button><button className="text-link" onClick={onDetails}>详情</button></div>
     {open && <ImageAttachments cid={cid} files={images} onOpen={onFile}/>}
   </div>;
@@ -237,7 +240,7 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, a
   const imageFiles = message.role === 'user' ? files.filter(isImageAttachment) : referencedFiles.filter(file => file.kind === 'image');
   const otherFiles = files.filter((file: any) => !isImageAttachment(file));
   if (message.role === 'tool') return <button className="message-tool-link" onClick={() => onAction('tool', message)}><Wrench size={14}/><span>{message.meta?.tool_name || '工具结果'}</span><ChevronDown size={13}/></button>;
-  return <article id={'message-' + message.id} className={`message ${message.role}`}>
+  return <article id={'message-' + message.id} data-reading-key={'message:'+message.id} className={`message ${message.role}`}>
     {message.role !== 'user' && imageFiles.length > 0 && <ImageAttachments cid={cid} files={imageFiles} onOpen={onFile}/>}
     <div className="message-body" hidden={!text && !imageFiles.length && !otherFiles.length && !references.length && !context.skills?.length && !context.knowledge?.length && message.role === 'user'}>
     {media.length > 0 && <div className="message-media">{media.map(file => <MediaResult key={file.path} file={file} cid={cid} onFile={onFile}/>)}</div>}
@@ -246,10 +249,10 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, a
       {context.skills?.map((name: string) => <span className="context-chip skill-chip" key={name} title={name}>{name.startsWith('mcp-server-') ? <Link size={13}/> : <Puzzle size={13}/>}<span>{name.startsWith('mcp-server-') ? '连接器' : '技能'} {name}</span></span>)}
       {context.knowledge?.map((ref: any, index: number) => <span className="context-chip knowledge-chip" key={index} title={ref.title}><BookOpen size={13}/><span>资料 {ref.title}</span></span>)}
     </div>}
-    {!answerOnly && !!message.reasoning_content && <Disclosure stateKey={cid + ':' + message.id} kind="thinking" title={<><Sparkles size={13}/>深度思考</>}><div className="markdown"><Markdown text={message.reasoning_content} streaming={message.live} onFile={onFile} cid={cid}/></div></Disclosure>}
+    {!answerOnly && !!message.reasoning_content && <Disclosure stateKey={cid + ':' + message.id} kind="thinking" title={<><Sparkles size={13}/>深度思考</>}><div className="markdown" data-reading-key={'thinking:'+message.id}><Markdown text={message.reasoning_content} streaming={message.live} onFile={onFile} cid={cid}/></div></Disclosure>}
     {!answerOnly && !!message.tool_calls?.length && <div className="message-tool-calls">{message.tool_calls.map((tool, index) => <button className="message-tool-link" key={tool.id || index} onClick={() => onAction('tool', {...message, tool_call_id: tool.id})}><Wrench size={14}/><span>{tool.function?.name || tool.name || '工具调用'}</span><ChevronDown size={13}/></button>)}</div>}
     {!!otherFiles.length && <div className="message-files">{otherFiles.map(file => <button key={file.path} title={file.path} onClick={() => onFile(file.path)}><FileText size={14}/>{file.pastedTextLabel || file.name}</button>)}</div>}
-    {text && <div className="markdown">{message.role === 'user' ? <UserText text={text} scope={cid + ':' + message.id}/> : text.split(/^::cowork-inline-vis\{file="([a-z0-9][a-z0-9.-]*\.html)"\}\s*$/m).map((part, index) => index % 2 ? <InlineVisualization key={part} cid={cid} file={part}/> : <Markdown key={index} text={part} streaming={message.live} onFile={onFile} files={referencedFiles} previewScope={cid+':'+message.id+':'+index} cid={cid}/>)}</div>}
+    {text && <div className="markdown">{message.role === 'user' ? <UserText text={text} scope={cid + ':' + message.id}/> : text.split(/^::cowork-inline-vis\{file="([a-z0-9][a-z0-9.-]*\.html)"\}\s*$/m).map((part, index) => index % 2 ? <InlineVisualization key={part} cid={cid} file={part}/> : <Markdown key={index} part={index} text={part} streaming={message.live} onFile={onFile} files={referencedFiles} previewScope={cid+':'+message.id+':'+index} cid={cid}/>)}</div>}
     {message.role === 'user' && imageFiles.length > 0 && <ImageAttachments cid={cid} files={imageFiles} onOpen={onFile}/>}
     {message.role==='assistant'&&!!message.meta?.team_sources?.length&&<div className="message-files" aria-label="查阅的团队资料">
       {message.meta.team_sources.map((ref:any)=><button key={ref.revision_id+':'+(ref.page||0)}
@@ -410,7 +413,7 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
     if (toolName === 'wait_tool') return null;
     if (!readOnly && agentTools.has(toolName)) {
       if (tool.id !== collaboration[0]?.callId) return null;
-      return <div className="process-step agent-step" key={tool.id}><Users className="timeline-node" size={14} aria-hidden="true"/><Disclosure stateKey={cid+':agents:'+tool.id} kind="thinking agent-process" title={<>{agentTitle}{collaboration.some(item=>item.failed) && <small className="error-text">有调用失败</small>}</>}>
+      return <div className="process-step agent-step" data-reading-key={'tool:'+tool.id} key={tool.id}><Users className="timeline-node" size={14} aria-hidden="true"/><Disclosure stateKey={cid+':agents:'+tool.id} kind="thinking agent-process" title={<>{agentTitle}{collaboration.some(item=>item.failed) && <small className="error-text">有调用失败</small>}</>}>
         <div className="agent-process-records">{collaboration.map(item=><div className="agent-process-record" key={item.key}>
           <button className="process-tool" onClick={()=>onAction(item.failed ? 'tool' : 'agent', {...item.message,tool_call_id:item.callId,meta:{...item.message.meta,ui_agent_target:item.target}})}>
             <span>{item.verb}{item.name ? ' '+item.name : '子任务'}</span>{item.failed && <small className="process-tool-state" data-failed>失败</small>}<ChevronRight size={13} aria-hidden="true"/>
@@ -458,8 +461,8 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
           {summary}<ChevronRight size={13} className={open ? 'rotated' : ''} aria-hidden="true"/>
         </button>}
       {hasProcess && open && <div className="process-timeline">{messages.map(message => <div key={message.id} id={message !== answer ? 'message-' + message.id : undefined}>
-      {!!message.reasoning_content && <div className="process-step"><Sparkles className="timeline-node" size={14}/><Disclosure stateKey={cid + ':' + message.id} kind="thinking" title={<>深度思考{thoughtDuration(message)}</>}><div className="markdown"><Markdown text={message.reasoning_content} streaming={message.live} onFile={onFile} cid={cid}/><button className="text-link" onClick={() => void window.cowork.call('clipboard.write', {text: message.reasoning_content})}>复制思考原文</button></div></Disclosure></div>}
-      {message !== answer && message.role === 'assistant' && messageText(message.content) && <div className="process-step stage-text"><FileText className="timeline-node" size={14}/><Markdown text={messageText(message.content)} streaming={message.live} onFile={onFile} files={message.file_references} previewScope={cid+':'+message.id} cid={cid}/></div>}
+      {!!message.reasoning_content && <div className="process-step" data-reading-key={'thinking:'+message.id}><Sparkles className="timeline-node" size={14}/><Disclosure stateKey={cid + ':' + message.id} kind="thinking" title={<>深度思考{thoughtDuration(message)}</>}><div className="markdown"><Markdown text={message.reasoning_content} streaming={message.live} onFile={onFile} cid={cid}/><button className="text-link" onClick={() => void window.cowork.call('clipboard.write', {text: message.reasoning_content})}>复制思考原文</button></div></Disclosure></div>}
+      {message !== answer && message.role === 'assistant' && messageText(message.content) && <div className="process-step stage-text" data-reading-key={'stage:'+message.id}><FileText className="timeline-node" size={14}/><Markdown text={messageText(message.content)} streaming={message.live} onFile={onFile} files={message.file_references} previewScope={cid+':'+message.id} cid={cid}/></div>}
       {message.tool_calls?.map(tool => toolRow(message, tool, results.get(tool.id)))}
       {message.role === 'tool' && !callIds.has(message.tool_call_id) && toolRow(message, {id: message.tool_call_id}, message)}
       {questions.filter(question => !question.callId && question.sourceId === (message.meta?.ui_source_message_id || message.id)).map(questionRow)}

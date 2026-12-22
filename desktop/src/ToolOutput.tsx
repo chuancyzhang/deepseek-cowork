@@ -19,7 +19,7 @@ function ParallelToolItem({row,scope,cid,onFile}:{row:ParallelToolRow;scope:stri
   const StateIcon=row.failed?CircleAlert:row.status==='ok'?Check:row.status==='cancelled'?Square:Clock;
   const documentRender=row.name==='document_render';
   const documentResult=documentRender && row.hasResult && !row.failed && row.result?.ok!==false;
-  return <div className="parallel-item" data-index={row.index}>
+  return <div className="parallel-item" data-index={row.index} data-reading-key={'item:'+row.index+':'+scope}>
     <div className="parallel-item-heading">
       <button className="parallel-item-toggle" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
         <ChevronRight size={12} className={expanded?'rotated':''}/><Icon size={13}/><span>{documentRender?documentRenderTitle(row.result,row.args):row.title}</span>
@@ -49,7 +49,7 @@ export function ParallelToolProcess({cid,runId,callId,args,result,progress,runni
   const rows=parallelToolRows(args,result,progress,running),title=parallelToolTitle(rows);
   const aggregate=objectValue(result);
   const returned=rows.filter(row=>!['pending','unknown'].includes(row.status)).length,failed=rows.filter(row=>row.failed).length;
-  return <div className="process-step parallel-step">
+  return <div className="process-step parallel-step" data-reading-key={'tool:'+callId}>
     <Layers className="timeline-node" size={14} aria-hidden="true"/>
     <div className="process-tool-heading">
       <button className="process-tool parallel-heading" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}><ChevronRight className={expanded?'rotated':''} size={13}/><span>{title}</span>
@@ -90,7 +90,7 @@ export function ToolProcess({cid,runId,callId,title,name,state,running,result,fa
   const text=output?.preview || result || '';
   const hasOutput=!['request_user_input','request_user_approval'].includes(name) && Boolean(text || output || ['bash','run_python_code','run_node_code','run_skill_script','install_package'].includes(name));
   const duration=output && Math.max(0,(output.finished_at || Date.now()/1000)-output.started_at);
-  return <div ref={root} className="process-step tool-step">
+  return <div ref={root} className="process-step tool-step" data-reading-key={'tool:'+callId}>
     <Wrench className="timeline-node" size={14} aria-hidden="true"/>
     <div className="process-tool-heading">
       <button className="process-tool" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}><ChevronRight className={expanded?'rotated':''} size={13} aria-hidden="true"/><span>{title}</span><small className="process-tool-state" data-failed={failed || output?.status==='failed' || undefined}>{state==='正在停止' ? state : output ? statusNames[output.status] || state : state}</small>{duration != null && <small className="process-duration">{formatDuration(duration)}</small>}</button>

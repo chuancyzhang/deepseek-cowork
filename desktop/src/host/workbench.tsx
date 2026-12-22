@@ -8,6 +8,7 @@ import {Drafts,type Draft} from '../drafts';
 import {activeReview, reviewId, mergeReviews, type ReviewSummary} from '../reviews';
 import {emptyPlan,noteVersion} from '../plugins/creation/designPlan';
 import {emptyWorkspace,type WorkspaceView} from '../Workspace';
+import {captureReadingAnchor,readingTarget,type ReadingAnchor} from '../HistoryWindow';
 import {newSideTab,showSideTab} from '../sideChats';
 import {themeStyle} from '../theme';
 const call = <T = any,>(method: string, params?: any) => window.cowork.call<T>(method, params);
@@ -94,7 +95,7 @@ export function useWorkbenchController() {
   const [olderLoading, setOlderLoading] = useState(false);
   const paging = useRef(0);
   const pages = useRef<Conversation[]>([]);
-  const restoreAnchor = useRef<{id:string; source?:string; position?:number; offset:number; block?:number} | null>(null);
+  const restoreAnchor = useRef<ReadingAnchor|null>(null);
   const steadyAnchor = useRef<typeof restoreAnchor.current>(null);
   const alignedTop = useRef<number | null>(null);
   const pageError = useRef('');
@@ -117,6 +118,11 @@ export function useWorkbenchController() {
   const nearBottom = useRef(true);
   const [following,setFollowingState]=useState(true);
   function setFollowing(value:boolean) {
+    if (value) {
+      restoreAnchor.current=null;
+      steadyAnchor.current=null;
+      alignedTop.current=null;
+    }
     nearBottom.current=value;
     setFollowingState(value);
   }
@@ -130,7 +136,6 @@ export function useWorkbenchController() {
   function returnToLatest() {
     if(stateRef.current.current?.has_newer){void jumpHistory();return;}
     setFollowing(true);
-    steadyAnchor.current=null;restoreAnchor.current=null;
     alignTail();
   }
   const pendingReveal = useRef<TaskTarget | null>(null);
@@ -226,43 +231,59 @@ export function useWorkbenchController() {
   }
   function readingAnchor() {
     const viewport = scroll.current;
-    if (!viewport) return null;
-    const top = viewport.getBoundingClientRect().top;
-    for (const row of viewport.querySelectorAll<HTMLElement>('[data-window-id]')) {
-      const bounds = row.getBoundingClientRect();
-      if (bounds.bottom <= top) continue;
-      const blocks = Array.from(row.querySelectorAll<HTMLElement>('[data-text-block]'));
-      const block = blocks.find(el=>el.getBoundingClientRect().bottom > top);
-      return {id:row.dataset.windowId!, source:row.dataset.ledgerId, position:Number(row.dataset.position || 0), offset:(block || row).getBoundingClientRect().top-top,
-        block:block ? Number(block.dataset.textBlock) : undefined};
-    }
-    return null;
+    return viewport?.clientHeight ? captureReadingAnchor(viewport) : restoreAnchor.current || steadyAnchor.current;
   }
   function alignReading() {
     const anchor=restoreAnchor.current || steadyAnchor.current, viewport=scroll.current;
-    if(!anchor || !viewport || nearBottom.current)return;
+    if(!anchor || !viewport?.clientHeight || nearBottom.current)return;
     const row=viewport.querySelector<HTMLElement>('[data-window-id="'+CSS.escape(anchor.id)+'"]');
     if(!row)return;
-    const item=row.querySelector<HTMLElement>('[data-text-block="'+anchor.block+'"]') || row;
-    const delta=item.getBoundingClientRect().top-viewport.getBoundingClientRect().top-anchor.offset;
-    if(Math.abs(delta)>.5)viewport.scrollTop+=delta;
-    alignedTop.current=viewport.scrollTop;
-    steadyAnchor.current=anchor;restoreAnchor.current=null;
-  }
-  function trackReading(atBottom:boolean) {
-    // Virtual rows may grow between a programmatic scroll and its scroll event.
-    if(!atBottom && !current?.has_newer && nearBottom.current && scroll.current?.scrollTop===lastFollowTop.current) {
-      alignTail();return;
-    }
-    setFollowing(atBottom);
-    if(nearBottom.current) {
-      steadyAnchor.current=null;alignedTop.current=null;
+    const item=readingTarget(row,anchor);
+    const top=viewport.getBoundingClientRect().top;
+    if (!item && !restoreAnchor.current) {
+      // A disclosure was closed. Keep the position chosen by ProcessScrollAnchor
+      // instead of applying an offset from the removed content to its parent.
+      steadyAnchor.current=captureReadingAnchor(viewport);
+      alignedTop.current=viewport.scrollTop;
       return;
     }
-    if(scroll.current && alignedTop.current!==scroll.current.scrollTop) {
-      steadyAnchor.current=readingAnchor();
-      alignedTop.current=scroll.current.scrollTop;
+    const bounds=(item || row).getBoundingClientRect();
+    // A placeholder can itself be the anchor during fast scrolling. Only
+    // postpone applying the offset if it belongs to a child yet to mount.
+    const awaitingChild=item?.hasAttribute('data-placeholder') &&
+      (item===row ? anchor.owner!=null || anchor.block!=null : anchor.start!=null);
+    let delta=bounds.top-top-(item && !awaitingChild ? anchor.offset : 0);
+    if (!item && !anchor.owner && anchor.block!=null) {
+      // Older views stored only a local block offset. Use their saved pixel
+      // position only when it still belongs to this row.
+      const saved=stateRef.current.current?.view?.scrollTop;
+      const relative=saved-viewport.scrollTop-delta;
+      if (relative>=0 && relative<bounds.height) delta+=relative;
     }
+    if(Math.abs(delta)>.5)viewport.scrollTop+=delta;
+    alignedTop.current=viewport.scrollTop;
+    if (awaitingChild) return;
+    steadyAnchor.current=item ? anchor : captureReadingAnchor(viewport);
+    restoreAnchor.current=null;
+  }
+  function trackReading(atBottom:boolean) {
+    const viewport=scroll.current;
+    if (!viewport?.clientHeight) return false;
+    // Chromium can round scrollTop on zoom and emit scroll before ResizeObserver.
+    // That rounding and our own compensations must not start following or paging.
+    const unchanged=(top:number|null)=>top!==null && Math.abs(viewport.scrollTop-top)<1;
+    if (unchanged(alignedTop.current)) return false;
+    // Virtual rows may grow between a programmatic scroll and its scroll event.
+    if(!atBottom && !current?.has_newer && nearBottom.current && unchanged(lastFollowTop.current)) {
+      alignTail();return false;
+    }
+    restoreAnchor.current=null;
+    setFollowing(atBottom);
+    if(!atBottom) {
+      steadyAnchor.current=readingAnchor();
+      alignedTop.current=viewport.scrollTop;
+    }
+    return true;
   }
   useLayoutEffect(alignReading,[current,loading]);
   async function readDisplayPage(id:string, options:Record<string,unknown>) {
@@ -510,8 +531,12 @@ export function useWorkbenchController() {
   async function loadConversation(id: string, preserve = false, jump?:string) {
     const target = pendingReveal.current;
     const prior = stateRef.current.current;
-    const candidate = preserve && prior?.id===id && !nearBottom.current && !jump && !target ? readingAnchor() : null;
-    const anchored = candidate && prior?.message_positions?.[candidate.source || candidate.id]!=null ? candidate : null;
+    function visibleAnchor() {
+      if (!preserve || prior?.id!==id || nearBottom.current || jump || target) return null;
+      const candidate=readingAnchor();
+      return candidate && prior.message_positions?.[candidate.source || candidate.id]!=null ? candidate : null;
+    }
+    const anchored=visibleAnchor();
     const generation = ++loadGeneration.current;
     const location = target?.conversationId===id ? {} :
       jump && jump!=='latest' ? {around:jump} : anchored && (prior?.has_newer ||
@@ -528,9 +553,10 @@ export function useWorkbenchController() {
       value=await readDisplayPage(id,{around:saved.source || saved.id,restore_position:saved.position ?? 0});
       if (selectedId.current !== id || generation !== loadGeneration.current) return;
     }
-    if(jump==="latest"){setFollowing(true);steadyAnchor.current=null;}
+    if(jump==="latest")setFollowing(true);
     pages.current=[value];
-    restoreAnchor.current = jump && jump!=='latest' ? {id:jump,offset:0} : saved || anchored || null;
+    // The request identified a page. The user may have moved while it loaded.
+    restoreAnchor.current = jump && jump!=='latest' ? {id:jump,offset:0} : saved || visibleAnchor();
     const anchor=restoreAnchor.current;
     if(anchor && !jump && value.message_positions?.[anchor.source || anchor.id]==null && anchor.position!=null) {
       const nearest=Object.entries(value.message_positions || {}).sort((a,b)=>Math.abs(a[1]-anchor.position!)-Math.abs(b[1]-anchor.position!))[0];
@@ -580,6 +606,7 @@ export function useWorkbenchController() {
     host.set(host.sessionKey('events',id),[]);
     host.values.delete(host.sessionKey('messageProjection',id));
     pages.current=[];restoreAnchor.current=null;steadyAnchor.current=null;
+    alignedTop.current=null;lastFollowTop.current=null;
   }
   async function switchConversation(id: string, target?: TaskTarget, fromHistory = false, resolved=false, appSwitch=false) {
     if(id&&!resolved){

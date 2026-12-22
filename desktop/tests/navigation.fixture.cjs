@@ -1696,6 +1696,112 @@ async function checkSidebarRuns(){
   await until('!document.querySelector(' + JSON.stringify(heading) + ')');
 
 }
+async function checkReadingPosition(){
+  const {id}=await rpc('conversation.create');
+  const base64=await read("(()=>{const c=document.createElement('canvas');c.width=320;c.height=200;c.getContext('2d').fillRect(30,20,260,160);return c.toDataURL().split(',')[1]})()");
+  const image=await rpc('workspace.attach_data',{conversation_id:id,name:'示意图.png',base64});
+  const messages=[
+    {id:'image-question',role:'user',content:'请核对图片'},
+    {id:'intro',role:'assistant',content:'我先查看参考材料。'},
+    ...Array.from({length:15},(_,i)=>({id:'stage-'+i,role:'assistant',content:('第'+(i+1)+'部分，核对图片内容及说明。').repeat(24)})),
+    {id:'check',role:'assistant',reasoning_content:'核对图中信息。\n\n'.repeat(10),content:'这里是需要核对的图片。',
+      tool_calls:[{id:'view',function:{name:'view_image',arguments:'{}'}}]},
+    {id:'result',role:'tool',tool_call_id:'view',result_obj:{content_parts:[{type:'input_image',...image}]}},
+    {id:'conclusion',role:'assistant',content:'核对结果。'+'图片内容及说明。'.repeat(70)+'\n\n'+'进一步说明。\n\n'.repeat(60)},
+  ];
+  snapshots.set(id,{messages,render_messages:messages,has_messages:true,has_more:true,before:1,
+    message_positions:Object.fromEntries(messages.map((m,i)=>[m.id,i]))});
+  await rpc('conversation.rename',{conversation_id:id,title:'核对图片'});
+  const select=async()=>{
+    await until('[...document.querySelectorAll(".history-select > span")].some(el=>el.textContent==="核对图片")');
+    await clickText('.history-select > span','核对图片');
+    await until('!!document.querySelector("#message-conclusion")');
+  };
+  const frames=()=>read('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))))');
+  const locate=async (selector,offset=-6)=>{
+    await read("(()=>{const el=document.querySelector("+JSON.stringify(selector)+"),v=document.querySelector('.message-scroll');v.scrollTop+=el.getBoundingClientRect().top-v.getBoundingClientRect().top-("+offset+")})()");
+    await frames();
+  };
+  const expectPosition=async(selector,action,expected=-6)=>{
+    await frames();
+    const offset=await read("document.querySelector("+JSON.stringify(selector)+").getBoundingClientRect().top-document.querySelector('.message-scroll').getBoundingClientRect().top");
+    assert.ok(Math.abs(offset-expected)<=2,action+' moved '+selector+' to '+offset);
+  };
+  const stage='#message-check .stage-text p',tool='.viewed-images .process-tool',answer='#message-conclusion p';
+  const toggle=()=>read("document.querySelector('.viewed-images .process-tool').click()");
+  const size=window.getSize();
+  await select();
+  await read('document.querySelector(".process-summary").click()');
+  await until('!!document.querySelector(".viewed-images")');
+  await locate(stage);
+  const reads=displayReads;
+  await toggle();
+  await until('document.querySelector(".viewed-images img")?.naturalWidth===320');
+  await expectPosition(stage,'expand images');
+  await read('document.querySelector(".viewed-images .image-attachment-open").click()');
+  await until('document.querySelector(".chat-image-preview[open] img")?.naturalWidth===320');
+  window.setSize(900,710);
+  await until('innerWidth<=910');
+  await expectPosition(stage,'resize with preview open');
+  await read('document.querySelector(".chat-image-preview [aria-label=关闭预览]").click()');
+  await until('!document.querySelector(".chat-image-preview")');
+  await expectPosition(stage,'close preview');
+  await snap('reading-images','.message-scroll',0);
+  await toggle();
+  await expectPosition(stage,'collapse images');
+  await locate(tool);
+  await toggle();
+  await expectPosition(tool,'expand at tool heading');
+  await locate(stage);
+  await read('document.querySelector("#message-check .thinking summary").click()');
+  await until('!!document.querySelector("#message-check .thinking[open] p")');
+  await expectPosition(stage,'expand reasoning from the same message');
+  await locate('.viewed-images',2);
+  await read('document.querySelector("#message-check .thinking summary").click()');
+  await until('!document.querySelector("#message-check .thinking[open]")');
+  await expectPosition('.viewed-images','collapse reasoning above a gap between steps',2);
+  await locate(answer);
+  await toggle();
+  await expectPosition(answer,'collapse images above the answer');
+  const paragraph='#message-conclusion p:nth-child(2)';
+  await locate(paragraph);
+  window.webContents.setZoomFactor(1.25);
+  await expectPosition(paragraph,'rewrap preceding paragraph in the same block');
+  window.webContents.setZoomFactor(1);
+  await expectPosition(paragraph,'restore zoom');
+  assert.equal(displayReads,reads,'layout changes should not request history pages');
+  await locate(stage);
+  holdLatest=true;
+  messages[0]={...messages[0],content:'请核对图片和说明'};
+  window.webContents.send('cowork:events',[{event:'conversation_changed',conversation_id:id}]);
+  await wait(()=>typeof holdLatest==='function');
+  await locate(answer);
+  holdLatest();holdLatest=undefined;
+  await until('document.querySelector("#message-image-question").innerText.includes("图片和说明")');
+  await expectPosition(answer,'scroll during an in-flight refresh');
+  const switchAway=async()=>{
+    await clickText('.history-select > span','一百轮历史');
+    await until('!!document.querySelector("#message-100-a99")');
+  };
+  await switchAway();
+  await select();
+  await expectPosition(answer,'restore answer after switching conversations');
+  await switchAway();
+  const view=await rpc('view.get',{conversation_id:id});
+  // Before scoped anchors the same block number appeared in every stage.
+  snapshots.get(id).view={...view,readingAnchor:{id:'intro',source:'intro',position:1,block:0,offset:-6}};
+  await select();
+  await expectPosition(answer,'restore an ambiguous legacy block from its saved scroll position');
+  delete snapshots.get(id).view;
+  const beforeCollapse=displayReads;
+  await read('document.querySelector(".process-summary").click()');
+  await until('!document.querySelector(".process-timeline")');
+  await expectPosition(answer,'collapse entire process');
+  window.setSize(...size);
+  await expectPosition(answer,'restore original width');
+  assert.equal(displayReads,beforeCollapse,'programmatic alignment near the start must not trigger pagination');
+}
+
 async function checkLongHistory(){
   const chat=await rpc('conversation.create');
   const medium=await rpc('conversation.create');
@@ -1738,6 +1844,7 @@ for cid,n in zip(sys.argv[2:],(1000,100)):
   await rpc('conversation.rename',{conversation_id:medium.id,title:'一千轮历史'});
   await rpc('conversation.rename',{conversation_id:small.id,title:'一百轮历史'});
   await rpc('conversation.rename',{conversation_id:chat.id,title:'三千轮历史'});
+  await checkReadingPosition();
   await until('Array.from(document.querySelectorAll(".history-select")).some(el=>el.textContent.includes("三千轮历史"))');
   const start=Date.now();
   await read('Array.from(document.querySelectorAll(".history-select")).find(el=>el.textContent.includes("三千轮历史")).click()');

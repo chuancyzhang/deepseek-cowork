@@ -370,14 +370,18 @@ function SkillEditor({ item, onDirty, onError, confirm, back, saved }: Props & {
   </>;
 }
 function ComputerSetup({saved}: {saved: () => Promise<void>}) {
-  const [status, setStatus] = useState<{enabled:boolean; ready:boolean; version:string}>();
+  const [status, setStatus] = useState<{enabled:boolean; ready:boolean; version:string; platform:string; winapp:string; system_input:boolean}>();
+  const [permissions, setPermissions] = useState<{application:string; accessibility:boolean; screenRecording:boolean}>();
   const [busy, setBusy] = useState(false), [failure, setFailure] = useState(''), [job, setJob] = useState<any>(null);
   const refresh = useCallback(async () => {setStatus(await rpc('skills.computer_status')); setFailure('');}, []);
   useEffect(() => {void refresh().catch(error => setFailure(error.message));}, [refresh]);
-  async function change(enabled?:boolean) {
+  async function change(enabled?:boolean, settings?:{system_input?:boolean; permission?:string}) {
     setBusy(true); setFailure('');
     try {
-      if (enabled === undefined) await operation('skills.computer_prepare', {}, setJob);
+      if (settings) {
+        const result = await rpc('skills.computer_settings', settings);
+        if (settings.system_input === undefined) setPermissions(result);
+      } else if (enabled === undefined) await operation('skills.computer_prepare', {}, setJob);
       else await rpc('skills.enable', {name:'computer-use', enabled});
       await refresh();
       if (enabled !== undefined) await saved();
@@ -385,17 +389,33 @@ function ComputerSetup({saved}: {saved: () => Promise<void>}) {
     finally {setBusy(false); setJob(null);}
   }
   return <section className="settings-section">
-    <div className="section-heading"><h3>Windows 桌面</h3>
+    <div className="section-heading"><h3>{status?.platform === 'macos' ? 'macOS' : 'Windows'} 桌面</h3>
       <label className="check-line"><input type="checkbox" checked={Boolean(status?.enabled)}
         disabled={busy || !status} onChange={e => void change(e.target.checked)}/>启用电脑操作</label>
     </div>
-    {status ? <p role="status">WinApp CLI {status.version} {status.ready ? '已就绪' : '尚未就绪，请先下载并校验组件。'}</p>
+    {status ? <p role="status">DSH CUA {status.version}{status.winapp && ' · WinApp CLI ' + status.winapp}
+      {status.ready ? ' 已就绪' : ' 尚未就绪，请先下载并校验组件。'}</p>
       : !failure && <p role="status">正在检查电脑操作组件…</p>}
     {status && !status.ready && <button className="primary" disabled={busy} onClick={() => void change()}>
       <Download size={16}/>准备或修复组件</button>}
     <JobProgress job={job}/>
+    {status?.platform === 'macos' && status.ready && <>
+      <p>请在系统设置的“隐私与安全性”中允许辅助功能。查看截图或预览还需要屏幕录制权限。</p>
+      <div className="button-row">
+        <button className="secondary" disabled={busy} onClick={() => void change(undefined,{})}>检查权限</button>
+        {(['accessibility','screenRecording'] as const).map(key => <button className="secondary" key={key}
+          disabled={busy || permissions?.[key]} onClick={() => void change(undefined,{permission:key})}>
+          {key === 'accessibility' ? '辅助功能' : '屏幕录制'}{permissions?.[key] ? '已允许' : '设置'}</button>)}
+      </div>
+      {permissions && <p style={{overflowWrap:'anywhere',userSelect:'text'}}>需要授权的应用为 {permissions.application}</p>}
+    </>}
+    {status && <div className="button-row" style={{marginTop:18}}>
+      <label className="check-line"><input type="checkbox" disabled={busy} checked={status.system_input}
+        onChange={e => void change(undefined,{system_input:e.target.checked})}/>允许使用系统鼠标和键盘</label>
+    </div>}
+    <p>优先在后台操作。开启系统键鼠后，AI 可使用前台输入，可能影响你正在做的事。</p>
     {failure && <ErrorState message={failure} retry={() => void refresh().catch(error => setFailure(error.message))}/>}
-    <p>打开目标软件，在聊天里选用“电脑操作”，说明窗口名称和要完成的操作。任务期间可在聊天顶部接管电脑，处理完再交还。</p>
+    <p>在聊天里选用“电脑操作”，说出应用名称和任务。可在聊天顶部查看实时预览、接管电脑或交还控制权。</p>
     <p>默认读取控件文字。需要看图时，目标窗口截图会保存在当前会话中并发送给支持图片的模型。</p>
   </section>;
 }

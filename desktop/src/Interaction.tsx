@@ -13,7 +13,7 @@ type Draft = {answers: Record<string, string>; text: string; selections: string[
 type InteractionProps = {
   request: {
     request_id: string; kind: string; message?: string; title?: string; options?: Option[];
-    questions?: Question[]; allow_free_text?: boolean; metadata?: {purpose?: string};
+    questions?: Question[]; allow_free_text?: boolean; metadata?: {purpose?: string; desktop_app?: string};
   };
   outcome?: {status?: string; answered?: boolean; approved?: boolean; response?: Response; value?: Response};
   conversationId: string;
@@ -38,6 +38,8 @@ export default function Interaction({ request, outcome, conversationId, active, 
   const key = `cowork-questionnaire:${conversationId}:${request.request_id}`;
   const questionnaire = request.kind === 'questionnaire';
   const approval = request.kind === 'approval';
+  const app = request.metadata?.desktop_app;
+  const [appRequest, setAppRequest] = useState('');
   const questions = request.questions || [];
   const single = questionnaire && questions.length === 1;
   const title = (single ? questions[0].question : request.title) || (approval ? '需要你的确认' : '补充一些信息');
@@ -101,7 +103,9 @@ export default function Interaction({ request, outcome, conversationId, active, 
     setFailure('');
     try {
       const result = await window.cowork.call<Receipt | {result: Receipt}>('interaction.respond', {
-        conversation_id: conversationId, request_id: request.request_id, value,
+        conversation_id: conversationId, request_id: request.request_id,
+        value: approval && app && value === true && appRequest === request.request_id
+          ? {request_id: request.request_id, approved:true, selected_options:['allow_app_for_run']} : value,
       });
       const accepted = 'result' in result ? result.result : result;
       if (!accepted.resolved) throw new Error(accepted.reason === 'ended'
@@ -162,7 +166,9 @@ export default function Interaction({ request, outcome, conversationId, active, 
     let summary = '已提交回答';
     if (!submitted) summary = outcome?.status === 'timeout' ? '请求已超时 · 回答未提交' : '请求已结束 · 回答未提交';
     else if (questionnaire && count) summary = `已提交 ${count} 项回答`;
-    else if (approval && approved !== undefined) summary = approved ? '已允许这次操作' : '已拒绝这次操作';
+    else if (approval && approved !== undefined) summary = approved
+      ? app && answered?.selected_options?.includes('allow_app_for_run') ? '已允许本任务读取和填写 ' + app : '已允许这次操作'
+      : '已拒绝这次操作';
     const savedDraftAnswer = request.kind === 'multi_choice'
       ? optionLabels({selected_options: draft.selections}, request.options) : optionLabel(draft.text, request.options);
 
@@ -194,9 +200,15 @@ export default function Interaction({ request, outcome, conversationId, active, 
   return <section className={approval ? 'interaction' : 'interaction questionnaire'} data-notice-request={request.request_id} aria-label={title} ref={card}>
     <div className="interaction-title">{title}</div>
     {context && <p>{context}</p>}
+    {approval && app && <label className="check-line">
+      <input type="checkbox" disabled={busy} checked={appRequest === request.request_id}
+        onChange={e => setAppRequest(e.target.checked ? request.request_id : '')}/>
+      本次任务允许读取和填写 {app} 的文本控件，截图和点击仍单独确认
+    </label>}
     {approval ? <div className="button-row">
       <button disabled={busy} className="secondary" onClick={() => void respond(false)}>拒绝</button>
-      <button disabled={busy} className="primary" onClick={() => void respond(true)}>允许这次操作</button>
+      <button disabled={busy} className="primary" onClick={() => void respond(true)}>
+        {app && appRequest === request.request_id ? '允许本任务读取和填写' : '允许这次操作'}</button>
     </div> : <>
       {(!single || rows[0].options.length > 0) && <div className="questionnaire-scroll">
         {questionnaire ? rows.map((row, index) => {

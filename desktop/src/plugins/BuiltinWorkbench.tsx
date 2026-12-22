@@ -51,27 +51,7 @@ import {useWorkbench} from '../host/Host';
 import {resolveTaskNotice} from '../host/taskNotices';
 import {useHostField, useSessionField} from '../host/context';
 import {ProjectPage} from './ProjectPage';
-
-function DesktopControl({cid, run, error}: {cid:string; run:string; error:(message:string)=>void}) {
-  const [human, setHuman] = useState(false), [busy, setBusy] = useState(true);
-  const control = useCallback((command:string) =>
-    call<{human:boolean}>('skills.computer_control', {conversation_id:cid, run_id:run, command}), [cid, run]);
-  useEffect(() => {
-    let alive = true;
-    void control('status').then(result => {if (alive) setHuman(result.human);})
-      .catch(reason => {if (alive) error(reason.message);}).finally(() => {if (alive) setBusy(false);});
-    return () => {alive = false;};
-  }, [control]);
-  async function toggle() {
-    setBusy(true);
-    try {setHuman((await control(human ? 'return' : 'take')).human);}
-    catch (reason) {error((reason as Error).message);}
-    finally {setBusy(false);}
-  }
-  return <button className="toolbar-button" disabled={busy} onClick={() => void toggle()}
-    title={human ? '电脑操作已暂停，交还后 AI 将重新观察窗口' : '暂停当前任务并接管电脑'}>
-    {human ? '交还电脑' : '接管电脑'}</button>;
-}
+import DesktopControl from './DesktopControl';
 
 export default function BuiltinWorkbench({embedded=false}:{embedded?:boolean}) {
   const account=useEnterpriseAccount();

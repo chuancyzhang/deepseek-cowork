@@ -92,6 +92,7 @@ module.exports = [
   "skills.computer_status",
   "skills.computer_prepare",
   "skills.computer_control",
+  "skills.computer_settings",
   "skills.delete",
   "skills.enable",
   "skills.export",

@@ -350,6 +350,19 @@ class ConfigManager:
     def set_god_mode(self, enabled: bool):
         self._set_config_value("god_mode", bool(enabled))
 
+    def set_computer_system_input(self, enabled: bool):
+        key = "computer_system_input"
+        previous = self.config.get(key)
+        self.config[key] = enabled is True
+        try:
+            self._write_config_or_raise()
+        except Exception:
+            if previous is None:
+                self.config.pop(key, None)
+            else:
+                self.config[key] = previous
+            raise
+
     def get_chat_history_dir(self):
         default_dir = os.path.join(self.data_dir, 'chat_history')
         return self.config.get("chat_history_dir", default_dir)

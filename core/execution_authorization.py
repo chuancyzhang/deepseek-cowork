@@ -244,6 +244,7 @@ class PreparedAction:
     state: tuple
     free_write: bool
     summary: str = ""
+    desktop_scope: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -299,16 +300,24 @@ def prepare_action(name, args, handler, context, authorization, *, preparation=N
     payload = {"tool": name, "arguments": args, "cwd": cwd, "targets": targets,
                "runtime": runtime, "preparation": preparation, "scripts": script_states}
     summary = ""
+    scope = None
     if (name in {"computer_windows", "computer_observe", "computer_action"}
             and implementation == os.path.normcase(os.path.realpath(os.path.join(_ROOT, "ai_skills", "computer-use", "impl.py")))):
-        from .computer_use_backend import approval_summary
+        from .computer_use_backend import app_scope, approval_summary, get_session
         summary = approval_summary(authorization, name, args)
+        scope = app_scope(authorization, name, args)
+        session = get_session(authorization)
+        payload["desktop_revision"] = session.revision
+        if scope:
+            payload["application"] = scope
+            if scope in session.grants:
+                kind = "control"
         payload["desktop_action"] = summary
     fingerprint = hashlib.sha256((json.dumps(payload, ensure_ascii=False, sort_keys=True) + repr(state)).encode("utf-8")).hexdigest()
     details = json.dumps({**payload, "scripts": [path for path, _state in script_states]}, ensure_ascii=False, sort_keys=True, indent=2)
     free_write = bool(targets) and all(_inside(authorization.artifact_root, path) for path in targets)
     # Moving/deleting has existing product confirmations, retained even for artifacts.
-    return PreparedAction(name, kind, fingerprint, details, targets, state, free_write, summary)
+    return PreparedAction(name, kind, fingerprint, details, targets, state, free_write, summary, scope)
 
 
 def decide(action, *, needs_preparation=False):
@@ -373,6 +382,7 @@ def invoke(name, args, handler, context, execute, *, preparation=None):
                 authorization.session_id, "approval", decision.reason,
                 title="允许本次执行？", source_tool=name, timeout_seconds=120,
                 metadata={"execution_permission": True, "run_id": authorization.run_id,
+                          **({"desktop_app": action.desktop_scope[2]} if action.desktop_scope else {}),
                           "tool_call_id": call_id, "fingerprint": action.fingerprint,
                           "details": action.details,
                           "scope": "仅授权列出的这一次文件操作。" if action.kind == "file" and not extra.get("requires_install") else "批准的是本次完整执行及其可能产生的影响；当前没有系统级隔离。"},
@@ -394,6 +404,9 @@ def invoke(name, args, handler, context, execute, *, preparation=None):
                 event("invalidated")
                 raise
             granted = True
+            if action.desktop_scope and response.get("selected_options") == ["allow_app_for_run"]:
+                from .computer_use_backend import get_session
+                get_session(authorization).grants.add(action.desktop_scope)
         authorization.check()
         start = context.get("authorization_started")
         if callable(context.get("abort_check")) and context["abort_check"]():

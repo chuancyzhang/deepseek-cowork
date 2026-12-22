@@ -3,7 +3,6 @@ import platform
 import sys
 
 _WINDOWS_ONLY_SKILLS = {
-    "computer-use": "电脑操作需要 Windows 桌面。",
     "browser-automation": "此平台首版仅支持应用内浏览器，暂不接管外部浏览器。",
     "wecom-unified": "此平台首版暂不提供企业微信办公套件；机器人消息渠道独立配置。",
 }
@@ -26,7 +25,18 @@ def desktop_target(system=None, machine=None):
 
 
 def skill_unavailable_reason(name):
+    if name == "computer-use" and not is_windows():
+        if (sys.platform == "darwin" and platform.machine().lower() in {"arm64", "aarch64"}
+                and int(platform.mac_ver()[0].split(".")[0] or 0) >= 14):
+            return ""
+        return "电脑操作需要 Windows 或运行 macOS 14 及以上版本的 Apple Silicon Mac。"
     return "" if is_windows() else _WINDOWS_ONLY_SKILLS.get(str(name or ""), "")
+
+
+def require_desktop_control():
+    reason = skill_unavailable_reason("computer-use")
+    if reason:
+        raise RuntimeError(reason)
 
 
 def require_windows_capability(label):

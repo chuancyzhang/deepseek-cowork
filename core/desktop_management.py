@@ -33,7 +33,7 @@ class Management:
         "jobs.list", "jobs.get", "jobs.cancel", "skills.inventory", "skills.get", "skills.enable",
         "skills.configure", "skills.read", "skills.write", "skills.import", "skills.export", "skills.delete",
         "skills.browser_status", "skills.browser_action",
-        "skills.computer_status", "skills.computer_prepare", "skills.computer_control",
+        "skills.computer_status", "skills.computer_prepare", "skills.computer_control", "skills.computer_settings",
         "mcp.list", "mcp.parse", "mcp.save", "mcp.delete", "mcp.test", "experts.list", "experts.save", "experts.delete",
         "favorites.list", "favorites.save", "favorites.delete", "favorites.history", "favorites.run", "favorites.reuse",
         "favorites.from_answer",
@@ -143,10 +143,17 @@ class Management:
         if method.startswith("jobs."):
             return self.s.jobs.list(query=p.get("query", ""), status=p.get("status", ""), before=p.get("before", ""), limit=p.get("limit", 100)) if action == "list" else getattr(self.s.jobs, action)(str(p["id"]))
         if method.startswith("skills."):
-            if action in {"computer_status", "computer_prepare"}:
+            if action in {"computer_status", "computer_prepare", "computer_settings"}:
                 from core import computer_use_component
                 if action == "computer_status":
-                    return {**computer_use_component.status(), "enabled": self.config.is_skill_enabled("computer-use", False)}
+                    return {**computer_use_component.status(), "enabled": self.config.is_skill_enabled("computer-use", False),
+                            "system_input":self.config.get("computer_system_input") is True}
+                if action == "computer_settings":
+                    if type(p.get("system_input")) is bool:
+                        self.config.set_computer_system_input(p["system_input"])
+                        return {"system_input": self.config.get("computer_system_input")}
+                    from .computer_use_native import mac_permissions
+                    return mac_permissions(p.get("permission"))
                 return self.s.jobs.submit("准备电脑操作组件", computer_use_component.prepare)
             if action in {"browser_status", "browser_action"}:
                 return self.browser_component(action, p)
@@ -416,7 +423,7 @@ class Management:
         from .computer_use_backend import get_session
         cid, run = p.get("conversation_id"), p.get("run_id")
         command = p.get("command", "status")
-        if not cid or not run or command not in {"status", "take", "return"}:
+        if not cid or not run or command not in {"status", "take", "return", "preview", "revoke", "resolve"}:
             raise ValueError("请指定当前电脑操作任务。")
         state = self.s.state
         with state.lock:
@@ -429,7 +436,7 @@ class Management:
                     or not (auth._computer_state or worker.skill_manager.get_tools_for_skill("computer-use"))):
                 raise ValueError("当前任务尚未开始操作电脑。")
             session = get_session(auth)
-            if command != "status":
+            if command in {"take", "return"}:
                 session.transfer(command == "take")
                 if session.human:
                     worker.pause()
@@ -440,7 +447,22 @@ class Management:
             # Wait outside the coordinator lock for an interrupted native call.
             with session.serial:
                 pass
-        return {"human": session.human}
+        if command in {"revoke", "resolve"}:
+            with session.serial:
+                if session.closed:
+                    raise ValueError("电脑操作任务已结束。")
+                if command == "revoke":
+                    session.grants.clear()
+                    log.info("computer.grants_revoked session=%s run=%s", cid, run)
+                else:
+                    if not session.human or not session.pending or p.get("receipt_id") != session.pending["receipt_id"]:
+                        raise ValueError("请先接管并核实当前待确认操作。")
+                    log.info("computer.resolved_by_user run=%s receipt=%s", run, p["receipt_id"])
+                    session.pending = session.observation = None
+                    session.before.clear()
+        preview = session.preview() if command == "preview" else None
+        return {"human":session.human, "preview":preview, "activity":session.activity,
+                "pending":session.receipt(), "grants":sorted({key[2] for key in session.grants.copy()})}
 
     def browser_component(self, action, p):
         from core import browser_skill_component as component

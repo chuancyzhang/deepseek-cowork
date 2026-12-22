@@ -6,47 +6,66 @@
   "capability_group": "optional-plugin",
   "source_type": "bundled_plugin",
   "default_enabled": false,
-  "description": "Inspect, operate and verify open native Windows desktop applications through UI Automation and optional window screenshots.",
-  "description_cn": "读取并操作已打开的 Windows 桌面软件，可填写表单、点击控件、检查结果。鼠标和键盘操作会占用前台。",
+  "description": "Discover, launch, inspect and operate Windows or macOS apps. Prefer background controls and verify effects.",
+  "description_cn": "查找、启动和操作 Windows 或 macOS 应用。支持后台填表、窗口截图和结果核实。",
   "presentation": {
     "category": "search_browse",
     "short_name": "电脑操作",
-    "summary": "在 Windows 客户端中读取内容、填写表单和点击控件。首次使用请打开详情准备组件。",
-    "examples": ["查询 ERP 客户端报表", "检查桌面软件界面", "在记事本输入文字"],
-    "access_note": "可读取窗口内容并操作真实应用。需要看图时会将目标窗口截图保存到当前会话并提供给模型。"
+    "summary": "在 Windows 或 Apple Silicon Mac 上查询、批量填表和操作桌面软件。首次使用请准备组件。",
+    "examples": ["查询 ERP 客户端报表", "填写客户资料，停在提交前", "启动计算器并核对结果"],
+    "access_note": "可读取窗口内容并操作真实应用。模型按需获取的窗口截图会保存到会话并发送给模型。"
   },
-  "tags": ["Windows", "desktop", "UI Automation", "电脑操作", "桌面自动化", "客户端"],
-  "triggers": ["操作电脑", "桌面软件", "操作窗口", "点击按钮", "Windows 应用", "桌面客户端", "computer use", "desktop automation"],
+  "tags": ["Windows", "macOS", "desktop", "UI Automation", "电脑操作", "桌面自动化", "客户端"],
+  "triggers": ["操作电脑", "桌面软件", "操作窗口", "点击按钮", "Windows 应用", "Mac 应用", "桌面客户端", "computer use", "desktop automation"],
   "anti_triggers": ["web search", "网页搜索"],
   "tool_refs": ["computer_windows", "computer_observe", "computer_action"],
   "tools": [
     {
-      "name": "computer_windows", "description": "List open Windows app windows. Filter by title or process substring. Use returned window_id only. Replaces prior window ids and observations.",
-      "search_hint": "电脑操作 操作电脑 桌面自动化 桌面软件 桌面客户端 操作窗口 查找窗口 记事本 计算器 ERP desktop automation Windows UI Automation computer use",
-      "requires_workspace": false, "read_only": false,
-      "parameters": {"type":"object","additionalProperties":false,"properties":{"query":{"type":"string","description":"Target app or window title substring. Prefer a narrow filter."}}}
-    },
-    {
-      "name": "computer_observe", "description": "Inspect a specific window and its UI elements. Text by default. Request a window screenshot only for visual tasks with an image-capable model. Only the latest observation_id is usable.",
-      "search_hint": "电脑操作 操作电脑 桌面自动化 桌面软件 桌面客户端 操作窗口 读取控件 窗口截图 记事本 计算器 ERP desktop automation Windows UI Automation computer use",
-      "requires_workspace": false, "read_only": false,
-      "parameters": {"type":"object","additionalProperties":false,"required":["window_id"],"properties":{
-        "window_id":{"type":"string"}, "query":{"type":"string","description":"Optional element text/type filter."},
-        "offset":{"type":"integer","minimum":0}, "include_screenshot":{"type":"boolean"}
+      "name":"computer_windows",
+      "description":"Find open windows by title or process name. For installed apps use scope=apps and a name. Invalidates prior IDs. After launch find windows again.",
+      "search_hint":"电脑操作 操作电脑 查找启动应用 桌面软件 操作窗口 记事本 计算器 ERP desktop Windows macOS computer use",
+      "requires_workspace":false, "read_only":false,
+      "parameters":{"type":"object","additionalProperties":false,"properties":{
+        "query":{"type":"string","description":"Prefer a narrow name filter, no paths or commands."},
+        "scope":{"type":"string","enum":["windows","apps"]}
       }}
     },
     {
-      "name": "computer_action", "description": "Apply ONE action to the latest observation and return fresh UI state. Use invoke for buttons, set_value for editable fields, focus to activate the window or element. Mouse and keys need foreground. Never replay uncertain input.",
-      "search_hint": "电脑操作 操作电脑 桌面自动化 桌面软件 桌面客户端 操作窗口 点击按钮 键盘 记事本 计算器 ERP desktop automation Windows UI Automation computer use",
-      "requires_workspace": false, "read_only": false, "destructive": true,
-      "parameters": {"type":"object","additionalProperties":false,"required":["window_id","observation_id","action"],"properties":{
-        "window_id":{"type":"string"},"observation_id":{"type":"string"},
-        "action":{"type":"string","enum":["invoke","select","toggle","expand","collapse","set_value","focus","type","key","scroll","click","right_click","double_click","click_at","drag"]},
-        "element_id":{"type":"string","description":"Required except for click_at, drag, key and window focus. Use a current e-id."},
-        "text":{"type":"string","description":"set_value replaces text. type inserts literal text in the focused element."},
-        "key":{"type":"string","description":"One application shortcut or key, e.g. ctrl+s, enter."},
+      "name":"computer_observe",
+      "description":"Read controls as text first. Never request images when screenshot_available is false. Only current IDs work. Actions already return refreshed controls. Reobserve if data is missing or stale. Resolve unknown results only with decisive new evidence.",
+      "search_hint":"电脑操作 操作电脑 桌面软件 操作窗口 读取控件 等待 核实 窗口截图 记事本 计算器 ERP desktop Windows macOS computer use",
+      "requires_workspace":false, "read_only":false,
+      "parameters":{"type":"object","additionalProperties":false,"required":["window_id"],"properties":{
+        "window_id":{"type":"string"}, "query":{"type":"string"}, "offset":{"type":"integer","minimum":0},
+        "show_diff":{"type":"boolean","description":"Prefer changes since the last observation of this window."},
+        "include_screenshot":{"type":"boolean","description":"Only when imagery is needed and the model supports it."},
+        "wait_for":{"type":"object","additionalProperties":false,"required":["text"],"properties":{
+          "text":{"type":"string"},"state":{"type":"string","enum":["present","gone"]},"timeout_ms":{"type":"integer","minimum":100,"maximum":10000}
+        }},
+        "receipt_id":{"type":"string"},"resolution":{"type":"string","enum":["applied","not_applied"]},
+        "evidence":{"type":"string","description":"Exact visible text confirming the outcome. If uncertain ask the user to take control."}
+      }}
+    },
+    {
+      "name":"computer_action",
+      "description":"Use the exact window_id AND observation_id from the latest result. Launch uses app_id instead of window_id with a catalog observation_id. Background by default. Use fill for multiple fields. It reads back and verifies each value. For a delayed query use invoke with wait_for in this same call. Never replay uncertain input.",
+      "search_hint":"电脑操作 操作电脑 桌面软件 桌面客户端 操作窗口 启动应用 批量填表 点击按钮 记事本 计算器 ERP desktop Windows macOS computer use",
+      "requires_workspace":false,"read_only":false,"destructive":true,
+      "parameters":{"type":"object","additionalProperties":false,"required":["action","observation_id"],"properties":{
+        "app_id":{"type":"string"}, "window_id":{"type":"string","description":"Required for all actions except launch."}, "observation_id":{"type":"string"},
+        "action":{"type":"string","enum":["launch","show","invoke","select","toggle","expand","collapse","set_value","fill","focus","type","key","scroll","click","right_click","double_click","click_at","drag"]},
+        "element_id":{"type":"string","description":"A fresh e-id for a control action. Omit for window focus, show, fill and coordinate actions."},
+        "text":{"type":"string","description":"set_value replaces a field. type inserts at verified focus. For type, Windows requires system input, Mac uses background."},
+        "fields":{"type":"array","minItems":1,"maxItems":12,"description":"Only for fill. Text fields only, no submit. Verified sequentially.","items":{
+          "type":"object","additionalProperties":false,"required":["element_id","text"],"properties":{"element_id":{"type":"string"},"text":{"type":"string"}}
+        }},
+        "wait_for":{"type":"object","additionalProperties":false,"description":"Wait for the expected text after dispatch. No repeated action.","required":["text"],"properties":{
+          "text":{"type":"string"},"state":{"type":"string","enum":["present","gone"]},"timeout_ms":{"type":"integer","minimum":100,"maximum":10000}
+        }},
+        "input_mode":{"type":"string","enum":["background","system"],"description":"Pointer and keyboard only. System requires user settings and foreground. Do not change routes on uncertain results."},
+        "key":{"type":"string","description":"One shortcut or key, e.g. ctrl+s, command+s, enter."},
         "direction":{"type":"string","enum":["up","down","left","right"]},
-        "x":{"type":"integer","description":"click_at or drag start in the latest screenshot pixels."},
+        "x":{"type":"integer","description":"Position in the latest screenshot pixels."},
         "y":{"type":"integer"},"to_x":{"type":"integer"},"to_y":{"type":"integer"}
       }}
     }

@@ -1,4 +1,6 @@
 import type {HostStore} from './host/store';
+import {conversationAt} from './host/conversations';
+import {isActive} from './runtime';
 import {emptyWorkspace, type WorkspaceView} from './Workspace';
 
 export type SideTab = {id:string; title:string; sourceId?:string; answerId?:string; created?:boolean; closed?:boolean};
@@ -21,5 +23,8 @@ export function showSideTab(host:HostStore, owner:string, tab:SideTab) {
 }
 
 export function newSideTab(host:HostStore, owner:string, answerId?:string) {
-  showSideTab(host,owner,{id:crypto.randomUUID().replaceAll('-',''),sourceId:owner,answerId,title:'新侧边聊天'});
+  const chat=conversationAt(host,owner);
+  const firstRun=!answerId && chat?.run && isActive(chat.run.status) && !chat.has_more && !chat.has_newer
+    && chat.messages?.find(m=>m.role==='user')?.id===chat.run.message_id;
+  showSideTab(host,owner,{id:crypto.randomUUID().replaceAll('-',''),sourceId:firstRun?undefined:owner,answerId,title:'新侧边聊天'});
 }

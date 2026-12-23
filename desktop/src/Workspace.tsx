@@ -238,6 +238,7 @@ export default function Workspace(props: Props) {
       <div className="workspace-content" hidden={expanded && value.selected === 'conversation'}>
         {loadError && <div className="inline-error" role="alert">{loadError}<button onClick={() => {setSideRetry(n=>n+1);void refresh()}}>重试</button></div>}
         {sideTab ? <SideChat key={sideTab.id} owner={conversation} tab={sideTab} controls={props.sideControls} openFile={props.openFile} confirm={props.confirm} error={error}
+          onMain={()=>{if(expanded)change({selected:'conversation'});else props.sideControls.focusMain()}}
           onTask={(id,agent,callId,runId)=>change({selected:'side-detail',sideDetail:{id,title:sideTab?.title,section:agent?'agents':'calls',callId,runId}})}
           onReview={id=>openSideReview(sideTab.id,id)}/>
           : value.selected==='side-detail'&&value.sideDetail ? <SideTask key={value.sideDetail.id+value.sideDetail.section} detail={value.sideDetail} error={error} openFile={props.openFile}/>

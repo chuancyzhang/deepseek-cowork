@@ -167,6 +167,8 @@ def trusted_kind(name, handler):
         return "read"
     if name == "team_resource" and source == os.path.normcase(os.path.realpath(os.path.join(_ROOT, "core", "team_resources.py"))):
         return "read"
+    if name == "conversation_communicate" and source == os.path.normcase(os.path.realpath(os.path.join(_ROOT, "core", "conversation_communication.py"))):
+        return "control"
     if name in {"history_search", "history_read"} and source == os.path.normcase(os.path.realpath(os.path.join(_ROOT, "core", "long_context.py"))):
         return "read"
     if name == "media_task" and source == os.path.normcase(os.path.realpath(os.path.join(_ROOT, "core", "multimedia", "runtime.py"))):

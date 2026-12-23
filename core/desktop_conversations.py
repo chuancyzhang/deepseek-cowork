@@ -242,13 +242,15 @@ class ConversationActions:
             retain_branch_text_history(messages)
             meta["side_snapshot"] = {"title": source["title"], "message_id": answer,
                 "captured_at": int(time.time()), "count": len(messages), "excerpt": str(messages[-1].get("content") or "")[:400],
-                "turn": sum(m["role"] == "user" and not (m.get("meta") or {}).get("same_turn_guidance") for m in messages)}
+                "turn": sum(m["role"] == "user" and not (m.get("meta") or {}).get("same_turn_guidance")
+                            and not (m.get("meta") or {}).get("communication") for m in messages)}
         for key in ("workspace_dir", "workspace_path", "workspace_roots", "workspace_source", "selected_model_id", "selected_skill_names"):
             if key in owner:
                 meta[key] = copy.deepcopy(owner[key])
         meta.setdefault("workspace_dir", str(self.service.workspace(owner_id)))
         meta.update(owner_conversation_id=owner_id, sidebar_visibility="workspace_only", desktop=True)
         self.storage.create_branch_conversation(draft, messages, title=str(params.get("title") or "侧边聊天")[:60], meta=meta)
+        self.service.communication.bind(owner_id)
         log.info("side_conversation_created owner=%s session=%s source=%s", owner_id, draft, source_id)
         self.service.publish({"event":"conversation_changed","conversation_id":owner_id})
         return {"id": draft}
@@ -278,6 +280,8 @@ class ConversationActions:
                     if action == "delete":
                         meta["deleted_at"] = int(time.time())
                 db.execute("UPDATE conversations SET meta=? WHERE id=?", (json.dumps(meta, ensure_ascii=False),row["id"]))
+        if action != "restore":
+            self.service.communication.detach(cid)
         self.service.publish({"event":"conversation_list_changed","conversation_id":cid})
         return {"saved":True,"meta":self.storage.get_conversation_meta(cid)}
 
@@ -629,15 +633,19 @@ class ConversationActions:
                     raise ValueError("找不到这条消息，请重新打开对话。")
                 from core.conversation_actions import regeneration_source
                 source = regeneration_source(messages, p["message_id"]) if messages[index]["role"] == "assistant" else messages[index]
+                if (source.get("meta") or {}).get("communication"):
+                    raise ValueError("协作消息不能作为用户提问修改或重新生成。请直接发送新要求。")
                 return {**guard, "message": messages[index], "downstream": len(messages) - index - 1,
                         "source_user": source, "rewrite_message_id": source["id"],
-                        "downstream_users": sum(message["role"] == "user" for message in messages[index + 1:])}
+                        "downstream_users": sum(m["role"] == "user" and not (m.get("meta") or {}).get("communication")
+                                                for m in messages[index + 1:])}
         if method in {"history.edit", "history.delete"}:
             record, messages, guard = self.guard(cid)
             if guard != p.get("guard"):
                 raise ValueError("对话已发生变化，请重新核对修改范围。当前编辑内容仍保留。")
             index = next((index for index, message in enumerate(messages) if message["id"] == p["message_id"]), -1)
-            if index < 0 or messages[index]["role"] != "user" or (messages[index].get("meta") or {}).get("hidden") or (messages[index].get("meta") or {}).get("same_turn_guidance"):
+            if index < 0 or messages[index]["role"] != "user" or any(
+                    (messages[index].get("meta") or {}).get(k) for k in ("hidden", "same_turn_guidance", "communication")):
                 raise ValueError("请选择一条用户消息。")
             revised = copy.deepcopy(messages[:index])
             if method == "history.edit":
@@ -866,7 +874,7 @@ class ConversationRuntime:
     def closing(self):
         return self.state.update_preparing or self.state.shutdown_requested
 
-    def dispatch(self, method, p):
+    def dispatch(self, method, p, *, communication=None):
         cid = str(p.get("conversation_id") or "")
         if method == "conversation.create":
             cid = uuid.uuid4().hex
@@ -936,6 +944,7 @@ class ConversationRuntime:
                         '$.sidebar_visibility','visible') WHERE id=?""", (cid,))
                 else:
                     self.storage.include_in_sidebar(db, cid)
+            self.conversations.service.communication.detach(cid)
             self.publish({"event": "conversation_changed", "conversation_id": cid})
             return {"saved": True}
         if method == "conversation.rename":
@@ -1039,11 +1048,13 @@ class ConversationRuntime:
                 paths.append(path if path in prior_attachments else str(self.checked_file(cid, path)))
             from core.desktop_submission import media_image_inputs
             media_images = media_image_inputs(self.config)
-            message = user_payload(text, paths, workspace=self.workspace(cid), supports_vision=profile.get("supports_vision", False), media_images=media_images,
+            # Peer text is already labelled by the runtime. Never infer attachments
+            # from it, re-submit saved references or attribute it to a human.
+            message = communication or user_payload(text, paths, workspace=self.workspace(cid), supports_vision=profile.get("supports_vision", False), media_images=media_images,
                 keep_audio_local=protected_audio,
                 references=preferences.get("conversation_refs", []), branch_file_map=record["meta"].get("branch_file_map"))
             from core.enterprise_client import submission
-            question = submission(profile, text)
+            question = None if communication else submission(profile, text)
             message_meta = {**(message.get("meta") or {})}
             if team_refs:
                 message_meta["team_assets"] = team_refs
@@ -1131,7 +1142,7 @@ class ConversationRuntime:
             team_refs = submission_assets(self, cid, attachments)
             if team_refs:
                 text += "\n本次补充引用了项目资料，请用 team_resource 读取指定版本。\n" + json.dumps(team_refs, ensure_ascii=False)
-            built = user_payload(text, [str(self.checked_file(cid, item["path"])) for item in attachments if not item.get("team")],
+            built = communication or user_payload(text, [str(self.checked_file(cid, item["path"])) for item in attachments if not item.get("team")],
                 workspace=self.workspace(cid), supports_vision=profile.get("supports_vision", False),
                 media_images=bool(accepted.get("multimedia_images")),
                 keep_audio_local=bool(preferences.get("keep_audio_local")))
@@ -1140,7 +1151,7 @@ class ConversationRuntime:
             if team_refs:
                 message["meta"]["team_assets"] = team_refs
                 message["meta"]["display_content"] = text.split("\n本次补充引用了项目资料", 1)[0]
-            question = submission(profile, text)
+            question = None if communication else submission(profile, text)
             if question:
                 message["meta"]["enterprise_submission"] = question
             message["meta"].pop("enterprise_context_identity", None)

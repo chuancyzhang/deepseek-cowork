@@ -1,4 +1,4 @@
-import {Share2} from 'lucide-react';
+import {ArrowLeftRight, Share2} from 'lucide-react';
 import { Component, createContext, createRef, useContext, memo, useMemo, useRef, useState, useEffect, useLayoutEffect, type ReactNode } from 'react';
 import {WindowRow, LongText} from './HistoryWindow';
 import {MarkdownBlocks,plainFence} from './markdownBlocks';
@@ -212,6 +212,21 @@ function ViewedImages({cid, callId, images, onFile, onDetails}: {cid: string; ca
   </div>;
 }
 
+function PeerMessage({scope, title, verb, text, openPeer, details, time}: {
+  scope:string; title:string; verb:string; text:string; openPeer:()=>void; details?:()=>void; time?:number;
+}) {
+  return <div className="peer-message">
+    <div className="peer-heading">
+      <ArrowLeftRight size={14} aria-hidden="true"/>
+      <button className="text-link peer-title" onClick={openPeer} title={'打开'+title}>{title}</button>
+      <span>{verb}</span>
+      <MessageTimestamp createdAt={time}/>
+      {details&&<button className="text-link" onClick={details}>详情</button>}
+    </div>
+    <div className="peer-text"><UserText text={text} scope={'peer:'+scope}/></div>
+  </div>;
+}
+
 export const ShareAnswer = createContext<((text:string)=>void)|null>(null);
 const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, active, cid, answerOnly = false, changeSummary, readOnly = false, videoFiles }: {
   message: Message; active: boolean; cid: string; onAction: (action: string, message: Message) => void; onFile: (path: string) => void; answerOnly?: boolean; changeSummary?: ReactNode; readOnly?: boolean; videoFiles?: ReadonlyMap<string, unknown>;
@@ -239,6 +254,15 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, a
   const media = referencedFiles.filter(file => file.kind === 'audio' || file.kind === 'video' && !videoFiles?.has(videoPathKey(file.path)));
   const imageFiles = message.role === 'user' ? files.filter(isImageAttachment) : referencedFiles.filter(file => file.kind === 'image');
   const otherFiles = files.filter((file: any) => !isImageAttachment(file));
+  const peer=message.meta?.communication;
+  if(peer && message.meta?.kind==='peer_message'){
+    const verb = peer.type==='ask'?'发来提问':peer.type==='reply'?'发来回复':peer.type==='notify'?'发来提醒':peer.type==='summary'?'任务完成':'任务进展';
+    return <article id={'message-'+message.id} data-reading-key={'message:'+message.id} className="message peer">
+      <PeerMessage scope={cid+':'+message.id} title={readOnly?'主聊天':peer.source_title} time={message.created_at}
+        verb={message.meta?.passive?verb+' · 仅留言':verb} text={peer.text}
+        openPeer={()=>onAction('peer',{...message,meta:{...message.meta,peer_id:peer.source_id}})}/>
+    </article>;
+  }
   if (message.role === 'tool') return <button className="message-tool-link" onClick={() => onAction('tool', message)}><Wrench size={14}/><span>{message.meta?.tool_name || '工具结果'}</span><ChevronDown size={13}/></button>;
   return <article id={'message-' + message.id} data-reading-key={'message:'+message.id} className={`message ${message.role}`}>
     {message.role !== 'user' && imageFiles.length > 0 && <ImageAttachments cid={cid} files={imageFiles} onOpen={onFile}/>}
@@ -429,6 +453,19 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
     let args = tool.function?.arguments ?? tool.arguments ?? tool.args ?? {};
     if (typeof args === 'string') {try {args = JSON.parse(args);} catch {args = {};}}
     const runId=toolRunId(message,timing?.id,activeRun);
+    if(toolName==='conversation_communicate' && resultObject?.peer && args.action==='send' && !failed){
+      const peer=resultObject.peer;
+      const verb=args.type==='ask'?'已提问':args.type==='reply'?'已回复':'已提醒';
+      return <div key={tool.id} data-reading-key={'tool:'+tool.id} className="process-step peer-step">
+        <PeerMessage scope={cid+':'+runId+':'+tool.id} title={peer.main?'主聊天':peer.title}
+          verb={resultObject.delivery==='delivered'?verb:resultObject.content} text={args.message} time={message.created_at}
+          openPeer={()=>onAction('peer',{...message,meta:{...message.meta,peer_id:peer.id}})}
+          details={()=>onAction('tool',{...message,tool_call_id:tool.id})}/>
+      </div>;
+    }
+    const communicationTitle=toolName==='conversation_communicate'
+      ? ({list:'查看可协作的聊天',inspect:'查看聊天进展',send:'发送协作消息',subscribe:'开始监督主聊天',unsubscribe:'结束监督'} as Record<string,string>)[args.action]
+      : undefined;
     if(toolName==='parallel_tools')return <ParallelToolProcess key={cid+':'+runId+':'+tool.id} cid={cid} runId={runId} callId={tool.id}
       args={args} result={resultObject ?? result?.content} progress={parallelProgress?.get(parallelProgressKey(runId,tool.id))} running={running}
       details={()=>onAction('tool',{...message,tool_call_id:tool.id})} onFile={onFile}/>;
@@ -438,7 +475,7 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
     const documentRender = toolName === 'document_render';
     const documentPath = String(args.path || resultObject?.path || '');
     return <ToolProcess key={cid+':'+(message.meta?.turn_id || message.meta?.ui_turn_id || timing?.id || activeRun || '')+':'+tool.id} cid={cid} runId={message.meta?.turn_id || message.meta?.ui_turn_id || timing?.id || activeRun} callId={tool.id}
-      title={documentRender ? documentRenderTitle(resultObject, args) : title} name={toolName || ''} state={state} running={running} failed={failed} readOnly={readOnly} showName={!documentRender && !desktop}
+      title={communicationTitle || (documentRender ? documentRenderTitle(resultObject, args) : title)} name={toolName || ''} state={state} running={running} failed={failed} readOnly={readOnly} showName={!documentRender && !desktop && !communicationTitle}
       result={result ? messageText(resultObject?.output_preview || resultObject?.content || resultObject?.stdout || result.content).slice(-8192) : ''}
       expandedContent={desktop && images.length ? <ImageAttachments cid={cid} files={images} onOpen={onFile}/> : documentRender && resultObject && !failed && resultObject.ok !== false
         ? <DocumentRenderPreview cid={cid} callId={tool.id} sourcePath={documentPath} result={resultObject} onFile={onFile}/> : undefined}

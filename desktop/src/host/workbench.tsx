@@ -379,6 +379,16 @@ export function useWorkbenchController() {
   messageActionRef.current = async (action, message) => {
     const id = selectedId.current;
     const navigationSequence = ++agentNavigationSequence.current;
+    if(action==='peer'){
+      try {
+        const peers=await call<{id:string;title:string}[]>('conversation.side_list',{conversation_id:id});
+        if(selectedId.current!==id||agentNavigationSequence.current!==navigationSequence)return;
+        const peer=peers.find(t=>t.id===message.meta?.peer_id);
+        if(!peer){error('该侧边聊天已移出当前工作区。');return}
+        showSideTab(host,id,{...peer,created:true});
+      }catch(reason){if(selectedId.current===id)error((reason as Error).message)}
+      return;
+    }
     if(action==='side'){if(stateRef.current.current?.meta.team_space_required){error('团队空间暂不支持侧边聊天。');return}newSideTab(host,id,message.id);return}
     if (action === 'tool' && reviewId(message.result_obj || message.content)) {openReview(reviewId(message.result_obj || message.content)!); return;}
     if (action === 'tool') { setWorkspaceOpen(true); changeWorkspace({selected: 'tasks', tasksPinned: true, tasksOpen: false, task: {...stateRef.current.workspaceView.task, section: 'calls', callId: message.tool_call_id, runId: message.meta?.request_id || message.meta?.turn_id || message.meta?.ui_turn_id, agentId: undefined}}); return; }

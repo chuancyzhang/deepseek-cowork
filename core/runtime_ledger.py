@@ -115,6 +115,8 @@ class RuntimeLedger:
                     # and user renames when committing a worker's suggested title.
                     named = db.execute("""SELECT title FROM conversations WHERE id=?
                         AND (json_extract(meta, '$.automation_task_id') IS NOT NULL
+                             OR json_extract(meta, '$.manual_title')=1
+                             OR json_extract(meta, '$.owner_conversation_id') IS NOT NULL
                              OR json_extract(meta, '$.creation_app_id') IS NOT NULL)""", (cid,)).fetchone()
                     if named and named[0]:
                         title = named[0]
@@ -129,6 +131,11 @@ class RuntimeLedger:
             elif op["kind"] == "submission":
                 from core.desktop_store import DesktopStore
                 DesktopStore.apply_submission(db, self.storage, op)
+            elif op["kind"] == "peer_note":
+                cid, message = op["conversation_id"], op["message"]
+                position = db.execute("SELECT coalesce(max(position),-1)+1 FROM messages WHERE conversation_id=?",
+                                      (cid,)).fetchone()[0]
+                self.storage._insert_message_row(db, "messages", "conversation_id", cid, message, position, message["created_at"])
             elif op["kind"] == "run_status":
                 db.execute("UPDATE desktop_runs SET status=?,error=?,updated_at=? WHERE id=?", (op["status"], op["error"], op["updated_at"], op["run_id"]))
             elif op["kind"] == "history_undo":
@@ -561,6 +568,16 @@ class LedgerJournal(RuntimeJournal):
                 while self._display_cache_size>8*1024*1024 or len(self._display_cache)>256:
                     self._display_cache_size -= self._display_cache.popitem(last=False)[1][0]
         return result
+
+    def progress_events(self, db, cid, run_id):
+        """Read a bounded tail of public output. Skip reasoning and large tool arguments."""
+        key = self._event_path(cid, run_id).replace("\\", "/")
+        if (self.legacy_root / key).is_file():
+            return [e["payload"] for e in self.read_events(cid, run_id)]
+        rows = db.execute("""SELECT json_extract(value,'$.payload') FROM runtime_events
+            WHERE key=? AND json_extract(value,'$.payload.type') IN ('content','content_snapshot','tool_result')
+            ORDER BY sequence DESC LIMIT 4001""", (key,))
+        return [json.loads(row[0]) for row in reversed(rows.fetchall())]
 
     def display_events(self, db, cid, run_id, compact):
         key = self._event_path(cid, run_id).replace("\\", "/")

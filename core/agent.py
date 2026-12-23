@@ -907,14 +907,14 @@ class LLMWorker(TaskWorker):
         return self._current_run_mode() == RUN_MODE_GRILLING
 
     def _is_tool_allowed_for_mode(self, name):
-        if name == "wait_tool" or self._uses_team_tool(name):
+        if name == "wait_tool" or self._uses_team_tool(name) or self._uses_communication(name):
             return True
         if self.bootstrap.active:
             return name in self.bootstrap.tool_names
         return self.skill_manager.is_tool_allowed(name, self._current_run_mode())
 
     def _is_tool_visible_for_run(self, name):
-        if name == "wait_tool" or self._uses_team_tool(name):
+        if name == "wait_tool" or self._uses_team_tool(name) or self._uses_communication(name):
             return True
         if self.bootstrap.active:
             return name in self.bootstrap.tool_names
@@ -952,12 +952,19 @@ class LLMWorker(TaskWorker):
                 and not self.bootstrap.active and not self.is_subagent
                 and self._current_run_mode() in ("execution", "grilling"))
 
+    def _uses_communication(self, name):
+        return (name == "conversation_communicate" and getattr(self, "communication", None) is not None
+                and not self.is_subagent and self._current_run_mode() == "execution")
+
     def _tools_for_messages(self, messages):
         tools = list(self.tools or [])
         if self._uses_team_tool("team_resource"):
             from .team_resources import resource_tool
             tools = [t for t in tools if t.get("function", {}).get("name") != "team_resource"]
             tools.append(resource_tool())
+        if self._uses_communication("conversation_communicate"):
+            tools = [t for t in tools if t.get("function", {}).get("name") != "conversation_communicate"]
+            tools.append(self.communication.definition)
         return tools
 
     def _bind_agent_manager(self):
@@ -2395,6 +2402,9 @@ class LLMWorker(TaskWorker):
         self.observability_signal.emit(event)
 
     def _tool_execution_policy(self, name, args=None):
+        if self._uses_communication(name):
+            return {"read_only": (args or {}).get("action") in {"inspect", "list"},
+                    "destructive": False, "idempotent": True, "safe_retry": False}
         if self._uses_team_tool(name):
             return {"read_only": True, "destructive": False, "idempotent": True, "safe_retry": False}
         if name == "wait_tool":
@@ -2706,6 +2716,9 @@ class LLMWorker(TaskWorker):
         if runtime is not None:
             runtime.check()
         from core.execution_authorization import invoke
+        if self._uses_communication(name):
+            communicate = self.communication.conversation_communicate
+            return invoke(name, args, communicate, context, lambda: communicate(args, context, self))
         if self._uses_team_tool(name):
             reader = self._team_space_client.resources.team_resource
             return invoke(name, args, reader, context, lambda: reader(args, context["abort_check"]))
@@ -3396,7 +3409,7 @@ class LLMWorker(TaskWorker):
                             # Guidance arriving during checkpoint generation is already
                             # durable and must reach the first request in the new window.
                             request_messages, guidance_switched = self.context_window_manager.prepare(
-                                self._build_request_messages(current_messages), generated_messages, self.tools, provider)
+                                self._build_request_messages(current_messages), generated_messages, self._tools_for_messages(current_messages), provider)
                             if guidance_switched:
                                 previous_provider_messages = []
                         manager = self.context_window_manager

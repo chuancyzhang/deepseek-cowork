@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
-import {ArrowUpRight,MessageSquare,X} from 'lucide-react';
+import {ArrowUpRight,Eye,MessageSquare,X} from 'lucide-react';
 import {CompactComposer} from './Composer';
 import MessageBubble,{AssistantTurn,RunStatus} from './MessageBubble';
 import {useTurnPresentation} from './useTurnPresentation';
@@ -13,11 +13,11 @@ import {interactionRecords,isActive,mergeWindowEvents,messageGroups,MessageProje
 import {updateSideTabs,type SideTab} from './sideChats';
 
 const call=<T,>(method:string,params:unknown)=>window.cowork.call<T>(method,params);
-export type SideControls={drafts:Drafts;send:(id:string,input?:Draft)=>Promise<void>;stop:(id:string,run:string)=>Promise<void>;promoted:(id:string)=>void;sources:Conversation[]};
+export type SideControls={drafts:Drafts;send:(id:string,input?:Draft)=>Promise<void>;stop:(id:string,run:string)=>Promise<void>;promoted:(id:string)=>void;sources:Conversation[];focusMain:()=>void};
 
-export default function SideChat({owner,tab,controls,openFile,onTask,onReview,confirm,error}:{
+export default function SideChat({owner,tab,controls,openFile,onTask,onReview,onMain,confirm,error}:{
   owner:Conversation;tab:SideTab;controls:SideControls;openFile:(path:string)=>Promise<void>;
-  onTask:(id:string,agent:boolean,callId?:string,runId?:string)=>void;onReview:(id:string)=>void;
+  onTask:(id:string,agent:boolean,callId?:string,runId?:string)=>void;onReview:(id:string)=>void;onMain:()=>void;
   confirm:(title:string,detail:string,choices:string[])=>Promise<number>;error:(message:string)=>void;
 }){
   const id=tab.id,host=useHost(),{drafts}=controls,entry=useDraft(drafts,id);
@@ -63,6 +63,7 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,co
   const turns=useTurnPresentation(id,visible,turnEvents,run,waitingFor);
   const sources=[owner,...controls.sources.filter(c=>c.id!==owner.id&&!c.meta.owner_conversation_id&&!c.meta.archived&&!c.meta.team_space_required&&c.meta.workspace_dir===owner.meta.workspace_dir)];
   const snapshot=current?.meta.side_snapshot;
+  const watch=current?.supervision;
   async function perform(task:()=>Promise<void>){
     if(host.get(host.sessionKey('sideBusy',id),false))return;
     host.set(host.sessionKey('sideBusy',id),true);setBusy(true);setFailure('');
@@ -99,6 +100,11 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,co
     if(promote)controls.promoted(id);
   }
   function action(kind:string,message:Message){
+    if(kind==='peer'){
+      if(message.meta?.peer_id===owner.id)onMain();
+      else error('该聊天已移出当前工作区。');
+      return;
+    }
     const review=reviewId(message.result_obj||message.content);
     if(kind==='tool'&&review)onReview(review);
     else if(kind==='tool'||kind==='agent')onTask(id,kind==='agent',message.tool_call_id,message.meta?.turn_id);
@@ -119,6 +125,14 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,co
         <button ref={menuButton} aria-label="更多侧边聊天操作" aria-expanded={menu} onClick={()=>setMenu(!menu)}>⋯</button>
         {menu&&<div className="side-menu"><button onClick={()=>{setMenu(false);setRename(tab.title)}}>重命名</button><button onClick={()=>{setMenu(false);void perform(()=>remove(false))}}>删除</button></div>}
       </div></header>}
+    {watch&&<div className="side-watch">
+      <Eye size={15} aria-hidden="true"/><span role="status" title={watch.focus}>{watch.error?'监督检查未完成':'正在监督主聊天'}</span>
+      <button className="text-link" disabled={busy} onClick={()=>void perform(async()=>{
+        await call('conversation.end_supervision',{conversation_id:id,subscription_id:watch.id});
+        await refresh();
+      })}>结束监督</button>
+      {watch.error&&<span className="error-text" role="alert">{watch.error} 可重新发送检查要求。</span>}
+    </div>}
     <div ref={feed} className="side-feed" onScroll={()=>{const el=feed.current!;following.current=el.scrollHeight-el.clientHeight-el.scrollTop<50}}>
       {snapshot&&<details className="side-origin"><summary>{snapshot.title} · 第 {snapshot.turn} 轮</summary><small>{new Date(snapshot.captured_at*1000).toLocaleString()} · {snapshot.count} 条消息</small><p>{snapshot.excerpt}</p></details>}
       {current?.has_more&&Number(current.ledger_start)>(snapshot?.count||0)&&<button onClick={()=>setLimit(n=>n+80)}>载入较早消息</button>}

@@ -19,6 +19,7 @@ QA_ROOT.mkdir(parents=True, exist_ok=True)
 
 class Provider(BaseHTTPRequestHandler):
     requests = []
+    release_task = threading.Event()
 
     def log_message(self, *_args):
         pass
@@ -37,6 +38,27 @@ class Provider(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         try:
+            last = next((m for m in reversed(messages) if m["role"] in ("user", "tool")
+                         and not str(m.get("content")).startswith("[运行")), {})
+            content = str(last.get("content") or "")
+            if last.get("role") == "user" and (content.startswith("COMM:") or "type=reply，reply_to=" in content):
+                if "type=reply，reply_to=" in content and "DELAY-REPLY" in content:
+                    self.release_task.wait(30)
+                args = json.loads(content[5:]) if content.startswith("COMM:") else {
+                    "action": "send", "type": "reply", "message": "回滚阈值为 1%",
+                    "reply_to": content.split("type=reply，reply_to=")[1][:32]}
+                chunk = {"id": "fixture", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0,
+                    "id": uuid.uuid4().hex, "type": "function", "function": {"name": "conversation_communicate",
+                    "arguments": json.dumps(args, ensure_ascii=False)}}]}, "finish_reason": None}]}
+                self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+                self.wfile.write(b'data: {"id":"fixture","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
+                self.wfile.flush()
+                return
+            if content == "SUPERVISED":
+                self.release_task.wait(30)
+            if last.get("role") == "tool" and any(str(m.get("content")).startswith("COMM:") and
+                                                    "HOLD-MAIN" in m["content"] for m in messages):
+                slow = True
             if checkpoint or history_seed and not followup:
                 text = '{"goal":' if checkpoint else "早期历史。" * 6500
                 reason = "length" if checkpoint else "stop"
@@ -196,7 +218,7 @@ class DesktopShutdownTests(unittest.TestCase):
         service.streams = {}
         service.store = SimpleNamespace(active_runs=lambda: [])
         service.state = SimpleNamespace(update_preparing=False, prepare_update_shutdown=lambda: {"saved": True})
-        for name in ("updates", "scheduler", "connections", "messaging", "workbench", "jobs", "models", "conversations", "ledger", "app_backend"):
+        for name in ("updates", "scheduler", "connections", "messaging", "workbench", "jobs", "models", "conversations", "communication", "ledger", "app_backend"):
             setattr(service, name, Mock())
         entered, release = threading.Event(), threading.Event()
         def fail_save():
@@ -1289,6 +1311,115 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertEqual(snapshot["message_id"], answer["id"])
         self.assertIn("保留这部分回答", snapshot["excerpt"])
 
+    def test_side_communication_ask_reply_and_isolation(self):
+        call = self.client.call
+        owner = call("conversation.create")["id"]
+        side = call("conversation.side_open", conversation_id=owner, draft_id=uuid.uuid4().hex)["id"]
+        other = call("conversation.create")["id"]
+        def send(cid, **args):
+            self.submit(cid, "COMM:" + json.dumps(args))
+            return self.client.wait_run(cid, "completed")["messages"]
+        def result(messages):
+            return next(m["result_obj"] for m in reversed(messages) if m["role"] == "tool")
+        denied = result(send(side, action="send", type="ask", target=other, message="跨会话"))
+        self.assertIn("error", denied)
+        self.assertFalse(call("conversation.get", conversation_id=other)["messages"])
+        message = result(send(side, action="send", type="ask", message="回滚条件？"))
+        self.assertIn("message_id", message, message)
+        response = self.client.wait_run(owner, "completed")
+        self.assertIn("已送达", result(response["messages"])["content"])
+        with self.assertRaisesRegex(RuntimeError, "协作消息"):
+            call("history.prepare", conversation_id=owner, message_id=message["message_id"])
+        received = self.client.wait_run(side, "completed")
+        reply, = [m["meta"]["communication"] for m in received["messages"] if m.get("meta", {}).get("communication")]
+        self.assertEqual((reply["type"], reply["reply_to"], reply["text"]), ("reply",message["message_id"],"回滚阈值为 1%"))
+        self.assertFalse(call("conversation.questions", conversation_id=owner)["items"])
+        self.assertEqual(len(call("conversation.questions", conversation_id=side)["items"]), 2)
+        again = result(send(owner, action="send", type="reply", reply_to=message["message_id"], message="回滚阈值为 1%"))
+        self.assertIn("已保存", again["content"])
+        result(send(owner, action="send", type="notify", message="结论已采纳"))
+        stored = call("conversation.get", conversation_id=side)
+        self.assertEqual(stored["run"]["id"], received["run"]["id"])
+        self.assertEqual(stored["messages"][-1]["meta"]["communication"]["text"], "结论已采纳")
+        self.assertEqual(sum(bool(m.get("meta", {}).get("communication")) for m in stored["messages"]), 2)
+        self.submit(side, "继续处理")
+        self.assertTrue(any(m["id"] == stored["messages"][-1]["id"]
+                            for m in self.client.wait_run(side, "completed")["messages"]))
+
+    def test_side_communication_late_reply_does_not_enter_new_task(self):
+        call = self.client.call
+        owner = call("conversation.create")["id"]
+        side = call("conversation.side_open", conversation_id=owner, draft_id=uuid.uuid4().hex)["id"]
+        Provider.release_task.clear()
+        self.addCleanup(Provider.release_task.set)
+        self.submit(side, 'COMM:{"action":"send","type":"ask","message":"DELAY-REPLY"}')
+        self.client.wait_run(side, "completed")
+        self.client.wait_run(owner, "running")
+        self.submit(side, "新的用户任务")
+        current = self.client.wait_run(side, "completed")
+        Provider.release_task.set()
+        answered = self.client.wait_run(owner, "completed")
+        result = next(m["result_obj"] for m in answered["messages"] if m["role"] == "tool")
+        self.assertIn("已切换任务", result["error"])
+        self.assertEqual(call("conversation.get", conversation_id=side)["messages"], current["messages"])
+
+    def test_side_supervision_main_initiates_and_stop_does_not_restart(self):
+        call = self.client.call
+        owner = call("conversation.create")["id"]
+        side = call("conversation.side_open", conversation_id=owner, draft_id=uuid.uuid4().hex)["id"]
+        run = self.submit(owner, 'COMM:{"action":"subscribe","message":"HOLD-MAIN"}')
+        self.client.until(lambda v: v.get("event") == "runtime" and v.get("conversation_id") == side
+                          and v.get("data", {}).get("type") == "final")
+        review = self.client.wait_run(side, "completed")
+        self.assertEqual(review["supervision"]["run_id"], run["request_id"])
+        self.assertEqual(review["messages"][0]["meta"]["communication"]["type"], "progress")
+        call("conversation.stop", conversation_id=owner, run_id=run["request_id"])
+        self.assertEqual(self.client.wait_run(owner)["run"]["status"], "interrupted")
+        observed = call("conversation.get", conversation_id=side)
+        self.assertIsNone(observed["supervision"])
+        self.assertEqual(observed["run"]["id"], review["run"]["id"])
+        self.submit(side, 'COMM:{"action":"send","type":"ask","message":"检查一下"}')
+        answered = self.client.wait_run(side, "completed")
+        last = next(m["result_obj"] for m in reversed(answered["messages"]) if m["role"] == "tool")
+        self.assertEqual(last["delivery"], "stored")
+        stopped = call("conversation.get", conversation_id=owner)
+        self.assertEqual(stopped["run"]["id"], run["request_id"])
+        self.assertTrue(stopped["messages"][-1]["meta"]["passive"])
+
+    def test_side_supervision_stops_and_only_follows_subscribed_run(self):
+        call = self.client.call
+        owner = call("conversation.create")["id"]
+        Provider.release_task.clear()
+        self.addCleanup(Provider.release_task.set)
+        original = self.submit(owner, "SUPERVISED")
+        self.client.wait_run(owner, "running")
+        sides = []
+        for _ in range(2):
+            side = call("conversation.side_open", conversation_id=owner, draft_id=uuid.uuid4().hex)["id"]
+            self.submit(side, 'COMM:{"action":"subscribe","message":"核对回滚阈值"}')
+            chat = self.client.wait_run(side, "completed")
+            self.assertTrue(chat["supervision"], [m.get("result_obj") for m in chat["messages"]])
+            self.assertEqual(chat["supervision"]["run_id"], original["request_id"])
+            sides.append(chat)
+        cancelled, watching = sides
+        call("conversation.end_supervision", conversation_id=cancelled["id"], subscription_id=cancelled["supervision"]["id"])
+        Provider.release_task.set()
+        self.client.wait_run(owner, "completed")
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            after = call("conversation.get", conversation_id=watching["id"])
+            if not after["supervision"]:
+                break
+            time.sleep(.05)
+        self.assertIsNone(after["supervision"])
+        self.assertNotEqual(after["run"]["id"], watching["run"]["id"])
+        final = self.client.wait_run(watching["id"], "completed")
+        summary, = [m for m in final["messages"] if m.get("meta", {}).get("communication")]
+        self.assertEqual(summary["meta"]["communication"]["type"], "summary")
+        self.assertIn("核对回滚阈值", summary["content"])
+        self.assertIn("这是本地流式验证", summary["content"])
+        self.assertEqual(call("conversation.get", conversation_id=cancelled["id"])["run"]["id"], cancelled["run"]["id"])
+
     def test_main_and_side_cannot_overwrite_another_editors_base_version(self):
         call = self.client.call
         owner = call("conversation.create")
@@ -1364,6 +1495,7 @@ class DesktopHistoryProjectionTests(unittest.TestCase):
             get_run=lambda cid, run: {'run_id': run},
             read_events=lambda cid, run: [e for e in self.events if e['payload']['run_id'] == run]))
         service.files = SimpleNamespace(message_files=lambda cid, messages: messages)
+        service.communication = SimpleNamespace(status=lambda cid: None)
         service.reviews = SimpleNamespace(entries=lambda cid: {}, summary=lambda entry: entry)
         service.media = SimpleNamespace(chat_tasks=lambda cid, messages, include_recent=True: [])
 

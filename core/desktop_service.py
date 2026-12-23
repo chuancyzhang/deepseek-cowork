@@ -50,6 +50,8 @@ class DesktopService:
                 if owner:
                     event = {**event, "owner_conversation_id": owner}
             publish(event)
+            if kind == "run_error" or (kind == "runtime" and event["data"].get("type") in {"tool_result", "final"}):
+                self.communication.event(event)
         self.publish = publish_workspace_event
         database = existing_database(get_app_data_dir())
         self.new_installation = not database.exists() and not (Path(get_app_data_dir()) / "config.json").exists()
@@ -70,6 +72,8 @@ class DesktopService:
         self.lock = threading.RLock()
         from core.desktop_conversations import ConversationActions
         self.conversations = ConversationActions(self)
+        from core.conversation_communication import ConversationCommunication
+        self.communication = self.state.communication = ConversationCommunication(self)
         from core.sidebar_projects import DesktopSidebar
         self.sidebar = DesktopSidebar(self)
         self.streams = self.state.streams
@@ -227,6 +231,7 @@ class DesktopService:
                     body = tool_preview({"role":"tool", "content":data.get("result"), "result_obj":data.get("result_obj")})
                     event["payload"] = {**payload, "data":{**data, "result":body["content"], "result_obj":body["result_obj"]}}
         return {**record, **window, "render_messages": rendered,
+                "supervision": self.communication.status(conversation_id),
                 "run": self.public_run(run), "events": events,
                 "reviews": [self.reviews.summary(value) for value in self.reviews.entries(conversation_id).values()],
                 "media_tasks": self.media.chat_tasks(conversation_id, rendered, include_recent=before is None),
@@ -300,6 +305,8 @@ class DesktopService:
         p = params or {}
         if not isinstance(p, dict):
             raise ValueError("无效的操作参数。")
+        if method == "conversation.end_supervision":
+            return self.communication.end(p["conversation_id"], p["subscription_id"])
         for domain in (self.workbench, self.conversations, self.conversation_runtime, self.sidebar, self.files,
                        self.management, self.settings_pages, self.settings_api, self.messaging,
                        self.updates, self.models, self.skillhub, self.connections, self.media, self.reviews, self.creation,
@@ -333,6 +340,7 @@ class DesktopService:
             with self.lock:
                 self.closing = True
                 self.state.update_preparing = True
+                self.communication.close()
             try:
                 for run in self.store.active_runs():
                     self.dispatch("conversation.stop", {"conversation_id": run["conversation_id"], "run_id": run["id"]})

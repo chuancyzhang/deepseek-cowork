@@ -297,6 +297,14 @@
 .side-chat{display:flex;flex:1;min-height:0;min-width:0;flex-direction:column;height:100%}
 .side-chat-bar{border-bottom:1px solid var(--line);padding:6px 12px;position:relative;flex-wrap:wrap}
 .side-chat-bar strong{margin-right:auto;overflow-wrap:anywhere}
+.side-watch,.peer-heading{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px}
+.side-watch{padding:6px 12px;flex-wrap:wrap;background:var(--soft);border-bottom:1px solid var(--line)}
+.side-watch button{margin-left:auto;padding:4px}
+.side-watch .error-text{flex-basis:100%;overflow-wrap:anywhere}
+.message.peer,.peer-message{min-width:0;max-width:100%;width:100%}
+.peer-heading{flex-wrap:wrap}
+.peer-heading .peer-title{max-width:55%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;text-align:left}
+.peer-text{margin:2px 0 0 20px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;color:var(--text)}
 .side-chat-bar button,.terminal-profile-bar button{display:inline-flex;align-items:center;gap:4px;color:var(--muted);font-size:12px;padding:4px}
 .side-menu{position:absolute;right:8px;top:100%;z-index:4;display:grid;padding:4px;background:var(--bg);border:1px solid var(--line);border-radius:8px}
 .side-feed{flex:1;min-height:0;min-width:0;overflow:auto;display:flex;flex-direction:column;gap:14px;padding:16px;overscroll-behavior:contain}

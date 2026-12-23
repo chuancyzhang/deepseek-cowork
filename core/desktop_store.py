@@ -237,7 +237,8 @@ class DesktopStore:
                 if canonical_ledger_messages_hash(messages) != rewrite.get("hash") or int(meta.get("history_save_revision") or 0) != rewrite.get("revision"):
                     raise ValueError("对话已发生变化，请重新核对重新生成的范围。输入内容已保留。")
                 index = next((i for i, message in enumerate(messages) if message["id"] == rewrite.get("message_id")), -1)
-                if index < 0 or messages[index]["role"] != "user" or (messages[index].get("meta") or {}).get("same_turn_guidance"):
+                if index < 0 or messages[index]["role"] != "user" or any(
+                        (messages[index].get("meta") or {}).get(k) for k in ("same_turn_guidance", "communication")):
                     raise ValueError("请选择一轮完整的用户请求重新生成。")
                 undo = {"conversation_id": conversation_id, "messages": messages, "meta": meta, "title": full_record["title"], "status": full_record["status"]}
                 retained = messages[:index]
@@ -275,8 +276,8 @@ class DesktopStore:
             WHERE id=? AND json_extract(meta, '$.sidebar_visibility')='schedule_only'
             AND COALESCE(json_extract(meta, '$.automation_initial_run_id'), '') != ?""", (cid, run["id"]))
         storage._insert_message_row(db, "messages", "conversation_id", cid, message, operation["position"], message["created_at"])
-        db.execute("UPDATE conversations SET updated_at=?,title=CASE WHEN title='新对话' THEN ? ELSE title END WHERE id=?",
-                   (message["created_at"], operation["title"], cid))
+        db.execute("UPDATE conversations SET updated_at=?,title=CASE WHEN title='新对话' AND ? THEN ? ELSE title END WHERE id=?",
+                   (message["created_at"], not message["meta"].get("communication"), operation["title"], cid))
         db.execute("INSERT INTO desktop_runs(id,conversation_id,message_id,fingerprint,status,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
                    tuple(run[key] for key in ("id", "conversation_id", "message_id", "fingerprint", "status", "payload", "created_at", "updated_at")))
         if operation["draft_revision"] is not None:
@@ -422,7 +423,7 @@ class DesktopStore:
                 AND NOT coalesce(json_extract(meta,'$.context_hidden'),0) AND NOT coalesce(json_extract(meta,'$.same_turn_guidance'),0)
                 AND NOT coalesce(json_extract(meta,'$.embedded_agent_result'),0)
                 AND coalesce(json_extract(meta,'$.kind'),'') NOT IN
-                    ('skill_context','skill_context_update','skill_state_update','runtime_context','user_guidance')
+                    ('skill_context','skill_context_update','skill_state_update','runtime_context','user_guidance','peer_message')
                 ORDER BY position DESC LIMIT 81""", (cid, int(before) if before is not None else 2**63-1)).fetchall()
         return {"items":[{"id":r[0],"text":r[2]} for r in rows[:80]], "before":rows[79][1] if len(rows)>80 else None}
 

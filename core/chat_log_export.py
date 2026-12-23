@@ -69,7 +69,9 @@ def iter_chat_log(snapshot):
                 str(meta.get("ui_stage_id") or ""),
             ))
         label = {"user": "用户", "assistant": "AI", "tool": "工具返回"}[role]
-        if meta.get("same_turn_guidance"):
+        if meta.get("communication"):
+            label = "AI 协作 · " + meta["communication"]["source_title"]
+        elif meta.get("same_turn_guidance"):
             label = "用户补充"
         yield f"\n{'=' * 64}\n[{label}] {_time(message.get('created_at'))}\n"
         if role == "tool":

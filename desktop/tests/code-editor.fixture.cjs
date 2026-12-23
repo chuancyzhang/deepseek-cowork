@@ -201,6 +201,7 @@ async function run(){
   const http=require('node:http');let analyses=0,requests=0;
   const sideStream=Promise.withResolvers();
   const mainStream=Promise.withResolvers();
+  const rollout=Promise.withResolvers();
   const server=http.createServer((req,res)=>{if(req.method==='GET'&&req.url==='/v1/models'){
     res.setHeader('Content-Type','application/json');
     return res.end(JSON.stringify({data:['fixture','model-one','model-two','model-three'].map(id=>({id}))}));
@@ -208,6 +209,25 @@ async function run(){
     const body=JSON.parse(raw);requests++;console.log('MEDIA_FIXTURE_REQUEST',body.model,requests);
     const lastUser=body.messages.filter(message=>message.role==='user').at(-1);
     const prompt=JSON.stringify(lastUser?.content||'');
+    if(prompt.includes('制定灰度发布计划')||prompt.includes('监督主聊天')||prompt.includes('AI 协作消息')){
+      res.writeHead(200,{'Content-Type':'text/event-stream'});
+      const chunk=(delta,finish_reason=null)=>res.write('data: '+JSON.stringify({choices:[{index:0,delta,finish_reason}]})+'\n\n');
+      const end=reason=>{chunk({},reason);res.end('data: [DONE]\n\n')};
+      const communicate=(id,args)=>{chunk({tool_calls:[{index:0,id,type:'function',function:{name:'conversation_communicate',arguments:JSON.stringify(args)}}]});end('tool_calls')};
+      if(prompt.includes('AI 协作消息')){
+        chunk({content:'已补充回滚条件，并保留原有发布范围。'});end('stop');
+      }else if(prompt.includes('制定灰度发布计划')){
+        chunk({content:'计划先向 20% 的新增用户开放，观察 30 分钟后再扩大范围。'});
+        rollout.resolve(()=>end('stop'));
+      }else if(!body.messages.some(m=>m.tool_call_id==='watch-start')){
+        communicate('watch-start',{action:'subscribe',message:'核对回滚条件是否完整'});
+      }else if(!body.messages.some(m=>m.tool_call_id==='watch-advice')){
+        communicate('watch-advice',{action:'send',type:'notify',message:'请补上回滚条件。错误率连续 5 分钟超过 1% 时，恢复到上一版本。'});
+      }else{
+        chunk({content:'已提醒主聊天补充回滚条件。我会继续检查后续修改。'});end('stop');
+      }
+      return;
+    }
     if(prompt.includes('主对话独立核对')){
       res.writeHead(200,{'Content-Type':'text/event-stream'});
       res.flushHeaders();
@@ -358,6 +378,46 @@ async function run(){
     await until('document.querySelector(".chat-media-tasks")?.textContent.includes("已完成")');
     await read('document.querySelector("[title=收起工作区]").click()');
     await snapshot('multimedia-chat');
+    // Start a fresh task and open its first side chat before the first answer is complete.
+    await read('document.querySelector(".new-chat").click()');
+    await until('!document.querySelector(".chat-media-tasks") && document.querySelector("[aria-label=消息输入]")');
+    await input('制定灰度发布计划，先给出首批范围和观察时间。');
+    await until('document.querySelector(".composer-right .send-button[title=发送消息]:enabled")');
+    await read('document.querySelector(".composer-right .send-button").click()');
+    const finishRollout=await rollout.promise;
+    await read('document.querySelector(".chat-header-tools [aria-label=工作区]").click()');
+    await click('侧边聊天');
+    await until('document.querySelector(".side-source")?.textContent.includes("继承上下文")');
+    await editSide('确认回滚条件');
+    await read('document.querySelector(".side-composer .send-button").click()');
+    await until('document.querySelector(".side-feed")?.innerText.includes("连续 5 分钟超过错误率阈值")');
+    await startRename();
+    await read('(()=>{const el=document.querySelector("[aria-label=侧边聊天名称]");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,"发布审查");el.dispatchEvent(new Event("input",{bubbles:true}));})()');
+    await key('Enter');await until('document.querySelector(".side-chat-bar strong")?.innerText==="发布审查"');
+    await editSide('请监督主聊天，检查回滚条件是否完整。');
+    await read('document.querySelector(".side-composer .send-button").click()');
+    await until('document.querySelector(".side-watch") && document.querySelector(".side-feed")?.innerText.includes("继续检查后续修改")',30000);
+    await until('document.querySelector(".message-scroll .peer-message")?.innerText.includes("错误率连续")');
+    await read('const feed=document.querySelector(".side-feed");feed.scrollTop=feed.scrollHeight');
+    await snapshot('side-supervision','.main-shell');
+    await editSide('保留我的监督草稿');
+    await read('document.querySelector("[aria-label=\'关闭 发布审查\']").click()');
+    await until('!document.querySelector(".side-chat")');
+    await read('document.querySelector(".message-scroll .peer-title").click()');
+    await until('document.querySelector(".side-watch") && document.querySelector(".side-composer textarea").value==="保留我的监督草稿"');
+    await rpc('themes.appearance',{value:{mode:'dark',reading:{}}});
+    window.setSize(1000,760);window.webContents.setZoomFactor(1.25);
+    await until('document.documentElement.dataset.theme==="dark" && window.innerWidth<=800');
+    await snapshot('side-supervision-narrow','.main-shell');
+    await click('结束监督');
+    await until('!document.querySelector(".side-watch")');
+    assert.equal(await read('document.querySelector(".side-composer textarea").value'),'保留我的监督草稿');
+    finishRollout();
+    await until('document.querySelector(".message-scroll")?.innerText.includes("已补充回滚条件")');
+    window.setSize(1400,930);window.webContents.setZoomFactor(1);
+    await rpc('themes.appearance',{value:{mode:'light',reading:{}}});
+    await read(`[...document.querySelectorAll(".history-select")].find(el=>el.title===${JSON.stringify(ownerTitle)}).click()`);
+    await until('document.querySelector(".chat-media-tasks")?.textContent.includes("已完成")');
     await openMedia();
     assert.equal(await read('document.querySelector("[aria-label=视频理解模型]").value.includes("video-analysis")'),true);
     await setField('视频理解模型','');

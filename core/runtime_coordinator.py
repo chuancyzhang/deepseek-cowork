@@ -91,7 +91,7 @@ def _normalize_worker_error(result):
 def _compute_session_title(messages):
     title = "新对话"
     for msg in messages:
-        if msg.get("role") == "user":
+        if msg.get("role") == "user" and not (msg.get("meta") or {}).get("communication"):
             content = msg.get("content") or ""
             if content:
                 title = content[:15] + "..." if len(content) > 15 else content
@@ -1917,6 +1917,8 @@ class RuntimeRequest:
                 writer_owner=writer_owner,
             )
             if activated:
+                if getattr(state, "communication", None) and state.owns_run(session_id, request_id):
+                    state.communication.bind(session_id, worker)
                 state.run_status(session_id, request_id, "running")
                 try:
                     try:

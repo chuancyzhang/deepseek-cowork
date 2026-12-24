@@ -134,7 +134,7 @@ class DesktopScheduler:
                         raise ValueError("所选项目不可用，请重新选择。")
             if favorite.get("requires_files") and not paths and (source == "task" or schedule.get("prompt_mode") != "custom"):
                 raise ValueError("这项做法需要新资料，请在常用任务中选择本次要使用的文件。")
-            snapshot_manager = self.s.automations.manager()
+            snapshot_manager = self.s.automations.manager() if favorite.get("skill_names") else None
             self.s.automations.validate(favorite, snapshot_manager, include_delivery=source == "schedule")
             if manager is not None:
                 self.s.automations.validate(favorite, manager, run_context, include_delivery=source == "schedule")

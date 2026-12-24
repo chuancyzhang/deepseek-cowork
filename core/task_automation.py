@@ -170,8 +170,8 @@ class TaskAutomationService:
                 problems.append({"field": "workspace_dir", "reason": "请恢复原项目，或为做法选择其他项目。"})
             elif not os.path.isdir(project["path"] if project else task.get("workspace_dir") or ""):
                 problems.append({"field": "workspace_dir", "reason": "工作区不存在，请重新选择。"})
-        manager = manager or self.manager()
         for name in task.get("skill_names") or []:
+            manager = manager or self.manager()
             state = manager.get_skill_readiness(name, run_context)
             if state["issues"]:
                 problems.append({"field": "skill_names", "skill_name": name,
@@ -199,11 +199,12 @@ class TaskAutomationService:
             log.warning("automation_model_unavailable")
             raise ValueError("所选模型不可用，未发送资料。请恢复模型配置或在「编辑任务」中重新选择。") from None
 
-    def describe(self, task):
+    def describe(self, task, *, include_issues=True):
         result = copy.deepcopy(task)
         result.pop("last_operation_id", None)
         result.pop("last_operation_hash", None)
-        result["configuration_issues"] = self.issues(task)
+        if include_issues:
+            result["configuration_issues"] = self.issues(task)
         schedule = result.get("schedule")
         if schedule:
             zone = schedule_timezone(schedule)
@@ -212,12 +213,14 @@ class TaskAutomationService:
             schedule["timezone_label"] = schedule.get("timezone") if zone else "本机时区"
         return result
 
-    def list(self, query="", schedule_status="all"):
+    def list(self, query="", schedule_status="all", *, include_issues=True):
         if schedule_status not in {"all", "enabled", "paused", "none"}:
             raise ValueError("计划筛选应为 all、enabled、paused 或 none。")
-        items = self.tasks_with_models()
+        # Startup already migrates model bindings. A read-only home snapshot
+        # must not take the scheduler lock while a bound task waits for skills.
+        items = self.tasks_with_models() if include_issues else self.config.get_favorites()
         query = str(query).strip().casefold()
-        return [self.describe(item) for item in items if (not query or query in
+        return [self.describe(item, include_issues=include_issues) for item in items if (not query or query in
             " ".join(str(item.get(key) or "") for key in ("name", "description", "prompt")).casefold())
             and (schedule_status == "all" or schedule_status == "none" and not item.get("schedule")
                  or schedule_status == "enabled" and (item.get("schedule") or {}).get("enabled")

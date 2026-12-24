@@ -11,7 +11,6 @@ import queue
 import socket
 import socketserver
 import threading
-import time
 import uuid
 
 log = logging.getLogger("desktop.transport")
@@ -35,7 +34,6 @@ class DesktopTransport:
         self.thread = None
         self.stop_requested = threading.Event()
         self.startup_message = "正在启动本地服务…"
-        self.last_progress = 0
         self.peers = set()
         self.lock = threading.Lock()
         self.executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="desktop-rpc")
@@ -107,13 +105,11 @@ class DesktopTransport:
     def progress(self, message):
         if self.stop_requested.is_set():
             raise StartupCancelled("启动已停止，已有数据仍保留。")
-        if message == self.startup_message and self.last_progress:
+        # Stages are finite. Dropping a fast transition leaves the host
+        # showing the previous step if the new stage then stalls.
+        if message == self.startup_message:
             return
-        now = time.monotonic()
         self.startup_message = message
-        if now - self.last_progress < 1:
-            return
-        self.last_progress = now
         self.publish(self.status())
 
     def start(self, service=None):

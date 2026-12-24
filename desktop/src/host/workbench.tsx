@@ -51,6 +51,7 @@ export function useWorkbenchController() {
   const [creationTab, setCreationTab] = useSessionField('creationTab', 'design');
   const [creationScope, setCreationScope] = useSessionField('creationScope', '整个界面');
   const [loading, setLoading] = useHostField('loading', true);
+  const [bootstrap,setBootstrap] = useState<{ready:boolean;error?:string}>({ready:false});
   const [serviceError, setServiceError] = useHostField('serviceError', '');
   const [syncingReview, setSyncingReview] = useState('');
   const [notice, setNotice] = useState<string | {text:string; conversationId:string}>('');
@@ -829,14 +830,20 @@ export function useWorkbenchController() {
       receiveSidebar(value.sidebar);
       setHasMoreConversations(value.conversations.length === 500);
       for(const run of value.active_runs)receiveRun(host,run,run.conversation_id);
+      setBootstrap({ready:true});
       const id = window.history.state?.conversationId ?? value.update_conversation;
       if (!navigation.current && id && value.conversations.some((c: Conversation) => c.id === id && !c.meta.archived)) {
         selectedId.current = id;
         try {await loadConversation(id);}
-        catch(failure) {if(!host.get(host.sessionKey('openError',id),''))throw failure;}
+        catch(failure) {
+          if(mounted && !host.get(host.sessionKey('openError',id),''))setServiceError((failure as Error).message);
+        }
       } else importInput('',value.initial_input);
       if(!opening.current)setLoading(false);
-    }).catch(failure => { if (mounted) { setServiceError(failure.message); setLoading(false); } });
+    }).catch(failure => {
+      if (!mounted) return;
+      setBootstrap({ready:false,error:failure.message || '工作台数据读取失败。'});
+    });
     return () => { mounted = false; };
   }, []);
   useEffect(() => {
@@ -1369,6 +1376,6 @@ export function useWorkbenchController() {
     for(const id of drafts.entries.keys()) await saveDraft(id);
     for(const id of workspaceSaves.ids()) if(conversationAt(host,id)) await saveView(id);
   }), [saves]);
-  return {draftSummaries, projectionError, projectDialog, setProjectDialog, saveProject, sidebarLayout:sidebarSnapshot?.value || null, sidebarConversations, changeSidebar, usePluginAction,creationOpen,setCreationOpen,creationTab,setCreationTab,creationScope,setCreationScope,enterCreation,exitCreation,settings, setSettings, conversations, setConversations, hasMoreConversations, setHasMoreConversations, runningConversations, current, setCurrent, events, setEvents, route, setRoute, loading, setLoading, serviceError, setServiceError, notice, setNotice, draft, attachments, drafts, sending, setSending, query, setQuery, sidebar, setSidebar, workspaceOpen, setWorkspaceOpen: (value: boolean | ((previous:boolean)=>boolean)) => {const open=typeof value==='function' ? value(host.get(host.sessionKey('workspaceOpen'),false)) : value; if (!open) changeWorkspace({browserPresentationSuppressed:true}); setWorkspaceOpen(open);}, workspaceExpanded, setWorkspaceExpanded, workspaceView, setWorkspaceView, changeWorkspace, fileTree, setFileTree, workspaceChanges, refreshChanges, editors, setEditors, activeFile, setActiveFile, fileChanged, setFileChanged, interaction, setInteraction, ask, setAsk, historyEdit, setHistoryEdit, historyUndo, setHistoryUndo, olderLoading, setOlderLoading, pluginPreview, setPluginPreview, themeCandidate, setThemeCandidate, themePreview, setThemePreview, previewText, setPreviewText, usageOpen, setUsageOpen, usageView, setUsageView, skills, setSkills, selectedSkills, showSkills, setShowSkills, modelForm, setModelForm, formBusy, setFormBusy, rename, setRename, title, setTitle, scroll, nearBottom, composer, selectedId, loadGeneration, draftRef, editorsRef, editorFlush, registerEditorFlush, stateRef, pendingSteering, closePending, theme, leaveManagement, registerLeave, active, error, confirm, applyDraft, setDraft, setAttachments, refreshList, moreConversations, loadOlder, pageHistory, jumpHistory, returnToLatest, following, alignTail, alignReading, trackReading, messageActionRef, fileActionRef, onMessageAction, onMessageFile, addProject, conversationAction, projectAction, saveDraft, saveView, refreshFiles, loadConversation, switchConversation, newConversation, closeApp, send, stop, stopRun, recoverSend, creatingConversation, ensureConversation, preferences, attach, browseLibrary, addLibraryReference, openReview, activateFile, openFile, saveEditor, reloadFile, saveCopy, changeEditor, closeEditor, createDocument, goRoute, openSettings, applyPlugin, messages, questions, editor, filtered, saves, host};
+  return {bootstrap, draftSummaries, projectionError, projectDialog, setProjectDialog, saveProject, sidebarLayout:sidebarSnapshot?.value || null, sidebarConversations, changeSidebar, usePluginAction,creationOpen,setCreationOpen,creationTab,setCreationTab,creationScope,setCreationScope,enterCreation,exitCreation,settings, setSettings, conversations, setConversations, hasMoreConversations, setHasMoreConversations, runningConversations, current, setCurrent, events, setEvents, route, setRoute, loading, setLoading, serviceError, setServiceError, notice, setNotice, draft, attachments, drafts, sending, setSending, query, setQuery, sidebar, setSidebar, workspaceOpen, setWorkspaceOpen: (value: boolean | ((previous:boolean)=>boolean)) => {const open=typeof value==='function' ? value(host.get(host.sessionKey('workspaceOpen'),false)) : value; if (!open) changeWorkspace({browserPresentationSuppressed:true}); setWorkspaceOpen(open);}, workspaceExpanded, setWorkspaceExpanded, workspaceView, setWorkspaceView, changeWorkspace, fileTree, setFileTree, workspaceChanges, refreshChanges, editors, setEditors, activeFile, setActiveFile, fileChanged, setFileChanged, interaction, setInteraction, ask, setAsk, historyEdit, setHistoryEdit, historyUndo, setHistoryUndo, olderLoading, setOlderLoading, pluginPreview, setPluginPreview, themeCandidate, setThemeCandidate, themePreview, setThemePreview, previewText, setPreviewText, usageOpen, setUsageOpen, usageView, setUsageView, skills, setSkills, selectedSkills, showSkills, setShowSkills, modelForm, setModelForm, formBusy, setFormBusy, rename, setRename, title, setTitle, scroll, nearBottom, composer, selectedId, loadGeneration, draftRef, editorsRef, editorFlush, registerEditorFlush, stateRef, pendingSteering, closePending, theme, leaveManagement, registerLeave, active, error, confirm, applyDraft, setDraft, setAttachments, refreshList, moreConversations, loadOlder, pageHistory, jumpHistory, returnToLatest, following, alignTail, alignReading, trackReading, messageActionRef, fileActionRef, onMessageAction, onMessageFile, addProject, conversationAction, projectAction, saveDraft, saveView, refreshFiles, loadConversation, switchConversation, newConversation, closeApp, send, stop, stopRun, recoverSend, creatingConversation, ensureConversation, preferences, attach, browseLibrary, addLibraryReference, openReview, activateFile, openFile, saveEditor, reloadFile, saveCopy, changeEditor, closeEditor, createDocument, goRoute, openSettings, applyPlugin, messages, questions, editor, filtered, saves, host};
 }
 export type WorkbenchController = ReturnType<typeof useWorkbenchController>;

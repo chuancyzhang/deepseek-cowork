@@ -1,5 +1,6 @@
 """Shared automation service, real persistent storage, deterministic execution receipts."""
 import copy
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import importlib.util
 import os
@@ -87,6 +88,25 @@ class TestTaskAutomation(unittest.TestCase):
         raw = self.host.config.get_favorite(task["id"])
         raw["schedule"]["next_run_at"] = 1000
         self.host.config.upsert_favorite(raw)
+
+    def test_home_lists_bound_tasks_without_waiting_for_skills(self):
+        from core.desktop_management import Management
+        plain = self.create()
+        bound = self.create(skill_names=["data-analysis"])
+        self.host.unavailable.add("data-analysis")
+        with patch.object(self.service, "manager", side_effect=AssertionError("waited for catalog")):
+            self.assertEqual(self.service.get(plain["id"])["item"]["configuration_issues"], [])
+            # A scheduled run can hold this lock while it validates a bound skill.
+            with ThreadPoolExecutor(max_workers=1) as pool, self.host.scheduler.lock:
+                request = pool.submit(Management.dispatch, SimpleNamespace(s=self.host), "favorites.list",
+                                      {"include_issues": False})
+                rows = request.result(timeout=2)
+            self.assertEqual(self.service.run(plain["id"])["status"], "queued")
+        self.assertEqual({item["id"] for item in rows}, {plain["id"], bound["id"]})
+        self.assertTrue(all("configuration_issues" not in item for item in rows))
+        self.assertTrue(next(t for t in self.service.list() if t["id"] == bound["id"])["configuration_issues"])
+        with self.assertRaisesRegex(ValueError, "能力未开启"):
+            self.service.run(bound["id"])
 
     def test_task_keeps_its_model_and_schedule_can_have_an_independent_choice(self):
         config = self.host.config

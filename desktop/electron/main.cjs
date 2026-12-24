@@ -559,7 +559,14 @@ else {
         if (process.platform === 'win32' && /^#[0-9a-f]{6}$/i.test(params.background) && /^#[0-9a-f]{6}$/i.test(params.foreground)) window.setTitleBarOverlay({color:params.background,symbolColor:params.foreground,height:40});
         return {accepted:true};
       }
-      if (method === 'app.reconnect') { backend.ready = backend.start(); await backend.ready; await startup.flush(); publish({ event: 'service_reconnected' }); return { connected: true }; }
+      if (method === 'app.reconnect') {
+        // A bootstrap RPC can fail while the authenticated transport is healthy.
+        if (!backend.initialized || !backend.socket?.writable) backend.ready = backend.start();
+        await backend.ready;
+        await startup.flush();
+        publish({event:'service_reconnected'});
+        return {connected:true};
+      }
       if (method === 'app.ready') {
         startup.ready=true;
         void backend.ready.then(ready => {

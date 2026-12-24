@@ -598,6 +598,27 @@ def _python_dll_dirs(runtime, skill_id=None):
     return _dedupe_paths(dll_dirs)
 
 
+def skill_python_paths(skill_id, runtime=None):
+    """Python import paths shared by in-process tools and sandbox children."""
+    paths = []
+    if skill_id in (None, "python-runner", "command-tools", "presentations"):
+        runtime = runtime or _RUNTIME_CACHE
+        python = runtime.get("python") if runtime else _validate_python_runtime(_resolve_python())[0]
+        runtime_site = os.path.join(_python_runtime_root(python), "Lib", "site-packages")
+        if os.path.isdir(runtime_site):
+            paths.append(runtime_site)
+    if skill_id in ("python-runner", "presentations"):
+        paths.append(os.path.join(get_resource_dir(), "skills", "presentations", "lib"))
+    if skill_id:
+        # A dependency installed on first use must be importable without restarting.
+        python_path = _skill_python_path(skill_id)
+        os.makedirs(python_path, exist_ok=True)
+        paths.append(python_path)
+    if not _is_frozen() and os.environ.get("PYTHONPATH"):
+        paths.extend(os.environ["PYTHONPATH"].split(os.pathsep))
+    return paths
+
+
 def build_sandbox_env(workspace_dir=None, skill_id=None):
     runtime = ensure_sandbox_runtime()
     env = os.environ.copy()
@@ -623,32 +644,16 @@ def build_sandbox_env(workspace_dir=None, skill_id=None):
         env["TMPDIR"] = temp_dir
     env["TEMP"] = temp_dir
 
-    pythonpath_entries = [bootstrap_dir]
-    # The general Python tools use this release's libraries. Skill-specific
-    # extensions keep their own environment without changing the shipped files.
-    if skill_id in (None, "python-runner", "command-tools", "presentations"):
-        runtime_site = os.path.join(_python_runtime_root(runtime.get("python")), "Lib", "site-packages")
-        if os.path.isdir(runtime_site):
-            pythonpath_entries.append(runtime_site)
-    if skill_id in ("python-runner", "presentations"):
-        pythonpath_entries.append(os.path.join(get_resource_dir(), "skills", "presentations", "lib"))
+    env["PYTHONPATH"] = os.pathsep.join([bootstrap_dir, *skill_python_paths(skill_id, runtime)])
     if _is_frozen():
         env["PYTHONNOUSERSITE"] = "1"
         env.pop("PYTHONHOME", None)
     if skill_id:
-        python_path = _skill_python_path(skill_id)
         node_root = _skill_node_root(skill_id)
         node_modules = os.path.join(node_root, "node_modules")
-        os.makedirs(python_path, exist_ok=True)
         os.makedirs(node_root, exist_ok=True)
-        pythonpath_entries.append(python_path)
         env["NODE_PATH"] = node_modules
         env["npm_config_prefix"] = node_root
-
-    existing_pythonpath = env.get("PYTHONPATH", "")
-    if existing_pythonpath and not _is_frozen():
-        pythonpath_entries.append(existing_pythonpath)
-    env["PYTHONPATH"] = os.pathsep.join([item for item in pythonpath_entries if item])
 
     if workspace_dir:
         env["COWORK_WORKSPACE_DIR"] = os.path.abspath(workspace_dir)

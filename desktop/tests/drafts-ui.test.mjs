@@ -15,9 +15,17 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
 const {Backend}=require(${JSON.stringify(path.join(desktop,'electron/backend.cjs'))});
 const original=Backend.prototype.call;let window,backend,saves=0;
 let pause,failLayout='',failOpen='',created=0;
+let failBootstrap=!process.env.COWORK_INPUT_RESTART,preloads=0,homeRequests=0;
 const trace=[],writes=[];
 Backend.prototype.call=async function(method,p={}){
   backend=this;
+  if(method==='app.bootstrap'&&failBootstrap){
+    await this.ready;
+    failBootstrap=false;
+    throw Error('工作台初始数据读取超时');
+  }
+  if(method==='skills.preload')preloads++;
+  if(method==='favorites.list' && p.include_issues===false)homeRequests++;
   if(method==='draft.save'||method==='draft.get'){saves++;throw Error('输入不应发起后台草稿同步');}
   if(method==='conversation.create')created++;
   if(method==='view.save')writes.push({id:p.conversation_id,revision:p.revision});
@@ -43,6 +51,23 @@ app.whenReady().then(async()=>{
   const until=async(code)=>{for(let i=0;i<450;i++){try{if(await read(code))return;}catch{}await delay(40);}throw Error('Timed out: '+code+' '+await read('document.body.textContent'));};
   const text=async value=>read('(()=>{const e=document.querySelector(\'textarea[aria-label="消息输入"]\');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(e,'+JSON.stringify(value)+');e.dispatchEvent(new Event("input",{bubbles:true}));})()');
   const reload=async()=>{await new Promise(resolve=>{window.webContents.once('did-finish-load',resolve);window.webContents.reload();});await until('!!document.querySelector(\'textarea[aria-label="消息输入"]\')');};
+  if(!process.env.COWORK_INPUT_RESTART){
+    await until('document.querySelector(".host-startup")?.textContent.includes("工作台初始数据读取超时")');
+    const socket=backend.socket;
+    assert.ok(socket?.writable);
+    assert.equal(await read('!!document.querySelector(".new-chat,.composer") || document.body.innerText.includes("尚未配置对话模型")'),false);
+    assert.equal(preloads,0);
+    if(process.env.COWORK_DRAFT_SCREENSHOTS){
+      await fs.mkdir(process.env.COWORK_DRAFT_SCREENSHOTS,{recursive:true});
+      await fs.writeFile(path.join(process.env.COWORK_DRAFT_SCREENSHOTS,'startup-failure.png'),(await window.webContents.capturePage()).toPNG());
+    }
+    await read('document.querySelector(".host-startup button.primary").click()');
+    await until('!!document.querySelector(".workbench-home [aria-label=消息输入]")');
+    assert.equal(backend.socket,socket,'retry reused the healthy service connection');
+    for(let i=0;i<100&&(!preloads||!homeRequests);i++)await delay(30);
+    assert.equal(preloads,1);
+    assert.ok(homeRequests);
+  }
   await until('!!document.querySelector(".new-chat")');
   if(process.env.COWORK_INPUT_RESTART){
     await until('!!document.querySelector(".workbench-home [aria-label=消息输入]")');

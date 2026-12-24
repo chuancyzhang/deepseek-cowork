@@ -115,18 +115,22 @@ def ensure_retired(data_dir):
         raise RetirementError(RETIREMENT_FAILED) from None
 
 
-def pending(data_dir, capability):
+def _read_pending(data_dir, query, parameters=()):
     ensure_retired(data_dir)
     path = Path(data_dir) / "knowledge_library.sqlite3"
     if not path.exists():
-        return None
+        return []
     try:
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=40)) as db:
-            row = db.execute("SELECT stage, fingerprint FROM retired_capabilities WHERE capability=?", (capability,)).fetchone()
+            return db.execute(query, parameters).fetchall()
     except (OSError, sqlite3.Error) as exc:
         log.warning("connection_retirement read_failed reason=%s", type(exc).__name__)
         raise RetirementError(RETIREMENT_FAILED) from None
-    return {"stage": row[0], "fingerprint": row[1]} if row else None
+
+
+def pending(data_dir, capability):
+    rows = _read_pending(data_dir, "SELECT stage, fingerprint FROM retired_capabilities WHERE capability=?", (capability,))
+    return {"stage": rows[0][0], "fingerprint": rows[0][1]} if rows else None
 
 
 def require_library_retirement(data_dir):
@@ -232,17 +236,30 @@ def complete_mcp_reconfiguration(server, config_manager):
     log.info("connection_retirement verified capability=%s", capability)
 
 
-def skill_issue(skill, spec, config_manager=None, *, draft=False):
-    if "connection_requirements" in spec:
-        return INCOMPATIBLE_SKILL
-    if draft:
-        return ""
+def skill_issues(specs, config_manager=None):
+    """Check a single inventory against one retirement snapshot. Never cache it across runs."""
+    issues = {name: INCOMPATIBLE_SKILL for name, spec in specs.items() if "connection_requirements" in spec}
+    names = specs.keys() - issues.keys()
+    if not names:
+        return issues
     try:
-        if pending(data_directory(config_manager), skill):
-            return "原资料服务连接已停用，请更新此能力并保存其独立配置。"
+        directory = data_directory(config_manager)
+        if len(names) == 1:
+            name = next(iter(names))
+            blocked = names if pending(directory, name) else ()
+        else:
+            rows = _read_pending(directory, "SELECT capability FROM retired_capabilities")
+            blocked = names.intersection(row[0] for row in rows)
+        issues.update(dict.fromkeys(blocked, "原资料服务连接已停用，请更新此能力并保存其独立配置。"))
     except RetirementError as exc:
-        return str(exc)
-    return ""
+        issues.update(dict.fromkeys(names, str(exc)))
+    return issues
+
+
+def skill_issue(skill, spec, config_manager=None, *, draft=False):
+    if draft:
+        return INCOMPATIBLE_SKILL if "connection_requirements" in spec else ""
+    return skill_issues({skill: spec}, config_manager).get(skill, "")
 
 
 def complete_skill_reconfiguration(config_manager, skill):

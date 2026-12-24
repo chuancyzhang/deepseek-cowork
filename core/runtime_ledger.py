@@ -450,8 +450,10 @@ class LedgerJournal(RuntimeJournal):
         for op in reversed(getattr(self._transaction, "operations", None) or []):
             if op["kind"] == "record" and op["key"] == key:
                 return copy.deepcopy(op["value"])
-        current = self.ledger.record(key)
-        legacy = self._legacy_record(key)
+        return self._newer_record(self.ledger.record(key), self._legacy_record(key), default)
+
+    @staticmethod
+    def _newer_record(current, legacy, default=None):
         if legacy is not None and (current is None or legacy.get("updated_at", 0) > current.get("updated_at", 0)):
             return legacy
         return current if current is not None else default
@@ -477,14 +479,26 @@ class LedgerJournal(RuntimeJournal):
         return sorted(names)
 
     def scan_manifests(self):
-        keys = {key for key in self.ledger.records("sessions/") if key.endswith("/manifest.json")}
-        if (self.legacy_root / "sessions").is_dir():
-            keys.update(path.relative_to(self.legacy_root).as_posix()
-                        for path in (self.legacy_root / "sessions").glob("*/manifest.json"))
+        # Read one projected snapshot. Only materialize manifests, never the
+        # run, attempt or tool payloads that share the sessions/ prefix.
+        self.ledger.barrier()
+        with self.ledger.connection() as db:
+            rows = dict(db.execute("SELECT key,value FROM runtime_records WHERE key GLOB 'sessions/*/manifest.json'"))
+        staged = {op["key"]: op["value"] for op in getattr(self._transaction, "operations", None) or []
+                  if op["kind"] == "record" and op["key"].startswith("sessions/") and op["key"].endswith("/manifest.json")}
+        legacy = {path.relative_to(self.legacy_root).as_posix()
+                  for path in (self.legacy_root / "sessions").glob("*/manifest.json")}
         manifests, errors = [], []
-        for key in sorted(keys):
+        for key in sorted(rows.keys() | staged.keys() | legacy):
             try:
-                manifests.append(self._read(key))
+                if key in staged:
+                    manifest = copy.deepcopy(staged[key])
+                else:
+                    current = json.loads(rows[key]) if key in rows else None
+                    manifest = self._newer_record(current, self._legacy_record(key) if key in legacy else None)
+                if not isinstance(manifest, dict):
+                    raise RuntimeJournalError("运行索引格式无效")
+                manifests.append(manifest)
             except Exception as error:
                 errors.append({"path": key, "error": str(error), "source": "runtime_manifest"})
         return manifests, errors

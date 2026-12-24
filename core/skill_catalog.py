@@ -37,14 +37,19 @@ class SkillChangeEvent:
 class SkillCatalogSnapshot:
     """Immutable-by-convention process snapshot used to create cheap run views."""
 
-    def __init__(self, revision, manager, created_at=None):
+    def __init__(self, revision, manager, created_at=None, *, catalog_sources=None):
         self.revision = int(revision)
         self.manager = manager
         self.created_at = float(created_at or time.time())
         # Build the presentation inventory at the catalog reload boundary. UI
         # navigation must not rediscover disabled skills or read every config.
         # This is separate from the runtime records/tool definitions below.
-        self._display_skills = copy.deepcopy(list(manager.get_all_skills() or []))
+        self._display_skills = copy.deepcopy(list(manager.get_all_skills(catalog_sources) or []))
+
+    def list_skills(self):
+        """Return just the menu fields without copying the full management inventory."""
+        fields = ("name", "display_name", "description", "enabled", "source_kind")
+        return copy.deepcopy([{key: skill.get(key) for key in fields} for skill in self._display_skills])
 
     def display_skills(self):
         """Return owned UI data; callers may decorate it without changing a snapshot."""
@@ -125,10 +130,14 @@ class SkillCatalogService:
         return self.reload(reason="preload")
 
     def reload(self, reason="manual", required_event=None, *, refresh_config=True):
-        started = time.time()
+        started = time.monotonic()
         with self._reload_lock:
             if refresh_config and hasattr(self.config_manager, "load_config"):
                 self.config_manager.load_config()
+            # Share parsed sources only during this rebuild. Future refreshes
+            # (including edits while disabled) must observe the current files.
+            sources = {}
+            loading = time.monotonic()
             manager = SkillManager(
                 self.workspace_dir,
                 self.config_manager,
@@ -136,6 +145,7 @@ class SkillCatalogService:
                 load_mcp_tools=False,
                 prepare_dependencies=False,
                 dependency_coordinator=self.dependency_coordinator,
+                catalog_sources=sources,
             )
             if required_event is not None and required_event.source != "filesystem" and required_event.action in {
                 "created",
@@ -149,8 +159,8 @@ class SkillCatalogService:
                         # Disabled skills belong to the installed catalog, not the runtime catalog.
                         path = manager._find_skill_path(skill_name)
                         if (path and manager._is_skill_directory(path)
-                                and not manager._is_skill_enabled_for_path(skill_name, path)):
-                            record = manager._load_skill_record(skill_name, path)
+                                and not manager._is_skill_enabled_for_path(skill_name, path, sources.get(path))):
+                            record = manager._load_skill_record(skill_name, path, sources.get(path))
                     if record is None:
                         raise RuntimeError(f"Skill '{skill_name}' was not present in the rebuilt catalog.")
                     if record.get("available") is False:
@@ -159,7 +169,9 @@ class SkillCatalogService:
                         )
             # Filesystem work must not hold the publication lock: the UI keeps
             # using the last complete snapshot while a replacement is prepared.
-            snapshot = SkillCatalogSnapshot(self._revision + 1, manager)
+            displaying = time.monotonic()
+            snapshot = SkillCatalogSnapshot(self._revision + 1, manager, catalog_sources=sources)
+            watching = time.monotonic()
             filesystem_signature = self._build_filesystem_signature(manager)
             with self._lock:
                 self._revision = snapshot.revision
@@ -170,7 +182,9 @@ class SkillCatalogService:
                     self.start_watching()
         self._log(
             f"skill_catalog reload_done revision={snapshot.revision} reason={reason} "
-            f"skills={len(manager.skill_records)} duration={time.time() - started:.3f}s"
+            f"skills={len(manager.skill_records)} duration={time.monotonic() - started:.3f}s "
+            f"load_ms={(displaying - loading) * 1000:.1f} inventory_ms={(watching - displaying) * 1000:.1f} "
+            f"watch_ms={(time.monotonic() - watching) * 1000:.1f}"
         )
         return snapshot
 

@@ -252,7 +252,7 @@ function ScopedHome({scope,name,project}: ReturnType<typeof homeScope>) {
   },[scope,attempt]);
   useEffect(()=>{
     let active=true;
-    rpc<ReusableTask[]>('favorites.list')
+    rpc<ReusableTask[]>('favorites.list',{include_issues:false})
       .then(value=>{if(active){setTasks(value);setTaskFailure('');}})
       .catch(e=>{if(active)setTaskFailure(e.message);});
     const off=window.cowork.onEvents(events=>{

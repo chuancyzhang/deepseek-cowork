@@ -66,6 +66,23 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(original, (self.root / "connections.sqlite3").read_bytes())
         self.assertIsNotNone(retirement.pending(self.directory, "mcp:old-server"))
 
+    def test_catalog_checks_retirements_once_and_runtime_checks_live_state(self):
+        self.seed_legacy([("old", "test")])
+        config = ConfigManager()
+        specs = {"old": {}, "ready": {}, "unsupported": {"connection_requirements": []}}
+        retirement.ensure_retired(self.directory)
+        with patch.object(retirement.sqlite3, "connect", wraps=sqlite3.connect) as connect:
+            issues = retirement.skill_issues(specs, config)
+            self.assertEqual(connect.call_count, 2)  # version probe and one inventory query
+        self.assertEqual(set(issues), {"old", "unsupported"})
+        self.assertEqual(issues["unsupported"], retirement.INCOMPATIBLE_SKILL)
+        retirement.complete_skill_reconfiguration(config, "old")
+        self.assertEqual(retirement.skill_issue("old", {}, config), "")
+        with patch.object(retirement.sqlite3, "connect", side_effect=sqlite3.OperationalError("disk error")):
+            blocked = retirement.skill_issues(specs, config)
+        self.assertEqual(blocked["ready"], retirement.RETIREMENT_FAILED)
+        self.assertEqual(blocked["unsupported"], retirement.INCOMPATIBLE_SKILL)
+
     def test_native_login_survives_without_old_bindings(self):
         store = self.seed_native()
         self.assertEqual(store.connection()["user_id"], "old-user")

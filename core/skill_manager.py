@@ -36,7 +36,7 @@ from .mcp_client import (
     summarize_mcp_server,
 )
 from .sandbox_runtime import (
-    build_sandbox_env,
+    skill_python_paths,
     get_runtime_executable,
     install_skill_dependencies,
     read_skill_dependency_status,
@@ -225,6 +225,7 @@ class SkillManager:
         load_mcp_tools=True,
         prepare_dependencies=False,
         dependency_coordinator=None,
+        catalog_sources=None,
     ):
         self.workspace_dir = workspace_dir
         self.config_manager = config_manager
@@ -271,7 +272,7 @@ class SkillManager:
         self.experience_packages = {}
         self.last_load_time = 0
         if auto_load:
-            self.load_skills(load_mcp_tools=load_mcp_tools)
+            self.load_skills(load_mcp_tools=load_mcp_tools, catalog_sources=catalog_sources)
         else:
             self.last_load_time = time.time()
             self._register_builtin_tools()
@@ -470,7 +471,8 @@ class SkillManager:
             return {}
 
     def _skill_identity(self, skill_path):
-        meta, _body = self._parse_skill_md_content(os.path.join(skill_path, "SKILL.md"))
+        md_path = os.path.join(skill_path, "SKILL.md")
+        meta, body = self._parse_skill_md_content(md_path) if os.path.exists(md_path) else ({}, "")
         spec = self._load_skill_json(skill_path)
         source_type = (
             spec.get("source_type")
@@ -485,12 +487,13 @@ class SkillManager:
         )
         return {
             "meta": meta,
+            "body": body,
             "spec": spec,
             "source_type": str(source_type or "").strip(),
             "default_enabled": default_enabled,
         }
 
-    def _is_skill_enabled_for_path(self, skill_name, skill_path):
+    def _is_skill_enabled_for_path(self, skill_name, skill_path, identity=None):
         if skill_name in RETIRED_SKILLS:
             return False
         from .platform_capabilities import skill_unavailable_reason
@@ -501,7 +504,7 @@ class SkillManager:
             return True
         if self._skill_source_kind_for_path(skill_path) == TOOL_SOURCE_CORE_BUILTIN:
             return True
-        identity = self._skill_identity(skill_path)
+        identity = identity or self._skill_identity(skill_path)
         default_enabled = identity.get("default_enabled", True)
         if self.config_manager:
             return self.config_manager.is_skill_enabled(skill_name, default_enabled=default_enabled)
@@ -1230,8 +1233,7 @@ class SkillManager:
 
     def _load_legacy_implementation(self, skill_name, impl_path):
         try:
-            python_path = build_sandbox_env(skill_id=skill_name).get("PYTHONPATH", "")
-            for path in reversed([item for item in python_path.split(os.pathsep) if item]):
+            for path in reversed(skill_python_paths(skill_name)):
                 if os.path.isdir(path) and path not in sys.path:
                     sys.path.insert(0, path)
             try:
@@ -1582,22 +1584,17 @@ class SkillManager:
             return {}
         return self.config_manager.get_skill_config(skill_name)
 
-    def _resolved_skill_config_values(self, skill_name):
-        values = dict(self._skill_config_values(skill_name))
-        record = self._record_for_skill_name(skill_name) or {}
-        for field in (record.get("spec") or {}).get("config_fields") or []:
+    def _resolved_skill_config_values(self, skill_name, fields, values=None):
+        values = dict(values if isinstance(values, dict) else self._skill_config_values(skill_name))
+        for field in fields:
             name = str(field.get("name") or "").strip()
             if name and not str(values.get(name, "") or "").strip() and str(field.get("default") or ""):
                 values[name] = str(field.get("default") or "")
         return values
 
-    def _skill_config_requirement_errors(self, skill_name, values=None):
-        record = self._record_for_skill_name(skill_name) or {}
-        spec = record.get("spec") or {}
+    @staticmethod
+    def _skill_config_requirement_errors(spec, values):
         requirements = spec.get("config_requirements") or []
-        if not requirements:
-            return []
-        values = values if isinstance(values, dict) else self._resolved_skill_config_values(skill_name)
 
         def configured(identifier):
             key = str(identifier or "").strip()
@@ -1628,18 +1625,13 @@ class SkillManager:
 
     def get_skill_config_status(self, skill_name, values=None):
         from .connection_retirement import skill_issue
-        issue = skill_issue(skill_name, (self.skill_records.get(skill_name) or {}).get("spec") or {},
-                            self.config_manager, draft=values is not None)
-        fields = ((self._record_for_skill_name(skill_name) or {}).get("spec") or {}).get("config_fields") or []
-        if isinstance(values, dict):
-            resolved_values = dict(values)
-            for field in fields:
-                name = str(field.get("name") or "").strip()
-                if name and not str(resolved_values.get(name, "") or "").strip() and str(field.get("default") or ""):
-                    resolved_values[name] = str(field.get("default") or "")
-            values = resolved_values
-        else:
-            values = self._resolved_skill_config_values(skill_name)
+        spec = (self._record_for_skill_name(skill_name) or {}).get("spec") or {}
+        issue = skill_issue(skill_name, spec, self.config_manager, draft=values is not None)
+        return self._skill_config_status(skill_name, spec, issue, values)
+
+    def _skill_config_status(self, skill_name, spec, issue, values=None):
+        fields = spec.get("config_fields") or []
+        values = self._resolved_skill_config_values(skill_name, fields, values)
         missing = []
         configured = []
         for field in fields:
@@ -1651,7 +1643,7 @@ class SkillManager:
                 configured.append(name)
             elif field.get("required"):
                 missing.append(name)
-        config_errors = self._skill_config_requirement_errors(skill_name, values=values)
+        config_errors = self._skill_config_requirement_errors(spec, values)
         from .platform_capabilities import skill_unavailable_reason
         platform_issue = skill_unavailable_reason(skill_name)
         if platform_issue:
@@ -1672,8 +1664,9 @@ class SkillManager:
         issue = skill_issue(skill_name, (self.skill_records.get(skill_name) or {}).get("spec") or {}, self.config_manager, draft=draft)
         if issue:
             raise ValueError(issue)
-        fields = ((self._record_for_skill_name(skill_name) or {}).get("spec") or {}).get("config_fields") or []
-        values = self._resolved_skill_config_values(skill_name)
+        spec = (self._record_for_skill_name(skill_name) or {}).get("spec") or {}
+        fields = spec.get("config_fields") or []
+        values = self._resolved_skill_config_values(skill_name, fields)
         env = {}
         missing = []
         for field in fields:
@@ -1688,7 +1681,7 @@ class SkillManager:
                 missing.append(name)
         if missing:
             raise ValueError(f"Skill '{skill_name}' is missing required config: {', '.join(missing)}")
-        config_errors = self._skill_config_requirement_errors(skill_name, values=values)
+        config_errors = self._skill_config_requirement_errors(spec, values)
         if config_errors:
             raise ValueError(f"Skill '{skill_name}' config is incomplete: {'; '.join(config_errors)}")
         return env
@@ -2027,7 +2020,7 @@ class SkillManager:
         if not isinstance(servers, list):
             return
         load_tools = self.load_mcp_tools if load_tools is None else bool(load_tools)
-        package_ready = mcp_package_available()
+        package_ready = None
         for index, server_config in enumerate(servers):
             if not isinstance(server_config, dict):
                 continue
@@ -2050,6 +2043,8 @@ class SkillManager:
                 continue
             tool_refs = []
             dependency_status = {"ok": True, "message": "MCP server is available."}
+            if package_ready is None:
+                package_ready = mcp_package_available()
             if not package_ready:
                 dependency_status = {"ok": False, "message": "Python package 'mcp' is not installed."}
             elif not load_tools:
@@ -2146,14 +2141,27 @@ class SkillManager:
                 continue
             self._ensure_mcp_tools_for_skill(item.get("name"))
 
-    def _load_skill_record(self, skill_name, skill_path):
-        md_path = os.path.join(skill_path, "SKILL.md")
-        meta, body = self._parse_skill_md_content(md_path) if os.path.exists(md_path) else ({}, "")
-        spec = self._load_skill_json(skill_path)
+    def _set_runtime_prompts(self, record):
+        name, spec = record["name"], record["spec"]
+        tools = self.skill_to_tools.get(name)
+        if tools:
+            refs = list(dict.fromkeys([*record["tool_refs"], *tools]))
+            record["tool_refs"] = refs
+            spec["tool_refs"] = list(refs)
+        record["brief"] = self._build_brief_prompt(name, record["meta"], spec, record["tool_refs"])
+        record["prompt"] = self._build_skill_prompt(name, record["meta"], record["body"], spec, record["tool_refs"],
+                                                     experience_entries=[], include_references=False)
+
+    def _load_skill_record(self, skill_name, skill_path, identity=None, *, runtime=False, display_only=False):
+        identity = identity or self._skill_identity(skill_path)
+        meta, body, spec = identity["meta"], identity["body"], dict(identity["spec"])
         tool_refs = self._parse_tool_refs(meta, spec)
         kind = self._normalize_skill_kind(meta, spec)
         if not meta and not spec:
-            return self._build_minimal_skill_record(skill_name, skill_path, tool_refs)
+            record = self._build_minimal_skill_record(skill_name, skill_path, tool_refs)
+            if runtime:
+                self._set_runtime_prompts(record)
+            return record
         spec = self._normalize_skill_spec(skill_name, meta, spec, tool_refs, kind)
         explicit_references = list(spec.get("references") or [])
         artifact_info = discover_skill_artifacts(
@@ -2186,16 +2194,17 @@ class SkillManager:
             "body": body,
             "experience_entries": experience_entries,
         }
-        record["brief"] = self._build_brief_prompt(skill_name, meta, spec, tool_refs)
-        record["prompt"] = self._build_skill_prompt(
-            skill_name,
-            meta,
-            body,
-            spec,
-            tool_refs,
-            experience_entries=experience_entries if spec["disclosure_level_defaults"].get("include_experience_entries") else [],
-            include_references=False,
-        )
+        if display_only:
+            return record
+        if runtime:
+            self._set_runtime_prompts(record)
+        else:
+            record["brief"] = self._build_brief_prompt(skill_name, meta, spec, tool_refs)
+            record["prompt"] = self._build_skill_prompt(
+                skill_name, meta, body, spec, tool_refs,
+                experience_entries=experience_entries if spec["disclosure_level_defaults"].get("include_experience_entries") else [],
+                include_references=False,
+            )
         record["search_text"] = "\n".join(
             [
                 skill_name,
@@ -2232,12 +2241,13 @@ class SkillManager:
         except Exception:
             return None
 
-    def _prepare_skill_dependencies(self, skill_name, skill_path):
+    def _prepare_skill_dependencies(self, skill_name, skill_path, spec=None):
         from .platform_capabilities import skill_unavailable_reason
         issue = skill_unavailable_reason(skill_name)
         if issue:
             return {"ok": False, "message": issue, "unsupported_platform": True}
-        spec = self._load_skill_json(skill_path)
+        if spec is None:
+            spec = self._load_skill_json(skill_path)
         if not isinstance(spec, dict):
             return {"ok": True, "message": "No dependency metadata."}
         python_dependencies = self._coerce_string_list(spec.get("python_dependencies"))
@@ -2907,97 +2917,79 @@ class SkillManager:
         meta["experience"] = current
         self._write_skill_md(md_path, meta, body)
 
-    def get_all_skills(self):
+    def get_all_skills(self, catalog_sources=None):
+        from .connection_retirement import skill_issues
+        from .platform_capabilities import skill_unavailable_reason
+
         self._scan_dist_dirs()
-        all_skills = []
-        seen = set()
+        sources = catalog_sources or {}
+        inventory = {}
         for skills_dir in self._skill_roots_in_load_order():
             if not os.path.exists(skills_dir):
                 continue
-            is_ai_dir = os.path.basename(skills_dir) == "ai_skills"
-            for skill_name in sorted(os.listdir(skills_dir)):
-                if skill_name.startswith(".") or skill_name == "__pycache__" or skill_name in seen or skill_name in RETIRED_SKILLS:
+            for name in sorted(os.listdir(skills_dir)):
+                if name.startswith(".") or name == "__pycache__" or name in inventory or name in RETIRED_SKILLS:
                     continue
-                skill_path = os.path.join(skills_dir, skill_name)
-                if not self._is_skill_directory(skill_path):
+                path = os.path.join(skills_dir, name)
+                if not self._is_skill_directory(path):
                     continue
-                record = self.skill_records.get(skill_name) or self._load_skill_record(skill_name, skill_path)
-                info = {
-                    "name": skill_name,
-                    "display_name": record["meta"].get("display_name") or _humanize_skill_name(skill_name),
-                    "path": skill_path,
-                    "description": record["spec"].get("description") or record["meta"].get("description") or "No description available.",
-                    "user_description": record["meta"].get("description_cn") or record["spec"].get("description_cn") or record["spec"].get("description") or record["meta"].get("description") or "暂无说明。",
-                    "enabled": True,
-                    "tools": list(record.get("tool_refs") or []),
-                    "kind": record["kind"],
-                    "capability_group": record["spec"].get("capability_group"),
-                    "experience_count": len(record.get("experience_entries") or []),
-                    "use_cases": record["spec"].get("triggers") or record["spec"].get("tags") or [],
-                    "risk_level": record["meta"].get("security_level") or record["spec"].get("security_level") or "medium",
-                    "dependency_status": record.get("dependency_status") or {"ok": True},
-                    "script_refs": list(record["spec"].get("script_refs") or []),
-                    "script_entries": list(record["spec"].get("script_entries") or []),
-                    "config_fields": list(record["spec"].get("config_fields") or []),
-                    "config_status": self.get_skill_config_status(skill_name),
-                    "source_format": record["spec"].get("source_format"),
-                    "source_kind": record.get("source_kind") or self._skill_source_kind_for_path(skill_path),
-                }
-                if is_ai_dir:
-                    info["type"] = "ai_generated"
-                    info["created_by"] = "ai"
-                info["enabled"] = self._is_skill_enabled_for_path(skill_name, skill_path)
-                if skill_name == "browser-automation":
-                    info["enabled"] = bool(self.config_manager and self.config_manager.is_skill_enabled(skill_name, False))
-                info.update({k: v for k, v in record["meta"].items() if k != "allowed-tools"})
-                info.update({k: v for k, v in record["spec"].items() if k not in {"workflow", "tool_refs", "experience_policy", "disclosure_level_defaults"}})
+                identity = sources.get(path) or self._skill_identity(path)
+                record = self.skill_records.get(name) or self._load_skill_record(name, path, identity, display_only=True)
+                enabled = self._is_skill_enabled_for_path(name, path, identity)
+                if name == "browser-automation":
+                    enabled = bool(self.config_manager and self.config_manager.is_skill_enabled(name, False))
+                inventory[name] = (record, path, enabled)
+
+        servers = None
+        for name, record in self.skill_records.items():
+            if name in inventory or record.get("spec", {}).get("source_format") != self.MCP_SOURCE_FORMAT:
+                continue
+            if servers is None:
+                servers = {}
+                if self.config_manager and hasattr(self.config_manager, "get_mcp_servers"):
+                    for server in self.config_manager.get_mcp_servers():
+                        key = build_mcp_skill_name(server.get("id") or server.get("name") or "")
+                        servers.setdefault(key, bool(server.get("enabled", True)))
+            inventory[name] = (record, None, servers.get(name, True))
+
+        issues = skill_issues({name: record["spec"] for name, (record, _, _) in inventory.items()}, self.config_manager)
+        all_skills = []
+        for skill_name, (record, skill_path, enabled) in inventory.items():
+            spec, meta = record["spec"], record["meta"]
+            source = self._skill_source_kind_for_path(skill_path) if skill_path else TOOL_SOURCE_MCP
+            info = {
+                "name": skill_name,
+                "display_name": meta.get("display_name") or _humanize_skill_name(skill_name),
+                "path": skill_path or record.get("path") or "",
+                "description": spec.get("description") or meta.get("description") or "No description available.",
+                "user_description": meta.get("description_cn") or spec.get("description_cn") or spec.get("description") or meta.get("description") or "暂无说明。",
+                "enabled": enabled,
+                "tools": list(record.get("tool_refs") or []),
+                "kind": record["kind"],
+                "capability_group": spec.get("capability_group"),
+                "experience_count": len(record.get("experience_entries") or []),
+                "use_cases": spec.get("triggers") or spec.get("tags") or [],
+                "risk_level": meta.get("security_level") or spec.get("security_level") or "medium",
+                "dependency_status": record.get("dependency_status") or {"ok": True},
+                "script_refs": list(spec.get("script_refs") or []),
+                "script_entries": list(spec.get("script_entries") or []),
+                "config_fields": list(spec.get("config_fields") or []),
+                "config_status": self._skill_config_status(skill_name, spec, issues.get(skill_name, "")),
+                "source_format": spec.get("source_format"),
+                "source_kind": record.get("source_kind") or source,
+            }
+            if skill_path and os.path.basename(os.path.dirname(skill_path)) == "ai_skills":
+                info.update(type="ai_generated", created_by="ai")
+            info.update({k: v for k, v in meta.items() if k != "allowed-tools"})
+            info.update({k: v for k, v in spec.items() if k not in {"workflow", "tool_refs", "experience_policy", "disclosure_level_defaults"}})
+            if skill_path:
                 if info.get("source_type") == self.BUNDLED_PLUGIN_SOURCE_TYPE:
                     info["type"] = self.BUNDLED_PLUGIN_SOURCE_TYPE
-                from .platform_capabilities import skill_unavailable_reason
                 issue = skill_unavailable_reason(skill_name)
                 if issue:
                     info.update(enabled=False, platform_unavailable=issue)
-                info["config_fields"] = self.get_skill_config_fields(skill_name)
-                all_skills.append(info)
-                seen.add(skill_name)
-        for skill_name, record in self.skill_records.items():
-            if skill_name in seen:
-                continue
-            if record.get("spec", {}).get("source_format") != self.MCP_SOURCE_FORMAT:
-                continue
-            default_enabled = True
-            mcp_servers = self.config_manager.get_mcp_servers() if self.config_manager and hasattr(self.config_manager, "get_mcp_servers") else []
-            for server_config in mcp_servers:
-                if build_mcp_skill_name(server_config.get("id") or server_config.get("name") or "") == skill_name:
-                    default_enabled = bool(server_config.get("enabled", True))
-                    break
-            info = {
-                "name": skill_name,
-                "display_name": record["meta"].get("display_name") or _humanize_skill_name(skill_name),
-                "path": record.get("path") or "",
-                "description": record["spec"].get("description") or record["meta"].get("description") or "No description available.",
-                "user_description": record["meta"].get("description_cn") or record["spec"].get("description_cn") or record["spec"].get("description") or record["meta"].get("description") or "暂无说明。",
-                "enabled": True,
-                "tools": list(record.get("tool_refs") or []),
-                "kind": record["kind"],
-                "capability_group": record["spec"].get("capability_group"),
-                "experience_count": len(record.get("experience_entries") or []),
-                "use_cases": record["spec"].get("triggers") or record["spec"].get("tags") or [],
-                "risk_level": record["meta"].get("security_level") or record["spec"].get("security_level") or "medium",
-                "dependency_status": record.get("dependency_status") or {"ok": True},
-                "script_refs": list(record["spec"].get("script_refs") or []),
-                "script_entries": list(record["spec"].get("script_entries") or []),
-                "config_fields": list(record["spec"].get("config_fields") or []),
-                "config_status": self.get_skill_config_status(skill_name),
-                "source_format": record["spec"].get("source_format"),
-                "source_kind": record.get("source_kind") or TOOL_SOURCE_MCP,
-            }
-            if self.config_manager:
-                info["enabled"] = default_enabled
-            info.update({k: v for k, v in record["meta"].items() if k != "allowed-tools"})
-            info.update({k: v for k, v in record["spec"].items() if k not in {"workflow", "tool_refs", "experience_policy", "disclosure_level_defaults"}})
+                info["config_fields"] = copy.deepcopy(spec.get("config_fields") or [])
             all_skills.append(info)
-            seen.add(skill_name)
         return all_skills
 
     def import_skill(self, source_path, source_format="auto", *, enabled=None,
@@ -3191,7 +3183,7 @@ class SkillManager:
             print(f"Error checking for updates: {e}")
         return False
 
-    def load_skills(self, load_mcp_tools=None):
+    def load_skills(self, load_mcp_tools=None, *, catalog_sources=None):
         self.tools = {}
         self.tool_definitions = []
         self.tool_registry.clear()
@@ -3222,51 +3214,37 @@ class SkillManager:
                 skill_path = os.path.join(skills_dir, skill_name)
                 if not self._is_skill_directory(skill_path):
                     continue
-                if not self._is_skill_enabled_for_path(skill_name, skill_path):
+                identity = self._skill_identity(skill_path)
+                if catalog_sources is not None:
+                    catalog_sources[skill_path] = identity
+                if not self._is_skill_enabled_for_path(skill_name, skill_path, identity):
                     continue
                 seen.add(skill_name)
                 self.loaded_skill_sources[skill_name] = skill_path
                 self.skill_source_kinds[skill_name] = self._skill_source_kind_for_root(skills_dir)
-                dependency_status = self._prepare_skill_dependencies(skill_name, skill_path)
+                dependency_status = self._prepare_skill_dependencies(skill_name, skill_path, identity["spec"])
                 impl_path = os.path.join(skill_path, "impl.py")
                 if os.path.exists(impl_path):
-                    declarations = self._load_skill_json(skill_path).get("tools") or []
+                    declarations = identity["spec"].get("tools") or []
                     if declarations:
                         try:
-                            self._register_declarative_tools(skill_name, skill_path, declarations)
+                            # Registration fills schema defaults. Keep the source declaration intact.
+                            self._register_declarative_tools(skill_name, skill_path, copy.deepcopy(declarations))
                         except Exception as exc:
                             self.skill_load_errors[skill_name] = str(exc)
                     else:
                         self._load_legacy_implementation(skill_name, impl_path)
-                pending_records.append((skill_name, skill_path, dependency_status))
+                pending_records.append((skill_name, skill_path, identity, dependency_status))
 
-        for skill_name, skill_path, dependency_status in pending_records:
+        for skill_name, skill_path, identity, dependency_status in pending_records:
             try:
-                record = self._load_skill_record(skill_name, skill_path)
+                record = self._load_skill_record(skill_name, skill_path, identity, runtime=True)
             except Exception as e:
                 print(f"[SkillManager] Failed to load skill '{skill_name}' from {skill_path}: {e}")
                 continue
-            registered_tools = list(self.skill_to_tools.get(skill_name) or [])
             if skill_name in self.skill_load_errors:
                 record["available"] = False
                 record["load_error"] = self.skill_load_errors[skill_name]
-            if registered_tools:
-                merged_tool_refs = []
-                for tool_ref in list(record.get("tool_refs") or []) + registered_tools:
-                    if tool_ref not in merged_tool_refs:
-                        merged_tool_refs.append(tool_ref)
-                record["tool_refs"] = merged_tool_refs
-                record["spec"]["tool_refs"] = list(merged_tool_refs)
-            record["brief"] = self._build_brief_prompt(skill_name, record["meta"], record["spec"], record["tool_refs"])
-            record["prompt"] = self._build_skill_prompt(
-                skill_name,
-                record["meta"],
-                record["body"],
-                record["spec"],
-                record["tool_refs"],
-                experience_entries=[],
-                include_references=False,
-            )
             record["search_text"] = "\n".join(
                 [
                     record.get("search_text", ""),

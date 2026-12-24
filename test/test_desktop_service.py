@@ -425,7 +425,7 @@ class DesktopIntegrationTests(unittest.TestCase):
         for modules in [["tasks", "tasks"], ["script"], [{}]]:
             with self.assertRaisesRegex(RuntimeError, "重复或未知"):
                 call("home.apply", scope=scope, layout=dict(preview, modules=modules), revision=0)
-        with self.assertRaisesRegex(RuntimeError, "另一处更新"):
+        with self.assertRaisesRegex(RuntimeError, "保存的内容已更新，请重新载入后核对"):
             call("home.apply", scope=scope, layout=base, revision=-1)
         self.assertEqual(call("home.get", scope=scope), saved)
         self.assertEqual(call("home.get", scope="personal")["revision"], -1)

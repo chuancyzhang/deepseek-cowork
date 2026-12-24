@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+import sys
 import threading
 import time
 import unittest
@@ -69,6 +72,51 @@ class TestSkillCatalogService(unittest.TestCase):
             self.assertFalse(service.is_ready())
             self.assertIs(service.snapshot().manager, manager)
             self.assertEqual(factory.call_count, 2)
+
+    def test_catalog_reads_each_source_once_without_building_child_env_or_importing_disabled_mcp(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = _Config()
+            config.data_dir = root
+            config.is_skill_enabled = lambda name, default_enabled=True: default_enabled
+            servers = [{"id": "off", "name": "Off", "enabled": False}]
+            config.get_mcp_servers = lambda: servers
+            skills = Path(root) / "skills"
+            for name in ("legacy", "declared", "disabled"):
+                path = skills / name
+                path.mkdir(parents=True)
+                (path / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Test\n---\nBody", encoding="utf8")
+                spec = {"default_enabled": name != "disabled"}
+                if name == "declared":
+                    spec["tools"] = [{"name": "hello", "parameters": {"type": "object", "properties": {}}}]
+                (path / "skill.json").write_text(json.dumps(spec), encoding="utf8")
+                if name != "disabled":
+                    (path / "impl.py").write_text(f"def {'hello' if name == 'declared' else 'legacy_tool'}(): return 1\n", encoding="utf8")
+            service = SkillCatalogService(config)
+            with (patch.object(SkillManager, "_skill_roots_in_load_order", return_value=[str(skills)]),
+                  patch("core.sandbox_runtime.get_app_data_dir", return_value=root),
+                  patch.object(sys, "path", list(sys.path)),
+                  patch("core.skill_manager.open", wraps=open) as files,
+                  patch("core.sandbox_runtime._python_dll_dirs") as dll_dirs,
+                  patch("core.skill_manager.mcp_package_available", return_value=True) as mcp):
+                snapshot = service.preload()
+                self.assertFalse(snapshot.manager.skill_load_errors)
+                self.assertIn("legacy_tool", snapshot.manager.tools)
+                self.assertNotIn("disabled", snapshot.manager.skill_records)
+                self.assertNotIn("required", snapshot.manager.skill_records["declared"]["spec"]["tools"][0]["parameters"])
+                menu = {row["name"]: row for row in snapshot.list_skills()}
+                self.assertFalse(menu["disabled"]["enabled"])
+                self.assertNotIn("config_status", menu["legacy"])
+                reads = [Path(call.args[0]) for call in files.call_args_list]
+                for path in skills.glob("*/*"):
+                    if path.name in ("SKILL.md", "skill.json"):
+                        self.assertEqual(reads.count(path), 1, path)
+                mcp.assert_not_called()
+                dll_dirs.assert_not_called()
+                servers[0]["enabled"] = True
+                (skills / "disabled" / "skill.json").write_text('{"default_enabled": true}', encoding="utf8")
+                self.assertIn("disabled", service.reload().manager.skill_records)
+                mcp.assert_called_once()
+                self.assertNotIn("disabled", snapshot.manager.skill_records)
 
     def test_display_inventory_is_owned_and_changes_only_with_snapshot(self):
         first = MagicMock(skill_records={"alpha": {}}, skills_dirs=[])

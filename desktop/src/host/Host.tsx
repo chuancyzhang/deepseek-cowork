@@ -19,20 +19,23 @@ function Runtime({children}:{children:ReactNode}) {
   const sdk=host.get('sdk',()=>new HostSDK(host));
   const value={...controller,registry,sdk};sdk.controller=value;
   const [started,setStarted]=useHostField('host:started',false);
-  const [failure,setFailure]=useHostField('host:failure','');
+  const [,setFailure]=useHostField('host:failure','');
   const [retrying,setRetrying]=useState(false);
+  const canOpen=started && controller.bootstrap.ready;
+  const [startupError,setStartupError]=useState('');
+  const startupFailure=startupError || controller.bootstrap.error;
   const [startupMessage,setStartupMessage]=useState('正在恢复工作台…');
   const [exiting,setExiting]=useState(false);
   const startupReady=useRef(false);
   async function exit(){
     setExiting(true);
     try {await window.cowork.call('app.quit');}
-    catch(error){setFailure((error as Error).message);setExiting(false);}
+    catch(error){setStartupError((error as Error).message);setExiting(false);}
   }
   async function retry(){
     setRetrying(true);
     try {await window.cowork.call('app.reconnect');location.reload();}
-    catch(error){setFailure((error as Error).message);setRetrying(false);}
+    catch(error){setStartupError((error as Error).message);setRetrying(false);}
   }
   useEffect(()=>{
     let alive=true;
@@ -41,9 +44,9 @@ function Runtime({children}:{children:ReactNode}) {
       for(const [key,value] of Object.entries(recovery.value))if(key.startsWith('form:')||key.startsWith('plugin-state:'))host.set(key,value);
       host.set('host:recoveryRevision',recovery.revision);
       try {await registry.refresh();}catch(error){setFailure('自定义界面未能加载：'+(error as Error).message);}
-      if(alive){setStarted(true);await window.cowork.call('app.ui_ready');}
+      if(alive)setStarted(true);
     }
-    void start().catch(error=>{if(alive)setFailure('恢复未保存内容失败：'+error.message);});
+    void start().catch(error=>{if(alive)setStartupError(error.message);});
     const unregister=saves.register('forms',async()=>{
       const value=Object.fromEntries([...host.values].filter(([key])=>key.startsWith('form:')||key.startsWith('plugin-state:')));
       const result=await window.cowork.call<{revision:number}>('host.recovery.save',{value,revision:host.get('host:recoveryRevision',-1)});
@@ -52,7 +55,10 @@ function Runtime({children}:{children:ReactNode}) {
     return ()=>{alive=false;unregister();};
   },[host,registry,saves]);
   useEffect(()=>{
-    if(!started||controller.loading||controller.serviceError||startupReady.current)return;
+    if(canOpen)void window.cowork.call('app.ui_ready').catch(error=>setFailure(error.message));
+  },[canOpen]);
+  useEffect(()=>{
+    if(!canOpen||controller.loading||controller.serviceError||startupReady.current)return;
     let frame=requestAnimationFrame(()=>{
       frame=requestAnimationFrame(()=>{
         startupReady.current=true;
@@ -60,7 +66,7 @@ function Runtime({children}:{children:ReactNode}) {
       });
     });
     return()=>cancelAnimationFrame(frame);
-  },[started,controller.loading,controller.serviceError,controller.error]);
+  },[canOpen,controller.loading,controller.serviceError,controller.error]);
   useEffect(()=>{
     let alive=true;
     void window.cowork.call<{message?:string}|null>('app.startup_status').then(value=>{if(alive&&value?.message)setStartupMessage(value.message);});
@@ -76,13 +82,13 @@ function Runtime({children}:{children:ReactNode}) {
     refresh();
     return()=>{alive=false;unsubscribe();};
   },[host]);
-  if(!started)return <main className="loading host-startup" aria-busy={retrying||!failure}>
+  if(!canOpen)return <main className="loading host-startup" aria-busy={retrying||!startupFailure}>
     <h1><BrandLabel/></h1>
-    <p role="status">{exiting?'正在停止后台并退出…':failure?'暂时无法打开工作台':startupMessage}</p>
-    {failure&&<><p>原有数据仍保留。可查看诊断日志，处理后重试。</p>
-      <details><summary>错误详情</summary><pre>{failure}</pre></details>
+    <p role="status">{exiting?'正在停止后台并退出…':startupFailure?'暂时无法打开工作台':startupMessage}</p>
+    {startupFailure&&<><p>原有数据仍保留。请重试，或查看诊断日志。</p>
+      <details open><summary>错误详情</summary><pre>{startupFailure}</pre></details>
       <div className="button-row"><button className="primary" disabled={retrying||exiting} onClick={()=>void retry()}>{retrying?'正在重试…':'重试'}</button>
-        <button className="secondary" onClick={()=>void window.cowork.call('app.logs').catch(error=>setFailure(error.message))}>查看诊断日志</button></div></>}
+        <button className="secondary" onClick={()=>void window.cowork.call('app.logs').catch(error=>setStartupError(error.message))}>查看诊断日志</button></div></>}
     <button className="secondary" disabled={exiting} onClick={()=>void exit()}>退出应用</button>
   </main>;
   return <ControllerContext.Provider value={value}><EnterpriseAccountProvider confirm={controller.confirm} onError={controller.error}>{children}</EnterpriseAccountProvider></ControllerContext.Provider>;

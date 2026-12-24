@@ -79,6 +79,9 @@ class Management:
     def dispatch(self, method, p):
         if method == "skills.computer_control":
             return self.computer_control(p)
+        if method == "favorites.list" and p.get("include_issues") is False:
+            # Home reads a configuration snapshot without waiting on discovery.
+            return self.s.automations.list(include_issues=False)
         with self.lock:
             return self._dispatch(method, p)
 

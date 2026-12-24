@@ -10,6 +10,7 @@ import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import copy
+import faulthandler
 import io
 import hashlib
 import json
@@ -29,8 +30,21 @@ PROTOCOL_VERSION = 2
 
 class DesktopService:
     def __init__(self, publish, startup=None, *, defer_skills=False):
-        startup = startup or (lambda _message: None)
-        startup("正在准备本地服务…")
+        started = stage_started = time.monotonic()
+        stage = None
+
+        def advance(name, message=None):
+            nonlocal stage, stage_started
+            now = time.monotonic()
+            if stage:
+                log.info("startup_stage_done stage=%s duration_ms=%.1f", stage, (now - stage_started) * 1000)
+            stage, stage_started = name, now
+            if message:
+                log.info("startup_stage_begin stage=%s", name)
+                if startup:
+                    startup(message)
+
+        advance("imports", "正在准备本地服务…")
         # Initialize the Office native extension chain before creating RPC
         # workers. On Windows/Python 3.14, first NumPy initialization from a
         # worker can block inside the DLL loader and leave file.open pending.
@@ -55,20 +69,21 @@ class DesktopService:
         self.publish = publish_workspace_event
         database = existing_database(get_app_data_dir())
         self.new_installation = not database.exists() and not (Path(get_app_data_dir()) / "config.json").exists()
-        startup("正在恢复设置与历史…")
+        advance("storage", "正在恢复设置与历史…")
         # The host resolves the existing production directory before startup.
         # Development directories must never import a user's history implicitly.
         self.config = DesktopConfigManager(migrate_legacy=False)
         self.storage = DesktopChatStorage(str(database))
         self.store = DesktopStore(self.storage)
         from core.runtime_ledger import RuntimeLedger, LedgerJournal
+        advance("wal", "正在恢复运行日志…")
         self.ledger = RuntimeLedger(self.storage)
         self.storage.runtime_ledger = self.ledger
         journal = LedgerJournal(self.ledger)
-        startup("正在恢复运行状态…")
+        advance("coordinator", "正在恢复运行状态…")
         self.state = RuntimeCoordinator(self.config, storage=self.storage, journal=journal, defer_skills=defer_skills)
         self.state.desktop_store = self.store
-        startup("正在准备工作台…")
+        advance("workspace", "正在准备工作台…")
         self.lock = threading.RLock()
         from core.desktop_conversations import ConversationActions
         self.conversations = ConversationActions(self)
@@ -80,11 +95,13 @@ class DesktopService:
         self.closing = False
         self.shutdown_complete = False
         self.shutdown_lock = threading.Lock()
+        advance("jobs", "正在整理后台任务…")
         from core.desktop_jobs import DesktopJobs
         from core.desktop_management import Management
         from core.desktop_scheduler import DesktopScheduler
         self.jobs = DesktopJobs(self)
         self.management = Management(self)
+        advance("settings", "正在读取设置和模型…")
         from core.desktop_settings import DesktopSettings
         self.settings_pages = DesktopSettings(self)
         from core.desktop_updates import DesktopUpdates
@@ -93,14 +110,17 @@ class DesktopService:
         self.models = DesktopModels(self)
         from core.desktop_skillhub import DesktopSkillHub
         self.skillhub = DesktopSkillHub(self)
+        advance("scheduler", "正在整理定时任务记录…")
         self.scheduler = DesktopScheduler(self)
         from core.task_automation import TaskAutomationService
         self.automations = TaskAutomationService(self)
         self.scheduler.lock = self.automations.lock
         self.scheduler.initialize_history()
         self.config.task_automation_service = self.automations
+        advance("connections", "正在准备连接组件…")
         from core.desktop_connections import Connections
         self.connections = Connections(self)
+        advance("components", "正在准备工作区和文件…")
         from core.desktop_workbench import DesktopWorkbench
         self.workbench = DesktopWorkbench(self)
         from core.desktop_workbench import DesktopFiles
@@ -146,14 +166,18 @@ class DesktopService:
                 finally:
                     handler.rfile = original
 
+        advance("messaging", "正在准备本地通信…")
         self.server = DaemonServer(("127.0.0.1", 0), AuthenticatedHandler, self.state)
         self.port = self.server.server_address[1]
         from core.desktop_messaging import DesktopMessaging
         self.messaging = DesktopMessaging(self)
         threading.Thread(target=self.server.serve_forever, name="desktop-agent-host", daemon=True).start()
+        advance("media", "正在恢复媒体任务…")
         self.media.recover()
+        advance("runs", "正在核对未完成的对话…")
         self.state.recover_runs()
-        log.info("service_ready protocol=%s", PROTOCOL_VERSION)
+        advance(None)
+        log.info("service_ready protocol=%s duration_ms=%.1f", PROTOCOL_VERSION, (time.monotonic() - started) * 1000)
 
     def request_agent(self, payload, timeout=10):
         result = self.state.request(payload)
@@ -331,8 +355,7 @@ class DesktopService:
             self.state.skill_catalog.start_preload()
             return {"accepted": True}
         if method == "skills.list":
-            snapshot = self.state.skill_catalog.snapshot()
-            return [{key: skill.get(key) for key in ("name", "display_name", "description", "enabled", "source_kind")} for skill in snapshot.display_skills()]
+            return self.state.skill_catalog.snapshot().list_skills()
         if method == "workbench.result":
             return self.request_agent({**p, "action": "workbench_result"})
         if method == "app.shutdown":
@@ -415,8 +438,15 @@ def main():
         # host can observe progress or stop startup without spawning a rival.
         transport.start()
         publish = transport.publish
+
+    def startup_progress(message):
+        # Arm only in the dedicated service process. The host redirects stderr
+        # to desktop-service.log. Dump stacks once per stalled stage, no locals.
+        faulthandler.dump_traceback_later(30)
+        transport.progress(message)
+
     try:
-        service = DesktopService(publish, startup=transport.progress if transport else None, defer_skills=args.serve)
+        service = DesktopService(publish, startup=startup_progress if transport else None, defer_skills=args.serve)
         if transport:
             transport.progress("工作台已准备就绪")
     except BaseException as error:
@@ -428,6 +458,9 @@ def main():
             log.info("startup_cancelled original_data_retained=true")
             return 0
         raise
+    finally:
+        if transport:
+            faulthandler.cancel_dump_traceback_later()
     if transport:
         transport.start(service)
         service.scheduler.start()

@@ -99,6 +99,28 @@ class RuntimeLedgerTests(unittest.TestCase):
         self.assertEqual(self.journal.get_run("chat", "old-run")["status"], "interrupted")
         self.assertEqual([e["sequence"] for e in self.journal.read_events("chat", "old-run")], [1, 2])
 
+    def test_manifest_scan_batches_and_merges_legacy_and_staged_records(self):
+        from core.runtime_journal import RuntimeJournal
+        legacy = RuntimeJournal(self.root)
+        for cid in ("newer", "older"):
+            legacy.begin_run(cid, "old", writer_owner="legacy", base_messages=[])
+        ledger = self.open()
+        keys = {cid: self.journal._manifest_path(cid).replace("\\", "/") for cid in ("newer", "older", "local")}
+        with ledger.connection() as db:
+            db.executemany("INSERT INTO runtime_records VALUES(?,?)", [
+                (keys["newer"], json.dumps({"session_id": "newer", "updated_at": 0})),
+                (keys["older"], json.dumps({"session_id": "older", "updated_at": 10**12})),
+                ("sessions/chat/runs/ignored.json", "invalid unrelated payload"),
+                ("sessions/chat/manifest.json", "invalid manifest")])
+        with self.journal.session_lock("local"):
+            self.journal._atomic_write(keys["local"], {"session_id": "local", "active_run_id": "staged"})
+            with patch.object(ledger, "connection", wraps=ledger.connection) as connections:
+                manifests, errors = self.journal.scan_manifests()
+                self.assertEqual(connections.call_count, 1)
+        self.assertEqual([item["path"] for item in errors], ["sessions/chat/manifest.json"])
+        self.assertEqual({m["session_id"]: m.get("active_run_id") for m in manifests},
+                         {"newer": "old", "older": None, "local": "staged"})
+
     def test_corrupt_original_record_is_reported_without_substitution(self):
         from core.runtime_journal import RuntimeJournal
         legacy = RuntimeJournal(self.root)

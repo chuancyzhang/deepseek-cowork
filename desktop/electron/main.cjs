@@ -34,7 +34,7 @@ const dataDir = resolveDataDirectory({ explicit: process.env.COWORK_APP_DATA_DIR
 app.setPath('userData', path.join(dataDir, 'desktop-browser'));
 const entry = pathToFileURL(path.join(__dirname, '../dist/index.html')).href;
 const allowed = new Set(['app.bootstrap', 'conversation.create', 'conversation.list', 'conversation.get', 'conversation.questions', 'conversation.usage', 'conversation.rename', 'conversation.promote_sidebar',
-  'conversation.archive', 'conversation.send', 'conversation.stop', 'conversation.steer', 'draft.save', 'view.save', 'view.get', 'interaction.respond',
+  'conversation.archive', 'conversation.send', 'conversation.stop', 'conversation.steer', 'input.imported', 'view.save', 'view.layout', 'view.get', 'interaction.respond',
   'settings.get', 'settings.save_model', 'settings.select_model', 'settings.permission', 'settings.theme', 'settings.context', 'workspace.list', 'workspace.changes', 'workspace.diff', 'workspace.file_history',
   'workspace.create', 'workspace.attach', 'workspace.attach_data', 'workspace.read_pasted_text', 'file.open', 'file.save', 'skills.list', 'workbench.result']);
 for (const method of ['project.list', 'project.save', 'project.edit', 'project.archive', 'project.restore', 'conversation.search',
@@ -164,7 +164,7 @@ async function createWindow() {
   window.setMenuBarVisibility(false);
   snippetHost.attach(window.webContents);
   window.webContents.on('console-message', details => {
-    if (!['workbench_render_failed ', 'message_projection_unplaced ', 'native_preview_started ', 'native_preview_ready ', 'native_preview_failed ', 'native_preview_layout ', 'native_preview_warning '].some(prefix=>details.message?.startsWith(prefix))) return;
+    if (!['conversation_state ', 'workbench_render_failed ', 'message_projection_unplaced ', 'native_preview_started ', 'native_preview_ready ', 'native_preview_failed ', 'native_preview_layout ', 'native_preview_warning '].some(prefix=>details.message?.startsWith(prefix))) return;
     // Persist explicit renderer diagnostics only, never general page console output.
     void fs.mkdir(path.join(dataDir, 'logs'), {recursive:true})
       .then(() => fs.appendFile(path.join(dataDir, 'logs', 'desktop-renderer.log'), `${new Date().toISOString()} ${details.message}\n`))

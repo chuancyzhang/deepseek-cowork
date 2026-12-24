@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Drafts } from '../src/drafts.ts';
+import { WorkspaceSaves } from '../src/host/workspaceSaves.ts';
 
 function fixture() {
   const journal = new Map();
@@ -90,6 +91,7 @@ test('legacy conflicts cannot replace current input or require backend synchroni
   const f = fixture();
   const value = {text:'当前输入', attachments:[{name:'附件.txt', path:'a.txt', size:2}]};
   f.storage.setItem(f.store.key('a'), JSON.stringify({value, revision:0, dirty:true, conflict:true, error:'旧版本冲突'}));
+  assert.equal(f.store.recovery('a').initialized,true);
   const restored = new Drafts(f.rpc, f.storage);
   restored.get('a'); // React may read before the conversation snapshot arrives.
   for (let i=0;i<3;i++) {
@@ -163,9 +165,97 @@ test('failed local storage preserves visible input and blocks transfer or sendin
   f.storage.setItem=()=>{throw Error('disk full');};
   assert.throws(()=>f.store.change('a',{text:'不能丢',attachments:[]}),/disk full/);
   assert.equal(notified,1);assert.equal(f.store.get('a').value.text,'不能丢');
-  await assert.rejects(f.store.carry('a','new'),/disk full/);
+  await assert.rejects(f.store.carry('a','new'),/原内容仍保留/);
   assert.equal(f.store.get('a').value.text,'不能丢');
   await assert.rejects(f.store.submit('a',{text:'不能丢',attachments:[]}),/disk full/);
   assert.equal(f.calls.length,0);
   assert.equal(f.store.needsRecovery('a'),false,'a local write failure never becomes an uncertain send');
+});
+
+test('a failure releasing the old input never publishes a transfer or leaves a duplicate on restart',async()=>{
+  const f=fixture(), value={text:'仍在原聊天',attachments:[]};
+  f.store.change('a',value);
+  const write=f.storage.setItem;
+  f.storage.setItem=(key,data)=>{
+    if(key===f.store.key('a'))throw Error('disk full');
+    write(key,data);
+  };
+  await assert.rejects(f.store.carry('a','new'),/原内容仍保留/);
+  for(const store of [f.store,new Drafts(f.rpc,f.storage)]) {
+    assert.deepEqual(store.get('a').value,value);
+    assert.equal(store.get('new').initialized,false);
+  }
+});
+
+test('initial input is acknowledged only after local persistence, including an intentional clear', () => {
+  const f=fixture(),initial={revision:7,value:{text:'团队任务',attachments:[{path:'ref'}]}};
+  const write=f.storage.setItem;
+  f.storage.setItem=()=>{throw Error('disk full')};
+  assert.throws(()=>f.store.importInput('a',initial),/disk full/);
+  assert.equal(f.calls.length,0);
+  assert.deepEqual(f.store.get('a').value,initial.value);
+  f.storage.setItem=write;
+  f.store.importInput('a',initial);
+  assert.deepEqual(f.calls,[{method:'input.imported',params:{conversation_id:'a',revision:7}}]);
+  f.store.change('a',{text:'',attachments:[]});
+  const after=new Drafts(f.rpc,f.storage);after.importInput('a',initial);
+  assert.equal(after.get('a').value.text,'');
+});
+
+test('leaving a chat before opening does not mark its unimported input as cleared',async()=>{
+  const f=fixture();
+  await f.store.carry('a','new');
+  f.store.importInput('a',{revision:0,value:{text:'原始输入',attachments:[]}});
+  assert.equal(f.store.get('a').value.text,'原始输入');
+  assert.equal(f.store.get('new').value.text,'');
+});
+
+const snapshot=(text='',scrollTop=0)=>({
+  editors:[{path:'file',name:'file',text,saved:'',fingerprint:'f'}],
+  workspace:{task:{section:'calls'},selected:'new'},scrollTop
+});
+
+test('unrestored work is never sampled and slow or failed layout writes do not block saving edits',async()=>{
+  const layout=Promise.withResolvers(),warned=Promise.withResolvers(),calls=[];
+  const saves=new WorkspaceSaves(async(method,p)=>{
+    calls.push([method,p]);
+    if(method==='view.layout')return layout.promise;
+    return {revision:p.revision+1};
+  },warned.resolve);
+  saves.opening('a');
+  await saves.save('a',()=>assert.fail('partial state sampled'));
+  saves.restore('a',7,snapshot('未保存'));
+  await saves.save('a',async()=>snapshot('未保存',90));
+  assert.deepEqual(calls.map(c=>c[0]),['view.layout']);
+  assert.equal(JSON.stringify(calls[0]).includes('未保存'),false);
+  await saves.save('a',async()=>snapshot('新的文字',100));
+  assert.equal(calls[1][0],'view.save');
+  assert.equal(calls[1][1].revision,7);
+  assert.equal(calls[1][1].value.editors[0].text,'新的文字');
+  assert.equal('scrollTop' in calls[1][1].value,false);
+  layout.reject(Error('layout failed'));assert.equal(await warned.promise,'a');
+  saves.opening('a');
+  await saves.save('a',()=>assert.fail('an earlier revision does not make a new activation writable'));
+});
+
+test('captures serialize per chat, real conflicts retain their base and clean files do not carry text',async()=>{
+  const first=Promise.withResolvers(),writes=[];
+  const saves=new WorkspaceSaves(async(method,p)=>{
+    if(method==='view.layout')return {};
+    writes.push([p.conversation_id,p.revision,p.value.editors[0]?.text]);
+    if(p.revision===8)throw Error('conflict');
+    return {revision:p.revision+1};
+  },assert.fail);
+  saves.restore('a',7,snapshot());
+  saves.restore('b',-1,snapshot());
+  const slow=saves.save('a',()=>first.promise);
+  const newer=saves.save('a',async()=>snapshot('第二次'));
+  await saves.save('b',async()=>snapshot('其他会话'));
+  first.resolve(snapshot('第一次'));await slow;
+  await assert.rejects(newer,/conflict/);
+  await assert.rejects(saves.save('a',async()=>snapshot('重试')),/conflict/);
+  await saves.save('b',async()=>snapshot());
+  assert.deepEqual(writes,[['b',-1,'其他会话'],['a',7,'第一次'],['a',8,'第二次'],['a',8,'重试'],['b',0,undefined]]);
+  saves.restore('unknown',undefined,snapshot());
+  await assert.rejects(saves.save('unknown',async()=>snapshot('未确认')),/版本/);
 });

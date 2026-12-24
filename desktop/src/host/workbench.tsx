@@ -24,6 +24,7 @@ import {useHost,useHostField,useSessionField,useConversation} from './context';
 import {conversationAt,receiveConversation,receiveEvents,receiveRun,presentOpenedBrowser} from './conversations';
 import {useDraft} from './draftState';
 import {SaveCoordinator} from './saveCoordinator';
+import {stateLog, WorkspaceSaves} from './workspaceSaves';
 import {noticeForEvent, resolveTaskNotice, type TaskTarget} from './taskNotices';
 import {currentBrand} from '../branding';
 export function useWorkbenchController() {
@@ -148,6 +149,9 @@ export function useWorkbenchController() {
   const composer = useRef<HTMLTextAreaElement>(null);
   const selectedId = useMemo(() => host.ref<string>('navigation:selected', ''), [host]);
   const loadGeneration = useRef(0);
+  const opening = useRef<{id:string; ready:Promise<void>; refresh?:Promise<void>; jump?:string} | null>(null);
+  const navigation = useRef(0);
+  const newChatPending = useRef(false);
   const draftRef = {get current() {return drafts.get(selectedId.current).value;}};
   const editorsRef = host.ref<Editor[]>(() => host.sessionKey('editors'), []);
   const editorFlush = useRef(new Map<string, () => Promise<string>>());
@@ -160,8 +164,9 @@ export function useWorkbenchController() {
   };}};
   const pendingSteering = useRef(new Map<string,{id:string;signature:string}>());
   const closePending = useRef(false);
-  const viewRevisions = useRef(new Map<string, number>());
-  const viewQueue = useRef(Promise.resolve<any>(null));
+  const [workspaceSaves] = useState(()=>new WorkspaceSaves(call,id=>{
+    if(selectedId.current===id)setNotice('未能记住这次界面布局，仍可继续聊天。');
+  }));
   const theme = settings?.theme || 'light';
   const leaveManagement = useRef<() => Promise<boolean>>(async () => true);
   const registerLeave = useCallback((callback: () => Promise<boolean>) => { leaveManagement.current = callback; }, []);
@@ -190,11 +195,13 @@ export function useWorkbenchController() {
   }, [error]);
   const confirm = useCallback((title: string, detail: string, choices: string[]) => new Promise<number>(resolve => setAsk({ title, detail, choices, resolve })), []);
 
-  function applyDraft(value: Draft, dirty = true) {
-    if (dirty) {
-      try { drafts.change(selectedId.current, value); }
-      catch { error('本机草稿缓存无法写入，请保存或复制当前内容。'); }
-    }
+  function applyDraft(value: Draft) {
+    try { drafts.change(selectedId.current, value); }
+    catch { error('本机未能保留输入，请先复制文字并检查可用空间。'); }
+  }
+  function importInput(id:string, initial:Conversation['initial_input']) {
+    try {drafts.importInput(id,initial);}
+    catch {error('输入已恢复到界面，本机未能保存。请先复制文字并检查可用空间。');}
   }
   function setDraft(text: string) { applyDraft({ ...draftRef.current, text }); }
   function setAttachments(value: Attachment[] | ((previous: Attachment[]) => Attachment[])) {
@@ -295,7 +302,7 @@ export function useWorkbenchController() {
   }
   async function pageHistory(direction:'older'|'newer', manual=false) {
     const chat = stateRef.current.current, id = chat?.id;
-    if (!chat || !id || paging.current || (direction==='older' ? !chat.has_more : !chat.has_newer)) return;
+    if (!chat || !id || opening.current || paging.current || (direction==='older' ? !chat.has_more : !chat.has_newer)) return;
     // Reflow in the old viewport must not supersede an in-flight history jump.
     if (!manual && host.get<number>(host.sessionKey('windowReads',id),0)) return;
     const cursor = direction==='older' ? {before:chat.before} : {after:chat.after};
@@ -353,9 +360,9 @@ export function useWorkbenchController() {
   function draftSummaries(items: Conversation[]) {
     return items.map(item => {
       const entry = drafts.recovery(item.id);
-      if (!entry || item.has_messages || item.meta.manual_title) return item;
+      if (!entry?.initialized || item.has_messages || item.meta.manual_title) return item;
       if (!entry.value.text.trim() && !entry.value.attachments.length) return {...item, display_title:item.title};
-      return {...item, has_content:true, display_title: '草稿 · ' +
+      return {...item, has_content:true, display_title: '未发送 · ' +
         (entry.value.text.trim().slice(0,32) || entry.value.attachments[0]?.name || item.title)};
     });
   }
@@ -492,9 +499,11 @@ export function useWorkbenchController() {
       await saveDraft(); await saveView();
       await call('conversation.' + action, { conversation_id: item.id });
       if (selectedId.current === item.id && ['archive', 'delete'].includes(action)) {
+        navigation.current++;
+        releaseWindow(item.id); setLoading(false);
         selectedId.current = ''; setCurrent(null); setEvents([]); setInteraction(null); setEditors([]); setActiveFile(''); setWorkspaceOpen(false);
         const state = await call('app.bootstrap');
-        const entry = drafts.restore('', state.home_draft); applyDraft(entry.value, false);
+        importInput('',state.initial_input);
       }
       await refreshList();
     } catch (failure) { error((failure as Error).message); }
@@ -515,30 +524,71 @@ export function useWorkbenchController() {
     if (value) drafts.change(id, value);
     return drafts.save(id);
   }, []);
-  const saveView = useCallback(async (id = selectedId.current) => {
-    if (!id) return;
-    const snapshots = new Map<string, string>();
-    if(id===selectedId.current)for (const [path, flush] of editorFlush.current) snapshots.set(path, await flush());
+  function workspaceSnapshot(id:string, snapshots = new Map<string,string>()) {
     const field=<T,>(name:string,initial:T)=>host.get<T>(host.sessionKey(name,id),initial);
     const value = { creationOpen:field('creationOpen',false), creationTab:field('creationTab','design'), creationScope:field('creationScope','整个界面'), workspaceOpen: field('workspaceOpen',false), workspace: field('workspaceView',emptyWorkspace()),
       activeFile: field('activeFile',''), readingAnchor: id===selectedId.current ? (!nearBottom.current ? readingAnchor() : null) : field('readingAnchor',null),
       scrollTop: id===selectedId.current ? (nearBottom.current ? 0 : scroll.current?.scrollTop ?? field('scrollTop',0)) : field('scrollTop',0),
       editors: field<Editor[]>('editors',[]).map(editor => ({ path: editor.file.path, name:editor.file.name, untitled:Boolean(editor.file.payload.untitled), text: snapshots.get(editor.file.path) ?? editor.text, saved: editor.saved, fingerprint: editor.file.fingerprint })) };
-    if (value.workspace.reviewEdits) value.workspace = {...value.workspace, reviewEdits:Object.fromEntries(Object.entries(value.workspace.reviewEdits).map(([key,edit]) => [key, {...edit,...(edit.filePath && snapshots.has(edit.filePath) ? {officeText:snapshots.get(edit.filePath)} : {})}]))};
+    for (const [key,edit] of Object.entries(value.workspace.reviewEdits || {})) {
+      const text=edit.filePath ? snapshots.get(edit.filePath) : undefined;
+      if(text!==undefined && text!==edit.officeText)
+        value.workspace={...value.workspace,reviewEdits:{...value.workspace.reviewEdits,[key]:{...edit,officeText:text}}};
+    }
+    return value;
+  }
+  const saveView = useCallback((id = selectedId.current) => workspaceSaves.save(id,async()=>{
+    const snapshots = new Map<string,string>();
+    if (selectedId.current===id) for (const [path,flush] of [...editorFlush.current]) {
+      snapshots.set(path,await flush());
+    }
+    const value=workspaceSnapshot(id,snapshots);
     host.set(host.sessionKey('readingAnchor',id),value.readingAnchor);
     host.set(host.sessionKey('scrollTop',id),value.scrollTop);
-    viewQueue.current = viewQueue.current.catch(() => undefined).then(async () => {
-      const receipt = await call('view.save', { conversation_id: id, value, revision: viewRevisions.current.get(id) ?? -1 });
-      viewRevisions.current.set(id, receipt.revision);
-    });
-    await viewQueue.current;
-  }, []);
+    return value;
+  }), [workspaceSaves]);
   async function refreshFiles(id = selectedId.current, path?: string) {
     if (!id) return;
     try { const result = await call('workspace.list', { conversation_id: id, path }); if (selectedId.current === id) setFileTree(result); }
     catch (failure) { if (selectedId.current === id) setFileTree((previous: any) => ({...previous, error: (failure as Error).message})); }
   }
   async function loadConversation(id: string, preserve = false, jump?:string) {
+    if(selectedId.current!==id)return;
+    const active=opening.current;
+    if(preserve && active?.id===id) {
+      // A burst of background events needs one fresh page after restoration.
+      // Live deltas continue to enter receiveEvents throughout.
+      if(jump)active.jump=jump;
+      const generation=loadGeneration.current;
+      if(!active.refresh) {
+        stateLog('refresh_deferred',id,{generation});
+        active.refresh=active.ready.then(()=>{
+          if(generation===loadGeneration.current && selectedId.current===id)
+            return readConversation(id,true,active.jump);
+        });
+      }
+      return active.refresh;
+    }
+    if(preserve)return readConversation(id,true,jump);
+    const issue=host.sessionKey('openError',id);
+    host.set(issue,'');
+    workspaceSaves.opening(id);
+    const request={id,ready:readConversation(id,false,jump)};
+    opening.current=request;
+    const generation=loadGeneration.current;
+    stateLog('opening',id,{generation});
+    try {await request.ready;}
+    catch(failure) {
+      stateLog('open_failed',id,{generation,reason:(failure as Error).name});
+      if(opening.current===request) {
+        host.set(issue,(failure as Error).message);
+        throw failure;
+      }
+    } finally {
+      if(opening.current===request)opening.current=null;
+    }
+  }
+  async function readConversation(id:string,preserve:boolean,jump?:string) {
     const target = pendingReveal.current;
     const prior = stateRef.current.current;
     function visibleAnchor() {
@@ -551,18 +601,23 @@ export function useWorkbenchController() {
     const location = target?.conversationId===id ? {} :
       jump && jump!=='latest' ? {around:jump} : anchored && (prior?.has_newer ||
         pages.current.at(-1)?.message_positions?.[anchored.source || anchored.id]==null) ? {around:anchored.source || anchored.id,restore_position:anchored.position} : {};
-    let value = await readDisplayPage(id,{activate:!preserve,...location});
+    const {initial_input, ...first} = await readDisplayPage(id,{activate:!preserve,...location});
+    let value=first;
     if (selectedId.current !== id || generation !== loadGeneration.current) return;
+    if(!preserve)importInput(id,initial_input);
     if(target?.conversationId===id && value.has_more &&
        !value.messages?.some(m=>m.meta?.turn_id===target.runId)) {
       value=await readDisplayPage(id,{around_run:target.runId});
       if(selectedId.current!==id || generation!==loadGeneration.current)return;
     }
-    const saved = !preserve && !target && value.view?.readingAnchor;
+    const saved = !preserve && !target && first.view?.readingAnchor;
     if (saved && value.message_positions?.[saved.source || saved.id]==null) {
       value=await readDisplayPage(id,{around:saved.source || saved.id,restore_position:saved.position ?? 0});
       if (selectedId.current !== id || generation !== loadGeneration.current) return;
     }
+    // Paging and refresh return history only. Never replace the editor baseline
+    // with a later history read or take an unobserved revision from it.
+    value={...value,view:preserve?prior?.view:first.view};
     if(jump==="latest")setFollowing(true);
     pages.current=[value];
     // The request identified a page. The user may have moved while it loaded.
@@ -580,27 +635,41 @@ export function useWorkbenchController() {
     const finished = pending && unwrapEvents(value.events || []).some(event => event.type === 'interaction_finished' && event.data?.request_id === pending.data?.request_id);
     if (!value.has_newer) setInteraction(isActive(value.run?.status) && !finished ? pending?.data || null : null);
     if (!preserve) {
-      drafts.restore(id, {value: value.draft || {text:'', attachments:[]}});
-      await drafts.recoverSubmission(id);
+      if(drafts.needsRecovery(id))await drafts.recoverSubmission(id).catch(failure=>{
+        stateLog('receipt_failed',id,{reason:failure.name});
+        if(selectedId.current===id)error('上一条消息的接收状态尚未确认，请在输入框上方核对。');
+      });
       if (selectedId.current !== id || generation !== loadGeneration.current) return;
-      applyDraft(drafts.get(id).value, false);
-      viewRevisions.current.set(id, value.view_revision ?? -1);
-      setCreationOpen(value.view?.creationOpen ?? Boolean(value.meta.creation_session));
-      setCreationTab(value.view?.creationTab || 'design'); setCreationScope(value.view?.creationScope || '整个界面');
-      setWorkspaceOpen(Boolean(value.view?.workspaceOpen)); setWorkspaceView({...emptyWorkspace(), ...value.view?.workspace});
-      editorsRef.current.forEach(item=>releaseNativePreview(item.file));setEditors([]);setActiveFile('');
-      const plugin = await call<Plugin>('plugins.load', { id: 'cowork.writing' });
       const restored: Editor[] = [];
-      for (const item of value.view?.editors || []) {
-        if (item.untitled) {restored.push({file:{id:item.path,path:item.path,name:item.name || '未命名.md',fingerprint:'',payload:{kind:'text',editor_target:'markdown',language:'markdown',untitled:true}},text:item.text,saved:'',plugin});continue;}
-        try { const file = await call<FileSession>('file.open', { conversation_id: id, path: item.path, expected_fingerprint: item.fingerprint, recover_draft: item.text !== item.saved }); restored.push({ file, text: item.text, saved: item.saved, plugin }); }
-        catch (failure) {
-          restored.push({ file: { id: '', path: item.path, name: item.path.split(/[\\/]/).pop(), fingerprint: item.fingerprint, payload: { kind: 'text' }, unavailable: true }, text: item.text, saved: item.saved, plugin });
-          error('有文件暂时无法重新打开，草稿仍可查看、复制或另存。' + (failure as Error).message);
+      const items=value.view?.editors || [];
+      if(items.length) {
+        const plugin = await call<Plugin>('plugins.load', { id: 'cowork.writing' });
+        for (const item of items) {
+          if(selectedId.current!==id || generation!==loadGeneration.current)break;
+          if (item.untitled) {restored.push({file:{id:item.path,path:item.path,name:item.name || '未命名.md',fingerprint:'',payload:{kind:'text',editor_target:'markdown',language:'markdown',untitled:true}},text:item.text,saved:'',plugin});continue;}
+          try {
+            const dirty=item.text!==item.saved;
+            const file = await call<FileSession>('file.open', {conversation_id:id,path:item.path,
+              expected_fingerprint:dirty?item.fingerprint:undefined,recover_draft:dirty});
+            const text=file.payload.text ?? file.payload.content ?? '';
+            restored.push({file,text:dirty?item.text:text,saved:dirty?item.saved:text,plugin});
+          }
+          catch (failure) {
+            if(selectedId.current!==id || generation!==loadGeneration.current)break;
+            if(item.text===undefined) {error('有文件暂时无法重新打开，请从工作区重试。');continue;}
+            restored.push({ file: { id: '', path: item.path, name: item.path.split(/[\\/]/).pop(), fingerprint: item.fingerprint, payload: { kind: 'text' }, unavailable: true }, text: item.text, saved: item.saved, plugin });
+            error('有文件暂时无法重新打开，草稿仍可查看、复制或另存。' + (failure as Error).message);
+          }
         }
       }
       if (selectedId.current !== id || generation !== loadGeneration.current) {restored.forEach(item=>releaseNativePreview(item.file));return;}
+      setCreationOpen(value.view?.creationOpen ?? Boolean(value.meta.creation_session));
+      setCreationTab(value.view?.creationTab || 'design'); setCreationScope(value.view?.creationScope || '整个界面');
+      setWorkspaceOpen(Boolean(value.view?.workspaceOpen)); setWorkspaceView({...emptyWorkspace(), ...value.view?.workspace});
+      editorsRef.current.forEach(item=>releaseNativePreview(item.file));
       setEditors(restored); setActiveFile(restored.find(e => e.file.path === value.view?.activeFile)?.file.path || restored[0]?.file.path || '');
+      workspaceSaves.restore(id,first.view_revision,workspaceSnapshot(id));
+      stateLog('restored',id,{generation,revision:first.view_revision,editors:restored.length});
       const legacyTop=value.view?.readingAnchor===undefined ? value.view?.scrollTop : 0;
       setFollowing(!pendingReveal.current && !saved && !legacyTop);
       if (!pendingReveal.current && !saved && legacyTop) requestAnimationFrame(() => {
@@ -610,6 +679,8 @@ export function useWorkbenchController() {
     void refreshFiles(id);
   }
   function releaseWindow(id:string) {
+    opening.current=null;
+    loadGeneration.current++;
     const key=host.sessionKey('current',id);
     const previous=host.get<Conversation|null>(key,null);
     if(previous)host.set(key,{...previous,messages:[],render_messages:[],events:[],message_positions:{}});
@@ -619,6 +690,8 @@ export function useWorkbenchController() {
     alignedTop.current=null;lastFollowTop.current=null;
   }
   async function switchConversation(id: string, target?: TaskTarget, fromHistory = false, resolved=false, appSwitch=false) {
+    const sequence=++navigation.current;
+    const source=selectedId.current;
     if(id&&!resolved){
       try{
         const registry=host.get<import('../plugins/registry').PluginRegistry>('pluginRegistry');
@@ -626,7 +699,7 @@ export function useWorkbenchController() {
         const activeApp=registry?.activeApp;
         const location=await call<{owner_conversation_id?:string;archived:boolean;in_project?:boolean;independent?:boolean;workbench_app_id?:string}>('conversation.location',
           {conversation_id:id,...(project?{project_path:project.path}:{})});
-        if(activeApp!==registry?.activeApp||project!==registry?.activeProject)return;
+        if(sequence!==navigation.current||activeApp!==registry?.activeApp||project!==registry?.activeProject)return;
         const legacy=registry?.inventory.apps?.find(a=>a.id===activeApp?.id)?.chatId;
         if(registry?.activeApp&&(project?!location.in_project:!location.independent||(location.workbench_app_id?location.workbench_app_id!==activeApp?.id:id!==legacy))){
           const app=registry.activeApp;
@@ -645,11 +718,12 @@ export function useWorkbenchController() {
       }catch(failure){error((failure as Error).message);return}
     }
     if (!appSwitch && !await leaveManagement.current()) return;
+    if(sequence!==navigation.current || source!==selectedId.current)return;
     host.set('history:origin',fromHistory?id:'');
     pendingReveal.current = target || null;
     setReadyToReveal(null);
     if (target) setFollowing(false);
-    if (id === selectedId.current) {
+    if (id === selectedId.current && (!id || opening.current || workspaceSaves.ready(id))) {
       setRoute('chat');
       if (target) {
         setWorkspaceExpanded(false);
@@ -661,35 +735,55 @@ export function useWorkbenchController() {
       return;
     }
     try {
-      await saveDraft(); await saveView();
-      releaseWindow(selectedId.current);
+      await saveDraft(source); await saveView(source);
+      if(sequence!==navigation.current || source!==selectedId.current)return;
+      releaseWindow(source);
       selectedId.current = id; setLoading(true); setRoute('chat'); setInteraction(null); setEvents([]); setWorkspaceExpanded(false);
       if (!id && appSwitch) {
-        loadGeneration.current++;
-        setCurrent(null);setFollowing(true);applyDraft(drafts.get('').value,false);
+        setCurrent(null);setFollowing(true);
         return;
       }
       await loadConversation(id);
       if (target && pendingReveal.current === target && selectedId.current === id) setReadyToReveal(target);
-    } catch (failure) { pendingReveal.current = null; if(appSwitch)throw failure; error((failure as Error).message); } finally { setLoading(false); }
+    } catch (failure) {
+      if(appSwitch)throw failure;
+      if(sequence===navigation.current) {
+        pendingReveal.current=null;
+        if(!host.get(host.sessionKey('openError',id),''))error((failure as Error).message);
+      }
+    } finally {if(!opening.current)setLoading(false);}
   }
   async function newConversation(workspace?: string, homeSource?: string, groupId?: string) {
+    if(newChatPending.current)return;
+    newChatPending.current=true;
+    const sequence=++navigation.current;
     const origin = selectedId.current;
-    const fromSameHome = () => homeSource === undefined ? (!groupId || selectedId.current === origin) : (
+    stateLog('new_chat',origin,{sequence});
+    try {return await createChat(origin,sequence,workspace,homeSource,groupId);}
+    catch(failure) {
+      stateLog('new_chat_failed',origin,{sequence,reason:(failure as Error).name});
+      throw failure;
+    } finally {newChatPending.current=false;}
+  }
+  async function createChat(sourceId:string,sequence:number,workspace?:string,homeSource?:string,groupId?:string) {
+    const fromSameHome = () => sequence===navigation.current && selectedId.current===sourceId && (homeSource === undefined || (
       selectedId.current === homeSource && host.get('navigation:route', 'chat') === 'chat' &&
       !host.get(host.sessionKey('sending', homeSource), false) && !isActive(conversationAt(host, homeSource)?.run?.status)
-    );
+    ));
     if (!await leaveManagement.current() || !fromSameHome()) return;
     pendingReveal.current = null;
-    await saveDraft(homeSource); await saveView(homeSource);
-    if (!fromSameHome()) return;
-    const sourceId = selectedId.current;
-    const blank = stateRef.current.current;
+    const blank = workspaceSaves.ready(sourceId) && stateRef.current.current;
     const sourceGroup = sidebarSnapshot?.value.chats[sourceId];
     const destinationGroup = groupId ?? (homeSource !== undefined ? sourceGroup : undefined);
     if (destinationGroup === sourceGroup && blank && !blank.meta.workbench_app_id && blank.meta.workspace_source==='chat' && !blank.meta.workspace_roots?.length && !blank.meta.creation_session && homeSource === undefined && !workspace && !blank.has_messages && !blank.messages?.length && !drafts.get(blank.id).pending && !blank.meta.manual_title && !blank.meta.has_file_changes && !blank.meta.conversation_agent && !blank.meta.selected_skill_names?.length && !blank.meta.knowledge_refs?.length && !blank.meta.conversation_refs?.length && blank.meta.mode !== 'grilling' && !editorsRef.current.length && !isActive(blank.run?.status)) {
       setRoute('chat'); composer.current?.focus(); return blank;
     }
+    // Retrying failed local input writes and preserving changed work are
+    // the only save barriers. An unopened workspace has no edits to export.
+    await drafts.save(sourceId);
+    if(workspaceSaves.ready(sourceId))await saveView(sourceId);
+    if (!fromSameHome()) return;
+    const priorEditors=editorsRef.current, priorWorkspace=stateRef.current.workspaceView;
     const value = await call<Conversation>('conversation.create',
       homeSource !== undefined && workspace ? {project_path: workspace} : {workspace_dir: workspace});
     if (destinationGroup) {
@@ -701,16 +795,27 @@ export function useWorkbenchController() {
       const copied = input.attachments.length ? await call<Attachment[]>('workspace.attach', {
         conversation_id:value.id, paths:input.attachments.map(file => file.path),
       }) : [];
-      if (!fromSameHome()) throw new Error('聊天已切换，原草稿仍保留。');
+      if(copied.length!==input.attachments.length)throw Error('附件未完整复制，原输入仍保留。请重试。');
+      // The editor remains interactive while creating a chat or copying files.
+      if(fromSameHome() && workspaceSaves.ready(sourceId) &&
+         (editorFlush.current.size || priorEditors!==editorsRef.current || priorWorkspace!==stateRef.current.workspaceView))
+        await saveView(sourceId);
+      if (!fromSameHome()) throw new Error('聊天已切换，原输入仍保留。');
       return {...input, attachments:copied.map((file,index) => ({...input.attachments[index], ...file, name:input.attachments[index].name}))};
     });
     if (!fromSameHome()) return;
     releaseWindow(sourceId);
     selectedId.current = value.id; setCurrent(value); setEvents([]);
-    viewRevisions.current.set(value.id, -1);
     setEditors([]); setActiveFile(''); setWorkspaceView(emptyWorkspace());
     setWorkspaceOpen(false); setWorkspaceExpanded(false); setInteraction(null); setRoute('chat'); setFollowing(true);
-    await refreshList(); composer.current?.focus();
+    workspaceSaves.restore(value.id,value.view_revision,workspaceSnapshot(value.id));
+    setLoading(false);
+    stateLog('new_chat_ready',value.id,{sequence});
+    await refreshList().catch(failure=>{
+      stateLog('list_failed',value.id,{reason:failure.name});
+      if(selectedId.current===value.id)error('聊天已新建，侧栏刷新失败。' + failure.message);
+    });
+    if(selectedId.current===value.id)composer.current?.focus();
     return value;
   }
 
@@ -725,9 +830,12 @@ export function useWorkbenchController() {
       setHasMoreConversations(value.conversations.length === 500);
       for(const run of value.active_runs)receiveRun(host,run,run.conversation_id);
       const id = window.history.state?.conversationId ?? value.update_conversation;
-      if (id && value.conversations.some((c: Conversation) => c.id === id && !c.meta.archived)) { selectedId.current = id; await loadConversation(id); }
-      else { const entry = drafts.restore('', value.home_draft); applyDraft(entry.value, false); }
-      setLoading(false);
+      if (!navigation.current && id && value.conversations.some((c: Conversation) => c.id === id && !c.meta.archived)) {
+        selectedId.current = id;
+        try {await loadConversation(id);}
+        catch(failure) {if(!host.get(host.sessionKey('openError',id),''))throw failure;}
+      } else importInput('',value.initial_input);
+      if(!opening.current)setLoading(false);
     }).catch(failure => { if (mounted) { setServiceError(failure.message); setLoading(false); } });
     return () => { mounted = false; };
   }, []);
@@ -767,9 +875,12 @@ export function useWorkbenchController() {
   }, [draft, attachments, current?.id, loading]);
   useEffect(() => {
     if (loading || !current) return;
-    const timer = setTimeout(() => { void saveView().catch(failure => error('工作区草稿尚未保存：' + failure.message)); }, 500);
+    const id=current.id;
+    const timer = setTimeout(() => { void saveView(id).catch(failure => {
+      if(selectedId.current===id)error('工作区修改尚未保留。' + failure.message);
+    }); }, 500);
     return () => clearTimeout(timer);
-  }, [editors, activeFile, workspaceOpen, workspaceView, creationOpen, creationTab, creationScope, saveView, error, loading]);
+  }, [current?.id, editors, activeFile, workspaceOpen, workspaceView, creationOpen, creationTab, creationScope, saveView, error, loading]);
   useLayoutEffect(() => { if (!pendingReveal.current && nearBottom.current) alignTail(); }, [events, current?.messages, interaction, workspaceChanges?.data]);
   useLayoutEffect(() => {
     const target = pendingReveal.current, viewport = scroll.current;
@@ -908,7 +1019,7 @@ export function useWorkbenchController() {
     } catch (failure) {
       error((failure as Error).message);
       if (installUpdate) return;
-      if (await confirm('保存未完成', '本地服务无法确认保存。输入草稿已保留在界面缓存中；建议继续工作并复制未保存的编辑。', ['继续工作', '仍然退出']) === 1) await call('app.quit');
+      if (await confirm('保存未完成', '部分内容尚未确认保存，退出可能丢失输入或编辑。建议继续工作，先复制或另存未保存的内容。', ['继续工作', '仍然退出']) === 1) await call('app.quit');
     } finally { closePending.current = false; }
   }
   async function send(requestedId = selectedId.current, input = drafts.get(requestedId).value) {
@@ -941,8 +1052,6 @@ export function useWorkbenchController() {
           model_id: conversation?.meta?.selected_model_id || settings?.selected_model_id,
           skills: conversation?.meta.selected_skill_names ?? conversation?.view?.selectedSkills ?? [] });
       }
-      if (selectedId.current === id) applyDraft(drafts.get(id).value, false);
-      await saveDraft(id);
       if(selectedId.current===id)await loadConversation(id,true,'latest');
       await refreshList();
     } catch (failure) { error((failure as Error).message); } finally { host.set(sendingKey, false);host.set(targetSendingKey, false); if(selectedId.current===requestedId)composer.current?.focus(); }
@@ -973,8 +1082,7 @@ export function useWorkbenchController() {
       if (!pending) return;
       const receipt = retry ? await drafts.submit(id, JSON.parse(pending.signature)) : await drafts.recoverSubmission(id);
       if (receipt?.accepted) {
-        if (selectedId.current === id) { applyDraft(drafts.get(id).value, false); }
-        await loadConversation(id, true); await saveDraft(id);
+        await loadConversation(id, true);
       } else error('尚未找到接收记录，可重试原消息。当前新输入会保留。');
     } catch (failure) { error((failure as Error).message); }
     finally {host.set(sendingKey,false);}
@@ -986,9 +1094,10 @@ export function useWorkbenchController() {
     creatingConversation.current = (async () => {
       await saveDraft('');
       const value = await call<Conversation>('conversation.create');
-      await drafts.carry('', value.id); viewRevisions.current.set(value.id, -1);
+      await drafts.carry('', value.id);
       receiveConversation(host, value.id, value);
       if (!selectedId.current) selectedId.current = value.id;
+      workspaceSaves.restore(value.id,value.view_revision,workspaceSnapshot(value.id));
       await saveDraft(value.id);
       await refreshList();
       return value.id;
@@ -1018,8 +1127,6 @@ export function useWorkbenchController() {
       const added = await call<Attachment[]>('workspace.attach', {conversation_id: id, paths: refs.map(ref => ref.path)});
       const value = drafts.get(id).value;
       drafts.change(id, {...value, attachments: [...value.attachments, ...added.filter(file => !value.attachments.some(old => old.path === file.path))]});
-      if (selectedId.current === id) applyDraft(drafts.get(id).value, false);
-      await drafts.save(id);
       return;
     }
     const result = await call('conversation.preferences', {conversation_id: id, append_knowledge_refs: refs});
@@ -1260,8 +1367,8 @@ export function useWorkbenchController() {
   const filtered = conversations.filter(c => !c.meta.archived && (!query || c.title.toLocaleLowerCase().includes(query.toLocaleLowerCase())));
   useEffect(() => saves.register('conversation-work', async () => {
     for(const id of drafts.entries.keys()) await saveDraft(id);
-    for(const id of viewRevisions.current.keys()) if(conversationAt(host,id)) await saveView(id);
+    for(const id of workspaceSaves.ids()) if(conversationAt(host,id)) await saveView(id);
   }), [saves]);
-  return {draftSummaries, projectionError, projectDialog, setProjectDialog, saveProject, sidebarLayout:sidebarSnapshot?.value || null, sidebarConversations, changeSidebar, usePluginAction,creationOpen,setCreationOpen,creationTab,setCreationTab,creationScope,setCreationScope,enterCreation,exitCreation,settings, setSettings, conversations, setConversations, hasMoreConversations, setHasMoreConversations, runningConversations, current, setCurrent, events, setEvents, route, setRoute, loading, setLoading, serviceError, setServiceError, notice, setNotice, draft, attachments, drafts, sending, setSending, query, setQuery, sidebar, setSidebar, workspaceOpen, setWorkspaceOpen: (value: boolean | ((previous:boolean)=>boolean)) => {const open=typeof value==='function' ? value(host.get(host.sessionKey('workspaceOpen'),false)) : value; if (!open) changeWorkspace({browserPresentationSuppressed:true}); setWorkspaceOpen(open);}, workspaceExpanded, setWorkspaceExpanded, workspaceView, setWorkspaceView, changeWorkspace, fileTree, setFileTree, workspaceChanges, refreshChanges, editors, setEditors, activeFile, setActiveFile, fileChanged, setFileChanged, interaction, setInteraction, ask, setAsk, historyEdit, setHistoryEdit, historyUndo, setHistoryUndo, olderLoading, setOlderLoading, pluginPreview, setPluginPreview, themeCandidate, setThemeCandidate, themePreview, setThemePreview, previewText, setPreviewText, usageOpen, setUsageOpen, usageView, setUsageView, skills, setSkills, selectedSkills, showSkills, setShowSkills, modelForm, setModelForm, formBusy, setFormBusy, rename, setRename, title, setTitle, scroll, nearBottom, composer, selectedId, loadGeneration, draftRef, editorsRef, editorFlush, registerEditorFlush, stateRef, pendingSteering, closePending, viewRevisions, viewQueue, theme, leaveManagement, registerLeave, active, error, confirm, applyDraft, setDraft, setAttachments, refreshList, moreConversations, loadOlder, pageHistory, jumpHistory, returnToLatest, following, alignTail, alignReading, trackReading, messageActionRef, fileActionRef, onMessageAction, onMessageFile, addProject, conversationAction, projectAction, saveDraft, saveView, refreshFiles, loadConversation, switchConversation, newConversation, closeApp, send, stop, stopRun, recoverSend, creatingConversation, ensureConversation, preferences, attach, browseLibrary, addLibraryReference, openReview, activateFile, openFile, saveEditor, reloadFile, saveCopy, changeEditor, closeEditor, createDocument, goRoute, openSettings, applyPlugin, messages, questions, editor, filtered, saves, host};
+  return {draftSummaries, projectionError, projectDialog, setProjectDialog, saveProject, sidebarLayout:sidebarSnapshot?.value || null, sidebarConversations, changeSidebar, usePluginAction,creationOpen,setCreationOpen,creationTab,setCreationTab,creationScope,setCreationScope,enterCreation,exitCreation,settings, setSettings, conversations, setConversations, hasMoreConversations, setHasMoreConversations, runningConversations, current, setCurrent, events, setEvents, route, setRoute, loading, setLoading, serviceError, setServiceError, notice, setNotice, draft, attachments, drafts, sending, setSending, query, setQuery, sidebar, setSidebar, workspaceOpen, setWorkspaceOpen: (value: boolean | ((previous:boolean)=>boolean)) => {const open=typeof value==='function' ? value(host.get(host.sessionKey('workspaceOpen'),false)) : value; if (!open) changeWorkspace({browserPresentationSuppressed:true}); setWorkspaceOpen(open);}, workspaceExpanded, setWorkspaceExpanded, workspaceView, setWorkspaceView, changeWorkspace, fileTree, setFileTree, workspaceChanges, refreshChanges, editors, setEditors, activeFile, setActiveFile, fileChanged, setFileChanged, interaction, setInteraction, ask, setAsk, historyEdit, setHistoryEdit, historyUndo, setHistoryUndo, olderLoading, setOlderLoading, pluginPreview, setPluginPreview, themeCandidate, setThemeCandidate, themePreview, setThemePreview, previewText, setPreviewText, usageOpen, setUsageOpen, usageView, setUsageView, skills, setSkills, selectedSkills, showSkills, setShowSkills, modelForm, setModelForm, formBusy, setFormBusy, rename, setRename, title, setTitle, scroll, nearBottom, composer, selectedId, loadGeneration, draftRef, editorsRef, editorFlush, registerEditorFlush, stateRef, pendingSteering, closePending, theme, leaveManagement, registerLeave, active, error, confirm, applyDraft, setDraft, setAttachments, refreshList, moreConversations, loadOlder, pageHistory, jumpHistory, returnToLatest, following, alignTail, alignReading, trackReading, messageActionRef, fileActionRef, onMessageAction, onMessageFile, addProject, conversationAction, projectAction, saveDraft, saveView, refreshFiles, loadConversation, switchConversation, newConversation, closeApp, send, stop, stopRun, recoverSend, creatingConversation, ensureConversation, preferences, attach, browseLibrary, addLibraryReference, openReview, activateFile, openFile, saveEditor, reloadFile, saveCopy, changeEditor, closeEditor, createDocument, goRoute, openSettings, applyPlugin, messages, questions, editor, filtered, saves, host};
 }
 export type WorkbenchController = ReturnType<typeof useWorkbenchController>;

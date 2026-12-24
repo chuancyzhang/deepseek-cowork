@@ -18,6 +18,7 @@ export class Drafts {
   entries = new Map<string, Entry>();
   queues = new Map<string, Promise<any>>();
   private submitting = new Set<string>();
+  private unsaved = new Set<string>();
   rpc: (method: string, params: any) => Promise<any>;
   journal: Journal;
   constructor(rpc: (method: string, params: any) => Promise<any>, journal: Journal) { this.rpc = rpc; this.journal = journal; }
@@ -25,7 +26,11 @@ export class Drafts {
   recovery(id: string): Entry | undefined {
     if (this.entries.has(id)) return this.entries.get(id);
     const raw = this.journal.getItem(this.key(id));
-    return raw ? JSON.parse(raw) : undefined;
+    if (!raw) return;
+    // Earlier journals did not store an initialized flag. Their content
+    // must also be discoverable in the sidebar before the first open.
+    const cached = JSON.parse(raw);
+    return {value:cached.value || empty(), pending:cached.pending, initialized:true};
   }
   subscribe(id: string, listener: () => void) {
     if (!this.listeners.has(id)) this.listeners.set(id, new Set());
@@ -34,10 +39,7 @@ export class Drafts {
   subscribeAll(listener: () => void) { this.allListeners.add(listener); return () => { this.allListeners.delete(listener); }; }
   get(id: string): Entry {
     if (!this.entries.has(id)) {
-      const raw = this.journal.getItem(this.key(id));
-      const cached = raw ? JSON.parse(raw) : undefined;
-      // Old recovery records remain readable; revision/conflict flags are obsolete.
-      this.entries.set(id, { value: cached?.value || empty(), pending: cached?.pending, initialized: Boolean(cached) });
+      this.entries.set(id, this.recovery(id) || {value:empty(), initialized:false});
     }
     return this.entries.get(id)!;
   }
@@ -49,18 +51,32 @@ export class Drafts {
     this.persist(id);
     return entry;
   }
+  importInput(id:string, initial?:{value:Draft; revision:number}) {
+    if (!initial || initial.revision < 0) return;
+    this.restore(id,initial);
+    // A failed acknowledgement leaves the same import available next time.
+    // A local record (even an intentional clear) always takes precedence.
+    void this.rpc('input.imported',{conversation_id:id,revision:initial.revision}).catch(reason=>{
+      console.warn('conversation_state '+JSON.stringify({stage:'input_ack_failed',conversation_id:id,reason:reason.name}));
+    });
+  }
   persist(id: string) {
     const entry = this.get(id);
     try {
       if (entry.initialized || entry.pending) this.journal.setItem(this.key(id), JSON.stringify(entry));
+      this.unsaved.delete(id);
     } catch (failure) {
-      console.error('composer_recovery_failed', { conversation_id: id });
+      this.unsaved.add(id);
+      console.error('conversation_state '+JSON.stringify({stage:'input_save_failed',conversation_id:id}));
       throw failure;
     } finally {
-      this.versions.set(id, (this.versions.get(id) || 0) + 1);
-      for (const listener of this.listeners.get(id) || []) listener();
-      for (const listener of this.allListeners) listener();
+      this.notify(id);
     }
+  }
+  private notify(id:string) {
+    this.versions.set(id, (this.versions.get(id) || 0) + 1);
+    for (const listener of this.listeners.get(id) || []) listener();
+    for (const listener of this.allListeners) listener();
   }
   change(id: string, value: Draft) {
     Object.assign(this.get(id), { value: clone(value), initialized: true });
@@ -70,10 +86,36 @@ export class Drafts {
   async carry(from: string, to: string, prepare: (value: Draft) => Promise<Draft> = async value => value) {
     const entry = this.get(from);
     const value = clone(entry.pending?.submitted ? remaining(entry.value, entry.pending.submitted) : entry.value);
-    this.change(to, await prepare(value)); // Persist the destination before releasing the source.
-    this.change(from, remaining(this.get(from).value, value));
+    const prepared = await prepare(value);
+    if (!value.text && !value.attachments.length) return;
+    const target = this.get(to);
+    if (target.initialized || target.pending) throw Error('新聊天已有输入，原内容仍保留。请重新打开核对。');
+    // Both keys belong to this renderer. Publish neither change until the
+    // destination and the remaining source input are durable.
+    const destination = {value:clone(prepared), initialized:true};
+    const source = {...entry, value:remaining(entry.value, value), initialized:true};
+    let written = false;
+    try {
+      this.journal.setItem(this.key(to), JSON.stringify(destination));
+      written = true;
+      this.journal.setItem(this.key(from), JSON.stringify(source));
+    }
+    catch (failure) {
+      console.error('conversation_state '+JSON.stringify({stage:'carry_failed',conversation_id:from,reason:(failure as Error).name}));
+      if (written) this.journal.removeItem(this.key(to));
+      throw Error('本机未能转移输入，原内容仍保留。请检查可用空间后重试。');
+    }
+    Object.assign(target, destination);
+    Object.assign(entry, source);
+    this.unsaved.delete(from);
+    this.notify(to);
+    this.notify(from);
   }
-  async save(id: string) { this.persist(id); }
+  async save(id: string) {
+    if (!this.unsaved.has(id)) return;
+    try { this.persist(id); }
+    catch { throw Error('本机未能保留输入，请先复制文字并检查可用空间，再重试。'); }
+  }
   serial<T>(id: string, operation: () => Promise<T>): Promise<T> {
     const previous = this.queues.get(id) || Promise.resolve();
     const task = previous.catch(() => undefined).then(operation);

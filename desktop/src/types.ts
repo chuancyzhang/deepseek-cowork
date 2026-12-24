@@ -14,6 +14,7 @@ export type Message = { id: string; role: string; created_at?: number; content?:
 export type Run = { id: string; conversation_id: string; message_id: string; status: string; error: string; created_at?:number; updated_at?:number };
 export type RuntimeEvent = { type: string; created_at?: number; sequence?: number; source_message_id?: string; persisted_position?: number | null; delta?: string; content?: string; data?: any; result?: any; session_id?: string; run_id?: string };
 export type Conversation = { id: string; title: string; display_title?: string; has_content?: boolean; meta: Record<string, any>; updated_at: number; messages?: Message[]; render_messages?: Message[]; run?: Run | null; reviews?: ReviewSummary[]; media_tasks?: MediaTask[]; events?: any[]; draft?: { text: string; attachments: Attachment[] }; draft_revision?: number; view_revision?: number; view?: Record<string, any>; has_messages?: boolean; before?: number | null; after?:number | null; has_newer?:boolean; has_more?: boolean; total?: number; ledger_start?: number; message_positions?: Record<string, number>;
+  initial_input?: {value:{text:string;attachments:Attachment[]}; revision:number};
   supervision?: {id:string; owner:string; run_id:string; focus:string; error?:string} | null;
 };
 export type SidebarEntry = { kind: 'chat' | 'project'; id: string };

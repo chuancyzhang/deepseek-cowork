@@ -437,7 +437,8 @@ class Connections:
                 self.s.storage.upsert_conversation(cid, title=p["title"])
                 self.s.storage.bind_team_space(cid, binding)
                 self.s.storage.update_conversation_meta(cid, {"workspace_source": "team_space", "selected_model_id": profile["id"]})
-                self.s.store.put_state("draft:" + cid, {"text": p["prompt"], "attachments": []})
+                if p.get("prompt"):
+                    self.s.store.stage_input(cid, p["prompt"], [])
                 return {"conversation_id": cid}
             raise ValueError("不支持的团队空间操作。")
         return self.s.jobs.submit("团队项目", operation, transient=action in {"list", "detail", "object", "collection", "preview", "withdrawal_preview"} or p.get("action") == "thread.answer")

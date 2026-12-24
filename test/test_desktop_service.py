@@ -1235,6 +1235,41 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertTrue(Path(reference["snapshot_path"]).is_relative_to(Path(branch["meta"]["workspace_dir"])))
         self.assertIn("普通验证", Path(reference["snapshot_path"]).read_text(encoding="utf-8"))
 
+    def test_opening_owns_initial_input_and_edits_while_layout_is_independent(self):
+        call = self.client.call
+        cid = call("conversation.create")["id"]
+        initial = {"text": "待核对", "attachments": [{"path": "source", "name": "资料"}]}
+        call("draft.save", conversation_id=cid, revision=-1, value=initial)
+        editor = {"path": "notes", "saved": "原文", "text": "未保存"}
+        edits = {"reviewEdits": {"id": {"patch": {"title": "修改"}}},
+                 "agents": {"section": "agents", "drafts": {"agent": {"text": "问题"}}},
+                 "creationPlan": {"goal": "需求"}, "sideTabs": [{"id": "side"}]}
+        legacy = {"editors": [editor, {"path": "old", "text": "old", "saved": "old"}],
+                  "workspaceOpen": True, "workspace": edits}
+        call("view.save", conversation_id=cid, revision=-1, value=legacy)
+        opened = call("conversation.get", conversation_id=cid, display_window=True, activate=True)
+        self.assertEqual(opened["view"], legacy)
+        self.assertEqual(opened["initial_input"]["value"], initial)
+        refresh = call("conversation.get", conversation_id=cid, display_window=True)
+        self.assertTrue({"view", "view_revision", "draft", "initial_input"}.isdisjoint(refresh))
+        self.assertFalse(call("input.imported", conversation_id=cid, revision=42)["removed"])
+        self.assertTrue(call("input.imported", conversation_id=cid, revision=opened["initial_input"]["revision"])["removed"])
+        layout = {"openFiles": ["clean"], "workspaceOpen": False, "scrollTop": 99,
+                  "workspace": {"agents": {"section": "agents", "agentId": "other"}, "width": 55}}
+        call("view.layout", conversation_id=cid, value=layout)
+        restored = call("conversation.get", conversation_id=cid, display_window=True, activate=True)
+        self.assertNotIn("initial_input", restored)
+        self.assertEqual(restored["view_revision"], opened["view_revision"])
+        self.assertEqual(restored["view"]["editors"], [{"path": "clean"}, editor])
+        self.assertEqual(restored["view"]["workspace"], {**edits, "width": 55, "agents": {**edits["agents"], "agentId": "other"}})
+        self.assertEqual(restored["view"]["scrollTop"], 99)
+        newer = {**editor, "text": "更新内容"}
+        call("view.save", conversation_id=cid, revision=opened["view_revision"], value={"editors": [newer]})
+        with self.assertRaisesRegex(RuntimeError, "工作区已有更新"):
+            call("view.save", conversation_id=cid, revision=opened["view_revision"], value={})
+        call("view.layout", conversation_id=cid, value={"openFiles": [], "scrollTop": 5})
+        self.assertEqual(call("view.get", conversation_id=cid)["editors"], [newer])
+
     def test_draft_revisions_and_multiple_models_survive_updates(self):
         cid = self.client.call("conversation.create")["id"]
         saved = self.client.call("draft.save", conversation_id=cid, revision=-1, value={"text": "初稿", "attachments": []})
@@ -1717,7 +1752,7 @@ class DesktopTransactionTests(unittest.TestCase):
             self.assertFalse(result['cleared']['has_content'])
             self.assertTrue(result['skills']['has_content'])
             self.assertTrue(result['file']['has_content'])
-            self.assertEqual(result['draft']['display_title'], '草稿 · 保留我的输入')
+            self.assertEqual(result['draft']['display_title'], '未发送 · 保留我的输入')
             self.assertEqual(storage.list_conversation_summaries(), before)
 
     def test_parallel_task_snapshot_matches_request_and_turn_aliases_and_restores_progress(self):

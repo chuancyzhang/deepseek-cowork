@@ -62,18 +62,18 @@ def history_record_title(record):
     draft = saved_composer(meta)
     text = " ".join(str(draft.get("text") or "").split())
     if text:
-        return "草稿 · " + (text[:24] + "…" if len(text) > 24 else text)
+        return "未发送 · " + (text[:24] + "…" if len(text) > 24 else text)
     if draft.get("files"):
-        return f"草稿 · {len(draft['files'])} 个附件"
+        return f"未发送 · {len(draft['files'])} 个附件"
     if meta.get("workspace_pages"):
         page = meta["workspace_pages"][0]
         return "页面 · " + str(page.get("title") or "无标题页")[:24]
     if meta.get("composer_conversation_refs") or meta.get("conversation_refs") or meta.get("knowledge_refs"):
-        return "草稿 · 已添加引用"
+        return "未发送 · 已添加引用"
     if meta.get("selected_skill_names"):
-        return f"草稿 · 已选 {len(meta['selected_skill_names'])} 个技能"
+        return f"未发送 · 已选 {len(meta['selected_skill_names'])} 个技能"
     if meta.get("conversation_agent"):
-        return "草稿 · 已选择专家"
+        return "未发送 · 已选择专家"
     if meta.get("grill_mode_state") == "armed" or meta.get("mode") == "grilling":
-        return "草稿 · 拷问模式"
+        return "未发送 · 拷问模式"
     return title or "新任务"

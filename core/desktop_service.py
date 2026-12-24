@@ -187,7 +187,7 @@ class DesktopService:
                 "plugin_actions": self.media.actions(),
                 "context_policy": desktop_policy(self.config)}
 
-    def conversation(self, conversation_id, *, before=None, limit=80, compact=False, after=None, around=None, run_id=None, restore_position=None):
+    def conversation(self, conversation_id, *, before=None, limit=80, compact=False, after=None, around=None, run_id=None, restore_position=None, activate=False):
         record = self.storage.get_conversation_record(conversation_id)
         if not record:
             raise ValueError("对话不存在。")
@@ -214,8 +214,16 @@ class DesktopService:
         log.debug("history_projection_snapshot conversation=%s start=%s messages=%s events=%s persisted=%s",
                   conversation_id, window["ledger_start"], len(window["messages"]), len(events),
                   sum(event.get("persisted_position") is not None for event in events))
-        draft = self.store.versioned_state("draft:" + conversation_id, {"text": "", "attachments": []})
-        view = self.store.versioned_state("view:" + conversation_id, {})
+        # Background refresh and pagination never replace the opening snapshot.
+        restored = {}
+        if activate or not compact:
+            view = self.store.conversation_view(conversation_id)
+            restored.update(view=view["value"], view_revision=view["revision"])
+            initial = self.store.versioned_state("draft:" + conversation_id, {"text": "", "attachments": []})
+            if activate and initial["revision"] >= 0:
+                restored["initial_input"] = initial
+            if not compact:  # Older service clients still read this shape.
+                restored.update(draft=initial["value"], draft_revision=initial["revision"])
         from core.skill_manager import RETIRED_SKILLS
         record["meta"]["selected_skill_names"] = [name for name in record["meta"].get("selected_skill_names", []) if name not in RETIRED_SKILLS]
         rendered = self.files.message_files(conversation_id, rendered)
@@ -235,8 +243,7 @@ class DesktopService:
                 "run": self.public_run(run), "events": events,
                 "reviews": [self.reviews.summary(value) for value in self.reviews.entries(conversation_id).values()],
                 "media_tasks": self.media.chat_tasks(conversation_id, rendered, include_recent=before is None),
-                "draft": draft["value"], "draft_revision": draft["revision"],
-                "view": view["value"], "view_revision": view["revision"]}
+                **restored}
 
     def attachment_content(self, cid, text, attachments):
         content = str(text or "").strip()
@@ -319,7 +326,7 @@ class DesktopService:
                     **self.sidebar.conversation_page(include_sidebar=True),
                     "active_runs": [self.public_run(run) for run in self.store.active_runs()],
                     "last_conversation": self.store.get_state("last_conversation", ""),
-                    "home_draft": self.store.versioned_state("draft:", {"text": "", "attachments": []})}
+                    "initial_input": self.store.versioned_state("draft:", {"text": "", "attachments": []})}
         if method == "skills.preload":
             self.state.skill_catalog.start_preload()
             return {"accepted": True}

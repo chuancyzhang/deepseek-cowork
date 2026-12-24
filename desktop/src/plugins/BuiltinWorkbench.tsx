@@ -101,6 +101,7 @@ export default function BuiltinWorkbench({embedded=false}:{embedded?:boolean}) {
     return [...items.values()];
   },[directory,showHistory,messages]);
   const [changeSelection, setChangeSelection] = useSessionField<{directory: string; path: string} | null>('workspaceChangeSelection', null);
+  const [openError] = useSessionField('openError','');
   const changes = workspaceChanges?.data;
   const selectedChange = changeSelection?.directory === workspaceChanges?.directory ? changeSelection : null;
   const editorPath = editor?.file.path;
@@ -384,7 +385,11 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
       </section></div>}
       {!inChat && serviceAlert}
       <PluginSlot kind="page" target={route}>
-      {loading ? <div className="loading"><LoaderCircle size={23} className="spin"/><p>正在打开你的工作台…</p></div> : route === 'chat' ? <div ref={layout} className={`work-layout ${workspaceOpen ? 'with-workspace' : ''} ${workspaceExpanded ? 'expanded' : ''}`}>
+      {loading ? <div className="loading"><LoaderCircle size={23} className="spin"/><p>正在打开你的工作台…</p></div>
+      : route==='chat' && openError ? <div className="loading" role="alert">
+        <strong>聊天未能完整打开</strong><p>{openError}</p>
+        <button className="secondary" onClick={()=>void switchConversation(selectedId.current)}>重新打开聊天</button>
+      </div> : route === 'chat' ? <div ref={layout} className={`work-layout ${workspaceOpen ? 'with-workspace' : ''} ${workspaceExpanded ? 'expanded' : ''}`}>
         <section className={`conversation ${hasMessages ? '' : 'home-conversation'} ${home ? 'workbench-home' : ''}`} style={chatVisible ? undefined : {display:'none'}}>
         {inChat && serviceAlert}
         {!serviceError && projectionError && <div className="service-error" role="alert">

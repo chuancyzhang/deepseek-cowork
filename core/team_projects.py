@@ -101,7 +101,7 @@ def create_chat(client, service, space_id, p):
         service.storage.upsert_conversation(cid, title="新对话", meta=meta)
         service.storage.bind_team_space(cid, binding)
         if p.get("prompt") or attachments:
-            service.store.put_state("draft:" + cid, {"text": p.get("prompt", ""), "attachments": attachments})
+            service.store.stage_input(cid, p.get("prompt", ""), attachments)
     log.info("team_project.private_created space=%s conversation=%s", space_id, cid)
     return {"conversation_id": cid, "asset": attachments[0]["team"] if attachments else None}
 

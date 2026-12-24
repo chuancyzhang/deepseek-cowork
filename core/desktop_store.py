@@ -9,6 +9,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 import hashlib
 import json
+import logging
 import sqlite3
 import time
 
@@ -16,6 +17,8 @@ from core.chat_storage import ChatStorage
 from core.chat_storage import ConversationWriteConflict
 from core.conversation_integrity import canonical_ledger_messages_hash
 from core.message_persistence import filter_persistable_messages
+
+log = logging.getLogger("desktop.store")
 
 
 class DesktopChatStorage(ChatStorage):
@@ -323,6 +326,65 @@ class DesktopStore:
             row = db.execute("SELECT value,revision FROM desktop_view_state WHERE key=?", (key,)).fetchone()
         return {"value": json.loads(row[0]) if row else default, "revision": row[1] if row else -1}
 
+    def stage_input(self, cid, text, attachments):
+        # Reuse the legacy inbox. Only the creator seeds it, never an editor.
+        self.put_state("draft:" + cid, {"text": text, "attachments": attachments}, -1)
+
+    def input_imported(self, cid, revision):
+        # The renderer acknowledges only after its local journal is durable.
+        with self.storage._connect() as db:
+            removed = db.execute("DELETE FROM desktop_view_state WHERE key=? AND revision=?",
+                                 ("draft:" + cid, revision)).rowcount
+        log.info("input_imported session=%s removed=%s", cid, removed)
+        return {"removed": bool(removed)}
+
+    def conversation_view(self, cid):
+        """Overlay replaceable layout without letting it supply or erase user work."""
+        with self.storage._connect() as db:
+            rows = {row[0]: (json.loads(row[1]), row[2]) for row in db.execute(
+                "SELECT key,value,revision FROM desktop_view_state WHERE key IN (?,?)",
+                ("view:" + cid, "layout:" + cid))}
+        work, revision = rows.get("view:" + cid, ({}, -1))
+        if "layout:" + cid not in rows:
+            # Earlier releases kept everything in view. Read it in place until
+            # an actual edit replaces it. New work also stands alone on failure.
+            return {"value": work, "revision": revision}
+        layout = rows["layout:" + cid][0]
+        workspace = layout.get("workspace", {})
+        protected = work.get("workspace", {})
+        for field in ("reviewEdits", "creationPlan"):
+            workspace.pop(field, None)
+            if field in protected:
+                workspace[field] = protected[field]
+        if "sideTabs" in workspace:
+            # Ignore stale tab placeholders after promotion/deletion. Only
+            # recovery owns the links to not-yet-created chats.
+            pending = {tab["id"]: tab for tab in protected.get("sideTabs", []) if not tab.get("created")}
+            tabs = []
+            for tab in workspace["sideTabs"]:
+                if tab["id"] in pending:
+                    tabs.append({**pending.pop(tab["id"]), "closed": bool(tab.get("closed"))})
+                elif tab.get("created"):
+                    tabs.append(tab)
+            workspace["sideTabs"] = [*tabs, *pending.values()]
+        elif "sideTabs" in protected:
+            workspace["sideTabs"] = protected["sideTabs"]
+        for field in ("task", "agents"):
+            if field in workspace:
+                workspace[field].pop("drafts", None)
+            if "drafts" in protected.get(field, {}):
+                workspace.setdefault(field, {"section": "calls" if field == "task" else "agents"})["drafts"] = protected[field]["drafts"]
+        edits = {item["path"]: item for item in work.get("editors", [])
+                 if item.get("untitled") or item.get("text") != item.get("saved")}
+        editors = []
+        for path in layout.pop("openFiles", []):
+            if path in edits:
+                editors.append(edits.pop(path))
+            elif not path.startswith("untitled:"):
+                editors.append({"path": path})
+        editors.extend(edits.values())
+        return {"value": {**layout, "workspace": workspace, "editors": editors}, "revision": revision}
+
     def put_state(self, key, value, expected_revision=None, *, include_chats=()):
         journal = getattr(self.storage, "runtime_journal", None)
         if journal and key.startswith("history_undo:"):
@@ -333,7 +395,12 @@ class DesktopStore:
             row = db.execute("SELECT revision FROM desktop_view_state WHERE key=?", (key,)).fetchone()
             revision = row[0] if row else -1
             if expected_revision is not None and revision != expected_revision:
-                raise ValueError("草稿已在另一处更新，当前输入仍保留。请重新载入后核对，避免覆盖新内容。")
+                kind, _, identity = key.partition(":")
+                log.warning("state_conflict kind=%s session=%s expected=%s actual=%s",
+                            kind, identity if kind == "view" else "", expected_revision, revision)
+                if kind == "view":
+                    raise ValueError("工作区已有更新，当前编辑仍保留。请先复制或另存未保存的内容，再重新载入核对。")
+                raise ValueError("保存的内容已更新，请重新载入后核对，避免覆盖新内容。")
             db.execute("INSERT INTO desktop_view_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, revision=revision+1",
                        (key, json.dumps(value, ensure_ascii=False)))
             for cid in include_chats:

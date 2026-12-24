@@ -255,7 +255,7 @@ export default function Workspace(props: Props) {
           <form className="new-page-address" onSubmit={event=>{event.preventDefault();void openNative('web');}}><Globe size={17}/><input id={'address-'+cid} aria-label="新网页地址" placeholder="输入网址" value={address} onChange={event=>setAddress(event.target.value)}/><button className="icon-button" title="打开网页" disabled={!address.trim()||busy}><ChevronRight size={17}/></button></form>
           {sideTabs.filter(t=>t.closed).map(t=>{
             const draft=props.sideControls.drafts.get(t.id).value;
-            const status=isActive(runs[t.id]?.status)?'运行中':draft.text||draft.attachments.length?'草稿':'';
+            const status=isActive(runs[t.id]?.status)?'运行中':draft.text||draft.attachments.length?'未发送':'';
             return <button key={t.id} className="closed-side" onClick={()=>showSideTab(host,cid,t)}><MessageSquare size={14}/>{t.title}<small>{status}</small></button>;
           })}
         </div>}

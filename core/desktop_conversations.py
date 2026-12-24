@@ -735,7 +735,7 @@ class UsageCheckpoint:
 
 
 class ConversationRuntime:
-    methods = frozenset(['conversation.create', 'conversation.list', 'conversation.get', 'conversation.questions', 'conversation.usage', 'conversation.rename', 'conversation.promote_sidebar', 'conversation.archive', 'conversation.receipt', 'conversation.send', 'conversation.stop', 'conversation.steer', 'draft.save', 'view.save', 'view.get', 'interaction.respond'])
+    methods = frozenset(['conversation.create', 'conversation.list', 'conversation.get', 'conversation.questions', 'conversation.usage', 'conversation.rename', 'conversation.promote_sidebar', 'conversation.archive', 'conversation.receipt', 'conversation.send', 'conversation.stop', 'conversation.steer', 'draft.save', 'input.imported', 'view.save', 'view.layout', 'view.get', 'interaction.respond'])
 
     def __init__(self, *, config, storage, store, state, files, actions, sidebar, publish, start, view, request, model_usage):
         self.config, self.storage, self.store, self.state = config, storage, store, state
@@ -928,7 +928,7 @@ class ConversationRuntime:
                     raise ValueError("此对话属于其他企业账号，请切回原账号打开。")
             if not p.get("display_window") or p.get("activate"):
                 self.store.put_state("last_conversation", cid)
-            return self.conversation(cid, before=p.get("before"), limit=p.get("limit", 80), compact=bool(p.get("display_window")),
+            return self.conversation(cid, before=p.get("before"), limit=p.get("limit", 80), compact=bool(p.get("display_window")), activate=bool(p.get("activate")),
                                      after=p.get("after"), around=p.get("around"), run_id=p.get("around_run"), restore_position=p.get("restore_position"))
         if method == "conversation.promote_sidebar":
             with self.conversations.service.lock, self.storage._connect() as db:
@@ -962,13 +962,22 @@ class ConversationRuntime:
             return {"saved": True}
         if method == "conversation.archive":
             return self.conversations.family_visibility(cid,"archive")
-        if method in {"draft.save", "view.save"}:
+        if method == "input.imported":
+            return self.store.input_imported(cid, p["revision"])
+        if method == "draft.save":  # Compatibility only. No renderer writes to this inbox.
             if cid:
                 self.workspace(cid)
-            return self.store.put_state(("draft:" if method == "draft.save" else "view:") + cid, p["value"], p.get("revision"))
-        if method == "view.get":
+            return self.store.put_state("draft:" + cid, p["value"], p.get("revision"))
+        if method in {"view.save", "view.layout", "view.get"}:
             self.workspace(cid)
-            return self.store.get_state("view:" + cid, {})
+            if method == "view.get":
+                return self.store.conversation_view(cid)["value"]
+            if method == "view.layout":
+                return self.store.put_state("layout:" + cid, p["value"])
+            revision = p.get("revision", -1)  # Legacy callers may only insert.
+            if type(revision) is not int or revision < -1:
+                raise ValueError("工作区版本无效，请重新打开聊天。")
+            return self.store.put_state("view:" + cid, p["value"], revision)
         if method == "conversation.receipt":
             identity = str(p["request_id"])
             with self.conversations.service.lock:
@@ -980,7 +989,7 @@ class ConversationRuntime:
                 if p.get("replace_unaccepted") and not run and not rejected:
                     rejected = {"conversation_id": cid, "error": "这次提交已由编辑后的消息替代。"}
                     self.store.put_state(key, rejected)
-            return {"accepted": bool(run), "rejected": bool(rejected and rejected["conversation_id"] == cid), "run": self.public_run(run), "draft": self.store.versioned_state("draft:" + cid, {"text": "", "attachments": []})}
+            return {"accepted": bool(run), "rejected": bool(rejected and rejected["conversation_id"] == cid), "run": self.public_run(run)}
         if method == "conversation.send":
             if self.closing:
                 raise ValueError("应用正在退出，输入内容已保留。")
@@ -990,7 +999,8 @@ class ConversationRuntime:
                 accepted = json.loads(existing["payload"])
                 if existing["conversation_id"] != cid or accepted.get("input_hash") != input_hash:
                     raise ValueError("请求标识已用于另一条消息，请重新发送。")
-                return {"accepted": True, "run": self.public_run(existing), "draft": self.store.versioned_state("draft:" + cid)}
+                return {"accepted": True, "run": self.public_run(existing),
+                        **({"draft": self.store.versioned_state("draft:" + cid)} if p.get("draft_revision") is not None else {})}
             record = self.storage.get_conversation_record(cid)
             if not record:
                 raise ValueError("对话不存在。")
@@ -1087,7 +1097,7 @@ class ConversationRuntime:
                 "knowledge": [{"title": ref.get("title") or ref.get("name") or "资料"}
                               for ref in preferences.get("knowledge_refs") or []],
             }
-            draft = self.store.versioned_state("draft:" + cid, {"text": "", "attachments": []})
+            draft = self.store.versioned_state("draft:" + cid) if p.get("draft_revision") is not None else None
             with self.conversations.service.lock:
                 if self.storage.get_conversation_meta(cid).get("archived"):
                     raise ValueError("请先恢复已归档的对话，再发送消息。")
@@ -1095,12 +1105,13 @@ class ConversationRuntime:
                 if rejected:
                     raise ValueError(rejected["error"])
                 run, created = self.state.accept(payload)
-            if created and payload.get("draft_revision") is not None and draft["revision"] == payload["draft_revision"]:
+            if created and draft and draft["revision"] == payload["draft_revision"]:
                 draft = {"value": {"text": "", "attachments": []}, "revision": draft["revision"] + 1}
             log.info("message_accepted session=%s run=%s created=%s", cid, run["id"], created)
             if created:
                 self.start_stream(payload, copy.deepcopy(profile))
-            return {"accepted": True, "run": self.public_run(run), "draft": draft, "durable_cursor": self.ledger.durable,
+            return {"accepted": True, "run": self.public_run(run), "durable_cursor": self.ledger.durable,
+                    **({"draft": draft} if draft else {}),
                     "undo": run["id"] if payload.get("rewrite") else None}
         if method == "conversation.stop":
             run_id = str(p["run_id"])

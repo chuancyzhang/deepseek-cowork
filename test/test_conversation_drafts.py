@@ -29,7 +29,7 @@ class ConversationDraftTests(unittest.TestCase):
         records = self.storage.list_conversation_summaries()
         self.assertEqual({r["id"] for r in records if history_record_has_content(r)}, set(cases) - {"pristine"})
         self.assertIsNotNone(self.storage.get_conversation_record("pristine"))
-        self.assertEqual(history_record_title(next(r for r in records if r["id"] == "text")), "草稿 · 待办事项")
+        self.assertEqual(history_record_title(next(r for r in records if r["id"] == "text")), "未发送 · 待办事项")
 
     def test_repeated_checkpoint_does_not_promote_draft_but_user_edit_does(self):
         meta = {"composer_draft": {"text": "草稿", "files": []}, "history_save_revision": 1}

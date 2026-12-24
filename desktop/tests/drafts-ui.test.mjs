@@ -14,7 +14,21 @@ const {app,screen}=require('electron');
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
 const {Backend}=require(${JSON.stringify(path.join(desktop,'electron/backend.cjs'))});
 const original=Backend.prototype.call;let window,backend,saves=0;
-Backend.prototype.call=async function(method,p){backend=this;if(method==='draft.save'||method==='draft.get'){saves++;throw Error('输入不应发起后台草稿同步');}return original.call(this,method,p);};
+let pause,failLayout='',failOpen='',created=0;
+const trace=[],writes=[];
+Backend.prototype.call=async function(method,p={}){
+  backend=this;
+  if(method==='draft.save'||method==='draft.get'){saves++;throw Error('输入不应发起后台草稿同步');}
+  if(method==='conversation.create')created++;
+  if(method==='view.save')writes.push({id:p.conversation_id,revision:p.revision});
+  if(method==='view.layout'&&failLayout&&p.conversation_id===failLayout)throw Error('layout unavailable');
+  if(method==='conversation.get'&&p.activate&&p.conversation_id===failOpen)throw Error('读取聊天失败');
+  const result=await original.call(this,method,p);
+  if(pause && pause.method===method && pause.id===p.conversation_id && (method!=='conversation.get'||p.activate)){
+    const gate=pause;pause=null;gate.started.resolve();await gate.release.promise;
+  }
+  return result;
+};
 app.getVersion=()=>${JSON.stringify(JSON.parse(await (await import('node:fs/promises')).readFile(path.join(desktop,'package.json'),'utf8')).version)};
 app.on('browser-window-created',(_e,value)=>window=value);
 require(${JSON.stringify(path.join(desktop,'electron/main.cjs'))});
@@ -22,6 +36,9 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const timer=setTimeout(()=>{console.error('draft UI timeout');app.exit(1);},80000);
 app.whenReady().then(async()=>{
   while(!window)await delay(20);
+  window.webContents.on('console-message',details=>{
+    if(details.message.startsWith('conversation_state '))trace.push(JSON.parse(details.message.slice('conversation_state '.length)));
+  });
   const read=code=>window.webContents.executeJavaScript(code);
   const until=async(code)=>{for(let i=0;i<450;i++){try{if(await read(code))return;}catch{}await delay(40);}throw Error('Timed out: '+code+' '+await read('document.body.textContent'));};
   const text=async value=>read('(()=>{const e=document.querySelector(\'textarea[aria-label="消息输入"]\');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(e,'+JSON.stringify(value)+');e.dispatchEvent(new Event("input",{bubbles:true}));})()');
@@ -47,6 +64,8 @@ app.whenReady().then(async()=>{
   await original.call(backend,'conversation.rename',{conversation_id:cid,title:'已有聊天'});
   await original.call(backend,'draft.save',{conversation_id:cid,value:{text:'旧版后台内容',attachments:[]}});
   await reload();
+  await until('document.querySelector("[aria-label=消息输入]")?.value==="旧版后台内容"');
+  await until('window.cowork.call("conversation.get",{conversation_id:'+JSON.stringify(cid)+'}).then(c=>c.draft_revision===-1)');
   const content='当前未发送的要求\n保留原有文件，并核对文档中的链接。';
   await text(content);
   const attachment=await original.call(backend,'workspace.attach_data',{conversation_id:cid,name:'材料.txt',base64:Buffer.from('input carry fixture').toString('base64')});
@@ -77,6 +96,83 @@ app.whenReady().then(async()=>{
   }
   assert.equal(await read('JSON.parse(localStorage.getItem('+JSON.stringify('cowork-pending-draft:'+cid)+')).value.text'),'原聊天的另一项要求');
   assert.equal(saves,0,'typing, navigation and reload perform no draft RPC');
+  // Real renderer, backend and SQLite. Hold individual replies, and issue a
+  // real rename to deliver conversation_changed during the opening request.
+  const rpc=(method,params)=>original.call(backend,method,params);
+  const a=(await rpc('conversation.create',{})).id;
+  const file=await rpc('workspace.create',{conversation_id:a,name:'恢复.txt',text:'磁盘正文'});
+  const edit={path:file.path,name:file.name,fingerprint:file.fingerprint,text:'未保存的正文',saved:'磁盘正文'};
+  const old={editors:[edit],activeFile:file.path,workspaceOpen:true,workspace:{selected:'file:'+file.path}};
+  for(let i=-1;i<7;i++)await rpc('view.save',{conversation_id:a,revision:i,value:old});
+  const selectA=async()=>{
+    const button='[...document.querySelectorAll(".history-select")].find(e=>e.textContent.includes("恢复竞态"))';
+    await until('Boolean('+button+')');await read(button+'.click()');
+  };
+  const waitStage=async(stage)=>{
+    for(let i=0;i<250;i++){if(trace.some(e=>e.stage===stage&&e.conversation_id===a))return;await delay(30);}
+    throw Error('missing '+stage+' '+JSON.stringify(trace));
+  };
+  const delayed=async method=>{
+    trace.length=0;
+    const gate=pause={method,id:a,started:Promise.withResolvers(),release:Promise.withResolvers()};
+    await selectA();
+    await Promise.race([gate.started.promise,delay(8000).then(()=>{throw Error('missing '+method+' '+JSON.stringify(trace))})]);
+    await rpc('conversation.rename',{conversation_id:a,title:'恢复竞态 '+method});
+    await waitStage('refresh_deferred');
+    return gate.release.resolve;
+  };
+  const leave=async()=>{
+    const count=created;
+    await read('document.querySelector(".new-chat").click()');
+    await until('!!document.querySelector("[aria-label=消息输入]")&&history.state?.conversationId&&history.state.conversationId!=='+JSON.stringify(a));
+    assert.equal(created,count+1);
+    assert.equal((await rpc('view.get',{conversation_id:a})).editors[0].text,edit.text);
+  };
+  await rpc('conversation.rename',{conversation_id:a,title:'恢复竞态'});
+  const finishGet=await delayed('conversation.get');
+  finishGet();await waitStage('restored');
+  await until('!!document.querySelector(".file-toolbar .primary")');
+  failLayout=a;await leave();await waitStage('layout_failed');failLayout='';
+  failOpen=a;await selectA();await waitStage('open_failed');
+  await until('document.querySelector(".loading[role=alert]")?.textContent.includes("读取聊天失败")');
+  assert.equal(await read('!!document.querySelector("[aria-label=消息输入]")'),false);
+  failOpen='';trace.length=0;
+  await read('document.querySelector(".loading[role=alert] button").click()');
+  await waitStage('restored');await until('!!document.querySelector(".file-toolbar .primary")');
+  await leave();
+  const finishFile=await delayed('file.open');
+  await leave(); // Must not wait for file.open or write an empty editor list.
+  finishFile();
+  await selectA();await waitStage('restored');
+  await until('!!document.querySelector(".file-toolbar .primary")');
+  assert.equal(writes.filter(w=>w.id===a).length,0);
+  assert.equal((await rpc('conversation.get',{conversation_id:a})).view_revision,7);
+  assert.equal(saves,0);
+  if(process.env.COWORK_DRAFT_SCREENSHOTS)await fs.mkdir(process.env.COWORK_DRAFT_SCREENSHOTS,{recursive:true});
+  if(process.env.COWORK_DRAFT_SCREENSHOTS)await fs.writeFile(path.join(process.env.COWORK_DRAFT_SCREENSHOTS,'recovered.png'),(await window.webContents.capturePage()).toPNG());
+  // A real conflicting edit must still protect both the other writer's
+  // contents and this window's input and newly created local page.
+  const external={...edit,text:'另一个窗口的编辑'};
+  await rpc('view.save',{conversation_id:a,revision:7,value:{...old,editors:[external]}});
+  const beforeConflict=created;
+  trace.length=0;
+  await text('核对后再发送');
+  await read('document.querySelector(".workspace-bar > button[title=新标签页]").click()');
+  const addPage='[...document.querySelectorAll(".workspace-start button")].find(e=>e.textContent.includes("新建页面"))';
+  await until('Boolean('+addPage+')');await read(addPage+'.click()');
+  await waitStage('work_failed');
+  await read('document.querySelector(".new-chat").click()');
+  await waitStage('new_chat_failed');
+  await until('document.body.textContent.includes("工作区已有更新")');
+  assert.equal(created,beforeConflict);
+  assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'核对后再发送');
+  assert.ok(await read('!!document.querySelector("[aria-label=文稿文件名]")'));
+  assert.deepEqual([...new Set(writes.filter(w=>w.id===a).map(w=>w.revision))],[7]);
+  assert.equal((await rpc('view.get',{conversation_id:a})).editors[0].text,external.text);
+  // Discard only the deliberately conflicting empty test page.
+  await reload();
+  await read('[...document.querySelectorAll(".history-select")].find(e=>e.textContent.includes("当前未发送")).click()');
+  await until('document.querySelector("[aria-label=消息输入]")?.value.includes("当前未发送")');
   if(process.env.COWORK_DRAFT_SCREENSHOTS){await fs.mkdir(process.env.COWORK_DRAFT_SCREENSHOTS,{recursive:true});await fs.writeFile(path.join(process.env.COWORK_DRAFT_SCREENSHOTS,'local-input.png'),(await window.webContents.capturePage()).toPNG());}
   window.setSize(1000,800);window.webContents.setZoomFactor(1.25);
   await read('window.cowork.call("settings.theme",{theme:"dark"})');await delay(400);

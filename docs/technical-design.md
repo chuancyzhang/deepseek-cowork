@@ -1,13 +1,14 @@
 # DeepSeek Cowork 技术文档
 
-文档适用版本：**5.4.7** · [文档首页](README.md) · [本版说明](releases/5.4.7.md) · [用户手册](user-guide.md) · [企业部署指南](enterprise/deployment.md)
+文档适用版本：**5.4.8** · [文档首页](README.md) · [本版说明](releases/5.4.8.md) · [用户手册](user-guide.md) · [企业部署指南](enterprise/deployment.md)
 
 本文面向开发者和扩展维护者。可以从一次任务在桌面端的入口出发，沿着宿主、Python 服务和持久化记录定位实现。
 
 | 要查的问题 | 阅读入口 |
 | --- | --- |
 | 哪个进程持有哪些状态 | [系统全景与架构不变量](#系统全景与架构不变量) · [平台适配](#平台适配边界) |
-| 消息如何提交、执行和恢复 | [宿主与运行链路](#electron-宿主会话运行与持久化链路) · [上下文与缓存](#上下文与缓存) · [消息账本](#3-消息账本runtimeledger与界面投影) |
+| 消息如何提交、执行和恢复 | [启动时序](#1-数据目录启动时序与宿主恢复) · [聊天输入与工作区恢复](#聊天输入与工作区恢复) · [上下文与缓存](#上下文与缓存) · [消息账本](#3-消息账本runtimeledger与界面投影) |
+| 两条聊天怎么配合，哪些操作需要用户确认 | [侧边聊天与任务监督](#侧边聊天与任务监督) · [执行授权](#1-工具注册表执行授权与原子文件工具) · [电脑操作](#电脑操作) |
 | 如何扩展工作台并保留原有会话 | [创造模式与应用运行](#创造模式与应用运行) · [UI SDK](../desktop/sdk/README.md) · [实时预览](../desktop/sdk/live-preview.md) |
 | 如何接入工具、审阅草稿和交付文件 | [Skill 与 MCP 开发](#skill-与-mcp-开发) · [回答草稿](#3-长期记忆自主经验与回答草稿) · [工作区与编辑器](#工作区编辑器与交付物引擎) |
 | 定时计划如何选模型，企业如何分配授权 | [自动化调度与企业协同平台](#自动化调度与企业协同平台) · [管理员指南](enterprise/admin-guide.md) |
@@ -120,8 +121,20 @@ flowchart TB
 - **原位复用数据目录**：正式安装包启动时自动定位本机原数据目录（便携模式优先使用可执行文件同级的 `user_data`，源码开发默认使用隔离目录，可通过 `--data-dir` 或 `COWORK_APP_DATA_DIR` 指定）。直接原位读写既有 `config.json`、SQLite 会话库、附件与工作区，不新建 `desktop-v2` 副本或重写历史路径。启动时获取数据目录独占锁，新旧版本切换须先正常退出原进程。
 - **启动与恢复**。服务先公布认证控制端点，切换初始化阶段时上报 `starting`。WAL 恢复后，运行账本等待 SQLite 投影完成，一次查询会话索引并按更新时间合并旧版索引。待提交记录、未完成任务与媒体恢复完成后才发出 `ready`。`desktop-service.log` 记录各阶段的起止与耗时。单个阶段超过 30 秒时记录一次线程栈，持续 120 秒没有新进度时客户端报告超时。
 - **首页与技能预热**。启动默认进入新聊天首页，也可以按偏好打开应用。同窗口重载恢复当前会话。`app.bootstrap` 失败时保留启动页供重试。首帧绘制后在后台预热 `SkillCatalogService`，首次打开技能菜单或发任务共享同一次加载。首页通过 `favorites.list` 的 `include_issues=false` 读取已保存的任务，不等待技能检查。任务管理、保存与运行仍校验绑定技能。每次重建仅在本轮复用技能文件和旧连接状态，运行时按当前配置检查，注册旧版工具无需扫描沙箱动态库。
-- **本机输入恢复与附件隔离**：未发送的文字和附件由 Electron 宿主按会话保存在本机恢复存储中（新建聊天自动携带未发草稿，切换已有聊天恢复各自输入，收到服务端接收回执后仅清空本次已提交部分）。新上传、拖入或粘贴的附件统一复制到聊天历史目录下的 `attachments/<conversation_id>/uploads`，不再向用户的项目工作目录写入 `attachments` 文件夹；历史旧附件原路径继续兼容可读。表单恢复副本通过系统凭据接口加密暂存，与正式点击“保存”的配置严格区分。
 - **多文件夹项目与会话目录快照**：单个项目可关联多个本地文件夹并指定一个主文件夹（终端启动与 Git 差异默认指向主文件夹）；每条聊天在创建时记录各自的目录快照，后续调整项目文件夹列表只作用于新聊天，不破坏已有会话的文件路径上下文。多文件夹会话在“请求批准”模式下写入工作区外路径时，单次审批仅放行当前卡片声明的具体操作。
+
+#### 聊天输入与工作区恢复
+
+[切换聊天](user-guide.md#切换聊天与保留输入)时，宿主分别恢复输入、未保存的编辑和布局。已提交的消息按[运行账本](#3-消息账本runtimeledger与界面投影)的回执核对。排查问题时先确认会话 ID，再按下表定位。
+
+| 状态 | 实现和恢复规则 |
+| --- | --- |
+| 打开与刷新 | `desktop/src/host/workbench.tsx` 用会话 ID 和加载序号核对返回结果。同一聊天正在打开时，后台刷新等到首次读取完成。开聊失败保留重试入口，切换后丢弃旧页面的迟到结果 |
+| 未发送输入 | `desktop/src/drafts.ts` 按会话在本机保存文字、附件引用和待确认的提交。旧输入和团队项目预填内容只在首次恢复时导入，本机写入成功后调用 `input.imported` 按版本清理暂存。用户主动清空的输入也以本机记录为准 |
+| 附件和回执 | 新附件复制到聊天历史目录的 `attachments/<conversation_id>/uploads`，历史附件仍按原路径读取。新建聊天先复制附件，再转移未发送的输入。待确认的提交留在原聊天，收到回执只清除该次提交的部分 |
+| 编辑与布局 | `desktop/src/host/workspaceSaves.ts` 在恢复完成后按会话串行采集和保存编辑。`view.save` 校验版本，冲突时保留手上的修改。`view.layout` 单独保存打开的标签和阅读位置，布局写入慢或失败不会阻塞编辑保存 |
+
+`desktop/src/HistoryWindow.tsx` 按消息和正文段落定位阅读位置，图片展开、窗口缩放和历史分页后可以找回原段落。设置表单的恢复副本由系统凭据接口加密暂存，只有用户点「保存」才更新正式配置。
 - **工作区任务与子任务分栏**：工作区将主运行详情（`任务`标签）与子 Agent 协作（`子任务`标签）拆分为独立视图状态。主对话时间线中的子任务分组由既有协作工具调用投影生成；子任务详情复用 `AssistantTurn` 组合 `agent.get` 的工具活动与保存消息，支持通过 `SubagentControl` 独立发送补充（失败重试复用原 `message_id` 防重）、停止或继续，关闭标签不终止后台执行。
 
 ### 创造模式与应用运行
@@ -202,6 +215,16 @@ sequenceDiagram
 - **崩溃恢复与读取一致性**：历史读取、全文搜索与记录导出在开始时锁定当前账本游标，等待 SQLite 整理器追平该游标后再查询；已覆盖的封闭 WAL 段在事务提交后自动回收。进程异常重启时仅重放完整账本记录并将会话标为 `interrupted`，**绝不自动重跑可能已产生外部副作用的工具**（末尾半条损坏记录留存诊断后截断，中间记录损坏显式报错不静默跳过）。
 - **运行中补充（Steer）与分页归位**：运行中发出的补充要求在首次落盘前即绑定统一的 `turn_id`、`request_id` 与接收时间戳，前端按 `ui_timeline_v1` 事件时序将其穿插展示在真实发生位置（展示切分不篡改底层模型协议历史）。长对话向上分页加载时，未变消息保持稳定对象引用，历史执行过程与耗时按轮次身份精确归位，不会错挂到最新回复下方。
 
+#### 侧边聊天与任务监督
+
+[侧边聊天](user-guide.md#侧边聊天)有独立的会话 ID，通过 `owner_conversation_id` 关联主聊天。首次发送可从空白开始，也可由 `core/desktop_conversations.py` 截取同一工作区内截至指定回答的文本快照。两边共享工作目录，后续消息分别记账。团队项目中的讨论走[共享对话](#3-团队项目与访问边界)。
+
+1. **确定协作范围。** `core/conversation_communication.py` 根据所属关系列出可联系的聊天。主聊天可以联系自己的侧聊，侧聊只能联系所属主聊天。归档、团队和创造模式设计会话不参与。具备协作关系的普通执行任务由 `core/agent.py` 在工具列表末尾提供 `conversation_communicate`，子代理不使用该工具。工具定义固定，聊天名称、进度和标签状态在调用时查询，避免它们反复改变[请求前缀](#上下文与缓存)。
+2. **投递与去重。** 接收方运行中走 `conversation.steer`，空闲时提问或答复可通过 `conversation.send` 启动新一轮，单纯提醒只记为留言。消息带有 `meta.communication`，不能作为用户授权或编辑重发。答复按原问题 ID 去重，发问方已开始新的用户任务时拒收旧答复。停止的任务不会被唤醒。
+3. **检查当前任务。** 监督绑定主任务的 `run_id`。首次检查读取目标、补充要求、近期输出、工具结果和文件变更摘要。随后以 10 秒为窗口合并工具结果，跳过协作工具本身和逐字输出。正常完成时立即安排最终检查。取消监督、停止任务、移出侧聊或服务重启后，旧订阅不会跟随下一轮。
+
+出现「监督检查未完成」时，可按会话和运行 ID 查找 `supervision_check_failed`，对照[用户侧的恢复步骤](user-guide.md#让两边的-ai-配合)。联调覆盖见 `test/test_desktop_service.py` 中的 `test_side_communication_*` 与 `test_side_supervision_*`。
+
 ### 4. 后台长工具、实时输出与观测
 
 - **长工具无缝转后台**：`core/tool_tasks.py` 为耗时超过前台等待窗口的工具分配稳定 `task_id` 并返回 `background_tool` 状态，底层线程继续执行；模型后续调用 `wait_tool` 等待或取消时，前端将其合并展示在同一条原工具记录中，并通过交付收据确保原路返回与异步完成通知严格去重。
@@ -248,13 +271,13 @@ example-skill/
 
 #### 电脑操作
 
-可选技能 `ai_skills/computer-use/` 和系统键鼠开关均默认关闭。只有启用后由会话选用或 `tool_search` 发现，才向模型提供原有三个工具的扩展定义。全局系统指令和默认工具顺序保持稳定。三个工具共享主任务的执行权限、停止令牌和执行记录。读取也会更新观察状态，不能并行执行。
+[电脑操作](user-guide.md#电脑操作)由可选技能 `ai_skills/computer-use/` 提供，技能和系统键鼠开关均默认关闭。启用后由会话选用或 `tool_search` 发现，才向模型提供 `computer_windows`、`computer_observe` 和 `computer_action`。全局系统指令和默认工具顺序保持稳定。三个工具共享主任务的执行权限、停止令牌和执行记录。读取也会更新观察状态，工具按顺序执行。
 
 - `core/computer_use_component.py` 由技能详情页的可取消任务下载固定版本的 [DSH CUA](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/computer-use) 原生组件，Windows 额外使用 [WinApp CLI 0.8.0](https://github.com/microsoft/WinAppCli/blob/v0.8.0/docs/ui-automation.md)。校验压缩包和选定文件的 SHA-256，保留许可证。准备不改变启用状态。
 - `core/computer_use_native.py` 在一次运行内复用串行连接。Windows 用原生服务和桥接进程，`core/computer_use_driver.py` 负责 UI Automation 控件读写。Apple Silicon macOS 14 及以上通过本地套接字调用辅助功能接口，依赖用户在系统设置中授权。Mac 分支的协议映射做了模拟测试，仍需真机验收。
 - `computer_windows` 返回已打开窗口或按名称查到的应用。启动只接受本轮目录返回的两个标识，启动后重新枚举窗口。请求批准时可单独授权当前任务读取和填写指定应用进程，授权可撤销且不会跨运行恢复。截图、启动、提交和键鼠操作不在该授权内。
 - `core/computer_use_backend.py` 绑定窗口、进程身份和一次性观察。优先使用控件操作与后台输入。首次操作取得跨进程独占锁，操作前检查目标活动。交还、重新观察或监测过期后旧引用不可复用。批量填表仅接受最多 12 个不重复的文本字段，逐项复查并核实新值，失败保留已核实列表。等待由宿主有界轮询，变化视图只在前后可比较时使用。
-- 写入已发出但结果无法核实时，记录 `unknown` 并阻止后续写入。须在原窗口连续两次观察到区别于动作前的证据，或用户接管并确认当前回执，才解除限制。不会自动重放。
+- 写入已发出但结果无法核实时，记录 `unknown` 并阻止后续写入。须在原窗口连续两次观察到区别于动作前的证据，或由用户[接管并确认当前回执](user-guide.md#接管电脑与核实结果)，才解除限制。不会自动重放。
 - 模型截图经 `core/tool_images.py` 保存为会话附件，长边最多 1600 像素。坐标还原后复核局部画面，Windows 系统点击还会检查前台和命中窗口。聊天预览只在浮层可见时获取目标窗口缩略图，指针由界面叠加，预览不写入会话。
 
 Windows 上运行 `.venv/Scripts/python.exe -B scripts/smoke_computer_use.py` 验证独立 WinForms 客户端，需系统 .NET Framework C# 编译器，首次运行会下载组件。加 `--live` 使用本机已配置的官方 `deepseek-flash` 发起计费请求。加 `--live --batch` 验证批量填表和延迟结果，加 `--live --visual` 验证截图定位。模型配置从当前应用数据目录读取，技能启用、完全访问、对话、截图和测试窗口均使用隔离环境。客户端独立检查随机编号或点击位置及操作次数。
@@ -455,6 +478,7 @@ $env:COWORK_QA_ROOT = $taskRoot
 | **工作区文件、差异、阅读器与网页** | `test/test_desktop_workbench.py`、`test/test_document_render.py`、`test/test_document_review.py`、`desktop/tests/files.test.mjs`、`desktop/tests/turn-files.test.mjs`、`desktop/tests/pdf-reader.test.mjs`、`desktop/tests/editor-bridge.test.mjs`、`desktop/tests/browser.test.mjs` |
 | **图片、Mermaid 与多媒体任务** | `desktop/tests/attachments.test.mjs`、`desktop/tests/mermaid.test.mjs`、`desktop/tests/media-preview.test.mjs`、`test/test_multimedia.py` |
 | **模型协议、工具注册与 Skill 系统** | `test/test_desktop_management.py`、`test/test_tool_registry.py`、`test/test_skill_system_v2.py`、`test/test_skill_catalog.py` |
+| **电脑操作、授权与接管** | `test/test_computer_use.py`，Windows 实机验证见[电脑操作](#电脑操作) |
 | **打包审计与更新回滚事务** | `test/test_package_release.py`、`test/test_package_default_config.py`、`test/test_packaging_runtime.py`、`test/test_update_coordinator.py`、`test/test_updater.py` |
 | **企业管理平台、客户端与部署** | `test/test_enterprise_platform.py`、`test/test_enterprise_capability_packages.py`、`test/test_enterprise_deployment.py`、`test/test_enterprise_client.py` |
 | **团队项目、资料版本与知识库** | `test/test_team_space_client.py`、`test/test_team_spaces.py`、`test/test_knowledge_library.py` |

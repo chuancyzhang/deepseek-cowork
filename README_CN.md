@@ -6,11 +6,11 @@ DeepSeek Cowork 是面向 Windows 的本地桌面 Agent 工作台，把对话提
 
 本项目为个人独立开发项目，与 DeepSeek 官方无隶属关系。
 
-文档适用版本：**5.4.7** · [本版说明](docs/releases/5.4.7.md) · [发布记录](docs/releases/index.md)
+文档适用版本：**5.4.8** · [本版说明](docs/releases/5.4.8.md) · [发布记录](docs/releases/index.md)
 
 ## 核心能力
 
-- **对话与多任务协作**：支持为单个项目绑定一个或多个本地文件夹，也可直接用独立聊天；长对话生成期间可上翻回看旧内容、随时插话补充，在独立视图跟进并行工具与子任务，后台完成或待审批时通过侧栏圆点与 Windows 原生通知提醒。
+- **对话与多任务协作**。用独立聊天处理临时任务，或为项目绑定一个或多个本地文件夹。回答生成时可以回看、补充要求、[切换聊天](docs/user-guide.md#切换聊天与保留输入)，也可以在[侧边聊天](docs/user-guide.md#让两边的-ai-配合)向主聊天提问，监督本次任务。并行工具与子任务可单独查看，任务完成或等待审批时有侧栏和 Windows 通知。
 - **文件阅读、编辑与变更追溯**：右侧工作区支持免装办公软件直接本机离线预览 Word / PPT（需要核对分页时可切换打印版式）及 PDF / AI 版式审阅、Excel 表格编辑与宽表区域阅读、代码高亮编辑、HTML 页面内修改与 Markdown 写作；同时提供“本轮文件记录”与实时 Git 工作目录差异。
 - **数据分析、图表与多媒体**：随包内置 Python 数据分析与 Notebook 执行环境，支持对话内 Mermaid 流程图、Visualize 交互图表、HTML/JavaScript 沙箱预览，以及独立配置的图片生成/编辑与视频生成/理解。
 - **资料库与能力扩展**。在[资料库](docs/user-guide.md#使用资料库)里按目录和书架浏览本地资料与 WeKnora 文档，边读边摘录，用 AI 整理成草稿。也可连接腾讯文档、腾讯乐享，通过 SkillHub 或本地包安装技能，接入 MCP 服务、切换专家，使用内置网页或外部 Chrome / Edge 完成浏览器自动化。
@@ -26,7 +26,7 @@ DeepSeek Cowork 是面向 Windows 的本地桌面 Agent 工作台，把对话提
 3. 点击“新建聊天”。处理固定项目时先在输入框下方选择项目（可关联单个或多个本地文件夹），临时任务可直接开始；拖入参考文件并描述你希望得到的成果。
 4. 在对话中跟进执行进度或随时补充要求，完成后点击文件名即可在右侧工作区查看、编辑并保存结果。
 
-日常操作与常见问题详见[用户手册](docs/user-guide.md)。
+跟着[第一项任务](docs/user-guide.md#开始第一项任务)把两份方案整理成 Excel 对比表。需要查报价时，网站用[浏览器自动化](docs/user-guide.md#浏览器自动化)，桌面客户端用[电脑操作](docs/user-guide.md#电脑操作)。
 
 ## 从源码运行
 
@@ -66,7 +66,11 @@ npm --prefix desktop run package:win
 
 ## 文档导航
 
-[文档首页](docs/README.md)按任务和角色整理了所有指南。也可以直接进入[日常操作](docs/user-guide.md)、[企业员工指南](docs/enterprise/employee-guide.md)、[管理员指南](docs/enterprise/admin-guide.md)、[部署指南](docs/enterprise/deployment.md)或 [UI SDK](desktop/sdk/README.md)。
+[文档首页](docs/README.md)按任务和角色组织阅读路径。
+
+- [日常操作与问题排查](docs/user-guide.md) · [复用成果与分享做法](docs/README.md#把这次的成果留给下次用) · [升级与恢复](docs/user-guide.md#检查安装更新与失败恢复)
+- [企业员工指南](docs/enterprise/employee-guide.md) · [管理员指南](docs/enterprise/admin-guide.md) · [Linux 部署指南](docs/enterprise/deployment.md)
+- [技术文档](docs/technical-design.md) · [UI SDK](desktop/sdk/README.md) · [开发、验证与发布](docs/README.md#开发与发布)
 
 ## 许可证
 

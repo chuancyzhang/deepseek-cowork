@@ -6,11 +6,11 @@ DeepSeek Cowork is a local Windows desktop agent workspace that brings conversat
 
 This is an independent personal project, unaffiliated with DeepSeek.
 
-Documented version: **5.4.7** · [Version notes](docs/releases/5.4.7.md) · [Release history](docs/releases/index.md)
+Documented version: **5.4.8** · [Version notes](docs/releases/5.4.8.md) · [Release history](docs/releases/index.md)
 
 ## Key capabilities
 
-- **Conversations and multitasking**: bind a project to one or multiple local folders or run standalone chats, scroll back through long conversations even while output is streaming, steer running tasks at any time, inspect parallel tool progress and delegated subtasks in dedicated tabs, and get notified via sidebar completion dots and native Windows notifications.
+- **Conversations and multitasking**. Start a standalone chat or connect one or more local folders to a project. Read earlier messages, add instructions, or [switch chats](docs/user-guide.md#切换聊天与保留输入) while a task runs. Use a [side chat](docs/user-guide.md#让两边的-ai-配合) to ask the main chat a question or review the current task as it progresses. Follow parallel tools and subtasks in separate tabs and receive sidebar and Windows notifications when work finishes or needs approval.
 - **File reading, editing, and change tracking**: preview Word and PPT files natively offline without launching Office software (or switch to Print Layout when checking page breaks) alongside PDF reading and AI layout checks, edit spreadsheets, code, HTML, and Markdown in place, inspect wide Excel sheets in region-reading mode, and review either per-turn file changes or live Git working-tree diffs.
 - **Data analysis, charts, and media**: run data analysis and Jupyter notebooks with bundled Python libraries, render Mermaid diagrams, interactive Visualize views, and sandboxed HTML/JavaScript previews, and configure dedicated models for image and video generation or video understanding.
 - **Knowledge libraries and extensions**. Browse local and WeKnora documents by folder or cover, take notes beside the source, and [draft a summary across files](docs/user-guide.md#用-ai-整理资料). Connect Tencent Docs and Lexiang, install Skills from SkillHub or local packages, connect MCP servers, switch experts, and automate the built-in browser or Chrome / Edge.
@@ -26,7 +26,7 @@ Documented version: **5.4.7** · [Version notes](docs/releases/5.4.7.md) · [Rel
 3. Start a new chat. Pick a project below the composer when working on existing local folders (single or multi-folder), attach your reference files, and describe what you want produced.
 4. Follow the execution timeline, add follow-up instructions if needed, and click any generated file to inspect, edit, and save it in the right-hand workspace.
 
-See the [user guide](docs/user-guide.md) (in Chinese) for step-by-step instructions and troubleshooting.
+Try the [first task](docs/user-guide.md#开始第一项任务) in the Chinese user guide to compare two proposals in Excel. To check a price, use [browser automation](docs/user-guide.md#浏览器自动化) for a website or [computer use](docs/user-guide.md#电脑操作) for a desktop app.
 
 ## Run from source
 
@@ -66,7 +66,11 @@ Packaging outputs the runnable directory, `cowork-desktop-vVERSION-windows-x64.z
 
 ## Documentation
 
-The [documentation hub](docs/README.md) organizes the Chinese guides by task and role. Jump to the [user guide](docs/user-guide.md), [employee guide](docs/enterprise/employee-guide.md), [administrator guide](docs/enterprise/admin-guide.md), [deployment guide](docs/enterprise/deployment.md), or [UI SDK](desktop/sdk/README.md).
+The [documentation hub](docs/README.md) organizes the Chinese guides by task and role.
+
+- [User guide and troubleshooting](docs/user-guide.md) · [Reuse and share your work](docs/README.md#把这次的成果留给下次用) · [Updates and recovery](docs/user-guide.md#检查安装更新与失败恢复)
+- [Employee guide](docs/enterprise/employee-guide.md) · [Administrator guide](docs/enterprise/admin-guide.md) · [Linux deployment](docs/enterprise/deployment.md)
+- [Technical guide](docs/technical-design.md) · [UI SDK](desktop/sdk/README.md) · [Development, testing, and releases](docs/README.md#开发与发布)
 
 ## License
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sys
 from pathlib import Path
 import threading
 import uuid
@@ -20,7 +21,7 @@ def action(identity, label, **extra):
 
 
 class DesktopSettings:
-    methods = frozenset({"settings.page", "settings.page_save", "settings.action"})
+    methods = frozenset({"settings.page", "settings.page_save", "settings.action", "engine.plugins.list"})
 
     def __init__(self, service):
         self.s = service
@@ -38,7 +39,36 @@ class DesktopSettings:
     def page(self, name, context=""):
         values, sections = {}, []
         title, description = "", ""
-        if name == "preferences":
+        if name == "engine":
+            engine = self.s.state.engines.get("dsh")
+            current = engine.current()
+            title = "执行引擎"
+            description = "保存后从下一轮生效，进行中的任务不受影响。"
+            values = {"execution_engine": self.config.get("execution_engine", "cowork")}
+            options = [{"value": spec.id, "label": spec.label}
+                       for spec in self.s.state.engines.capabilities()]
+            actions = []
+            if current:
+                actions.extend([action("engine.plugins", "管理插件"),
+                                action("engine.update", "检查并更新", requires_saved=True,
+                                       title="更新 DeepSeek Harness？",
+                                       confirm="将从 npm 获取上游版本，可能包含预发布版。插件和对话自检通过后才会启用。请先结束 DSH 任务并关闭插件窗口。")])
+                prior = engine.previous()
+                if prior:
+                    label = "切回上次配置" if prior["version"] == current["version"] else "切回 " + prior["version"]
+                    actions.append(action("engine.rollback", label, requires_saved=True,
+                        generation=prior["generation"], title="切回 DSH 配置？",
+                        confirm="将恢复上次的版本、插件和设置。当前配置仍可切回，聊天记录和文件会保留。"))
+            if engine.existing_profile():
+                actions.append(action("engine.import", "导入本机插件" if current else "导入已有 DSH 插件并准备",
+                    title="导入 DSH 配置？", requires_saved=bool(current),
+                    confirm="将使用本机 DSH 的插件清单和设置。原目录与聊天记录保持不变。"
+                            + ("当前插件配置将被替换，可以切回。" if current else "")))
+            status = current["version"] if current else (
+                "首次保存时本机解压" if getattr(sys, "frozen", False) else "首次保存时下载")
+            sections = [{"id": "engine", "fields": [field("execution_engine", "默认执行引擎", "select",
+                         options=options, runtime=status)], "actions": actions}]
+        elif name == "preferences":
             title, description = "回答偏好", "设置通用交流偏好，从下一轮任务生效。"
             values = {"soul": self.memory().read_soul()}
             sections = [{"fields": [field("soul", "回答个性与偏好", "textarea", rows=12,
@@ -76,6 +106,10 @@ class DesktopSettings:
             raise ValueError("设置页面不存在。")
         result = {"title": title, "description": description, "values": values, "sections": sections,
                   "revision": self.revision(values), "context": context}
+        if name == "engine":
+            result["installed"] = bool(current)
+            result["native_plugins"] = bool(current and engine.capabilities.native_plugins)
+            result["model_issue"] = engine.model_issue(self.config.get_model_profile())
         if name == "memory":
             result["contexts"] = choices
         return result
@@ -89,7 +123,16 @@ class DesktopSettings:
         if set(values) - set(current["values"]):
             raise ValueError("不支持的设置项。")
         v = {**current["values"], **values}
-        if name == "preferences":
+        if name == "engine":
+            choice = v["execution_engine"]
+            engine = self.s.state.engines.get(choice)
+            if choice == "dsh" and current["model_issue"]:
+                raise ValueError(current["model_issue"])
+            if engine.capabilities.requires_setup and not engine.ready():
+                raise ValueError(f"请先准备 {engine.capabilities.label}，原执行引擎已保留。")
+            with self.config.batch_save():
+                self.config.set("execution_engine", choice)
+        elif name == "preferences":
             self.memory().save_soul(str(v["soul"]))
         elif name == "memory":
             self.memory().save_summary(str(v["summary"]), "workspace" if context else "global", context,
@@ -110,6 +153,8 @@ class DesktopSettings:
         return {"saved": True, "values": result["values"], "revision": result["revision"]}
 
     def dispatch(self, method, p):
+        if method == "engine.plugins.list":
+            return self.s.state.engines.get("dsh").plugin_inventory()
         name = str(p.get("page") or "")
         with self.lock:
             if method == "settings.page":
@@ -117,6 +162,8 @@ class DesktopSettings:
             if method == "settings.page_save":
                 return self.save(name, p)
             identity = str(p.get("action") or "")
+            if name == "engine" and identity == "engine.prepare":
+                return self.perform(identity, p)
             allowed = {item["id"] for section in self.page(name, str(p.get("context") or ""))["sections"] for item in [
                        *section.get("actions", []), *(action for record in section.get("items", []) for action in record.get("actions", []))]}
             if identity not in allowed:
@@ -124,6 +171,15 @@ class DesktopSettings:
             return self.perform(identity, p)
 
     def perform(self, identity, p):
+        if identity in {"engine.prepare", "engine.import", "engine.update", "engine.rollback"}:
+            engine = self.s.state.engines.get("dsh")
+            source = engine.existing_profile() if identity == "engine.import" else None
+            if identity == "engine.import" and not source:
+                raise ValueError("未找到本机 DSH 插件配置，请刷新后重试。")
+            rollback = str(p.get("generation") or "") if identity == "engine.rollback" else None
+            return self.s.jobs.submit("导入 DSH 插件" if source else "切换 DSH 配置" if rollback else "准备 DeepSeek Harness",
+                lambda cancelled, progress: engine.prepare(cancelled, progress,
+                    update=identity == "engine.update", source=source, rollback=rollback))
         if identity in {"storage.open", "storage.logs"}:
             directory = Path(self.config.data_dir) / ("logs" if identity.endswith("logs") else "")
             directory.mkdir(parents=True, exist_ok=True)

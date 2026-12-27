@@ -1,0 +1,16 @@
+# Cowork owns diagnostics, provider setup and the desktop authentication channel.
+- id: ui-settings-models
+  config:
+    credentialOnboarding: false
+- id: session-log-deepseek
+  config:
+    enabled: false
+- id: desktop-product-telemetry
+  disabled: true
+- id: product-analytics
+  disabled: true
+- id: authentication-token
+  disabled: true
+- insert:
+    - id: cowork-client
+      name: '@cowork/dsh-client'

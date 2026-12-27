@@ -20,7 +20,12 @@ class EngineRegistry:
         self._factories: dict[str, Callable[[], ExecutionEngine]] = {}
         self._engines: dict[str, ExecutionEngine] = {}
 
+        def harness():
+            from .dsh import HarnessEngine
+            return HarnessEngine(config, inflight=inflight)
+
         self.register(DEFAULT_ENGINE, lambda: CoworkEngine(cowork))
+        self.register("dsh", harness)
 
     def register(self, name: str, factory: Callable[[], ExecutionEngine]):
         with self._lock:

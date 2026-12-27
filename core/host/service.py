@@ -337,6 +337,9 @@ class DesktopService:
         p = params or {}
         if not isinstance(p, dict):
             raise ValueError("无效的操作参数。")
+        if method == "engine.client":
+            # Electron main consumes the ephemeral credential. Never publish it in a job or UI event.
+            return self.state.engines.get("dsh").client()
         if method == "conversation.end_supervision":
             return self.communication.end(p["conversation_id"], p["subscription_id"])
         for domain in (self.workbench, self.conversations, self.conversation_runtime, self.sidebar, self.files,

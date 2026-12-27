@@ -226,6 +226,23 @@ def build_responses_tool_output(content, content_parts, *, supports_vision, tool
     return output
 
 
+def build_messages_tool_output(content, content_parts, *, supports_vision, tool_call_id):
+    """Messages and the native Harness share the same verified image payload."""
+    blocks = build_responses_tool_output(content, content_parts,
+        supports_vision=supports_vision, tool_call_id=tool_call_id)
+    if isinstance(blocks, str):
+        return blocks
+    result = []
+    for block in blocks:
+        if block["type"] == "input_text":
+            result.append({"type": "text", "text": block["text"]})
+        else:
+            header, encoded = block["image_url"].split(",", 1)
+            result.append({"type": "image", "source": {"type": "base64",
+                "media_type": header[5:].split(";")[0], "data": encoded}})
+    return result
+
+
 def build_chat_tool_image_message(content_parts, *, supports_vision, tool_call_id):
     """Project a verified snapshot into Chat's user-only image content format."""
     output = build_responses_tool_output(

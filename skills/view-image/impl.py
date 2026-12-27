@@ -13,8 +13,8 @@ def view_image(path, detail="auto", workspace_dir=None, _context=None):
     call_id = context.get("tool_call_id") or ""
     logger.info("view_image_start session_id=%s call_id=%s", session_id, call_id)
     try:
-        if context.get("model_api_protocol") not in {"responses", "chat_completions"}:
-            raise ToolImageError("unsupported_protocol", "view_image 支持 Responses 和 Chat Completions 协议。")
+        if context.get("model_api_protocol") not in {"responses", "chat_completions", "anthropic"}:
+            raise ToolImageError("unsupported_protocol", "view_image 支持 Responses、Chat Completions 和 Anthropic Messages 协议。")
         if not context.get("model_supports_vision"):
             raise ToolImageError("vision_not_supported", "当前模型未启用图片输入能力，请选择支持图片输入的模型。")
         config = context.get("config_manager")

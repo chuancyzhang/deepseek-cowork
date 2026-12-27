@@ -255,7 +255,7 @@ def _visible_text(nodes):
 
 def _can_capture(context):
     return bool(context.get("model_supports_vision")
-                and context.get("model_api_protocol") in {"responses","chat_completions"})
+                and context.get("model_api_protocol") in {"responses", "chat_completions", "anthropic"})
 
 
 def _wait(api, window, spec):

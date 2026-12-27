@@ -4,7 +4,7 @@
 
 第一次使用，可以跟着[入门示例](user-guide.md#开始第一项任务)把两份方案整理成一张 Excel 对比表。拿到企业安装包后，先按[员工指南登录](enterprise/employee-guide.md#登录企业)，再回到示例继续。
 
-**本版新增**　[让侧边聊天复核主任务](user-guide.md#让两边的-ai-配合) · [在桌面应用里查询和填表](user-guide.md#电脑操作)
+**本版新增**　[切换执行引擎](user-guide.md#切换执行引擎) · [让侧边聊天复核主任务](user-guide.md#让两边的-ai-配合) · [在桌面应用里查询和填表](user-guide.md#电脑操作)
 
 **升级已有环境**　[个人客户端](user-guide.md#检查安装更新与失败恢复) · [企业客户端](enterprise/employee-guide.md#更新企业客户端) · [企业后台](enterprise/deployment.md#从旧版本升级) · [查找旧版功能](user-guide.md#从旧版升级的功能变更说明)
 
@@ -53,7 +53,7 @@
 
 | 工作 | 阅读路径 |
 | --- | --- |
-| 运行和调试 | [从源码运行](../README_CN.md#从源码运行) · [系统架构](technical-design.md#系统全景与架构不变量) · [启动与恢复](technical-design.md#1-数据目录启动时序与宿主恢复) · [消息账本](technical-design.md#3-消息账本runtimeledger与界面投影) |
+| 运行和调试 | [从源码运行](../README_CN.md#从源码运行) · [系统架构](technical-design.md#系统全景与架构不变量) · [执行引擎与原生插件](technical-design.md#执行引擎与原生插件) · [启动与恢复](technical-design.md#1-数据目录启动时序与宿主恢复) · [消息账本](technical-design.md#3-消息账本runtimeledger与界面投影) |
 | 确认协作范围 | [主聊天与侧边聊天](technical-design.md#侧边聊天与任务监督) · [团队项目与访问边界](technical-design.md#3-团队项目与访问边界) |
 | 扩展工具和界面 | [Skill 与 MCP](technical-design.md#skill-与-mcp-开发) · [电脑操作](technical-design.md#电脑操作) · [应用运行机制](technical-design.md#创造模式与应用运行) · [UI SDK](../desktop/sdk/README.md) · [实时预览](../desktop/sdk/live-preview.md) · [Python 后台](../desktop/sdk/README.md#应用后台) |
 | 验证和打包 | [开发与测试](technical-design.md#3-开发与测试验证) · [构建与发布](technical-design.md#构建与发布) · [未发布变更](releases/unreleased.md) · [发布记录](releases/index.md) |

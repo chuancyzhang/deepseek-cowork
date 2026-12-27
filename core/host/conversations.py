@@ -1078,6 +1078,9 @@ class ConversationRuntime:
             from core.enterprise_client import submission
             question = None if communication else submission(profile, text)
             message_meta = {**(message.get("meta") or {})}
+            if not communication:
+                from core.workbench_context import submission_snapshot
+                message_meta["workbench_context"] = submission_snapshot(self, cid, p.get("workspace_focus"))
             if team_refs:
                 message_meta["team_assets"] = team_refs
                 message["content"] = message["content"] or "请阅读我选中的项目资料。"
@@ -1178,6 +1181,10 @@ class ConversationRuntime:
             question = None if communication else submission(profile, text)
             if question:
                 message["meta"]["enterprise_submission"] = question
+            message["meta"].pop("workbench_context", None)
+            if not communication:
+                from core.workbench_context import submission_snapshot
+                message["meta"]["workbench_context"] = submission_snapshot(self, cid, p.get("workspace_focus"))
             message["meta"].pop("enterprise_context_identity", None)
             if origin:
                 message["meta"]["enterprise_context_identity"] = origin

@@ -5,6 +5,54 @@ Keep the system/tool prefix and already submitted history unchanged.
 """
 import hashlib
 import json
+from urllib.parse import urlsplit, urlunsplit
+
+
+def submission_snapshot(runtime, cid, focus=None):
+    """Only resolve the caller's focus against the submitting conversation's live resources."""
+    view = runtime.store.conversation_view(cid)["value"]
+    selected = (view.get("workspace") or {}).get("selected") or ""
+    visible = bool(view.get("workspaceOpen"))
+    if isinstance(focus, dict):
+        selected = str(focus.get("selected") or "")
+        visible = focus.get("open") is True
+    state = runtime.conversations.service.workbench.snapshot(cid)
+    tabs = []
+    active = state.get("active_tab_id", "")
+    shown = ""
+    for raw in state.get("tabs") or ():
+        tab = {k: raw[k] for k in ("id", "kind", "title", "cwd", "owner", "status") if raw.get(k)}
+        tab["title"] = str(raw.get("title", ""))[:180]
+        if raw.get("url"):
+            try:
+                url = urlsplit(raw["url"])
+                if url.scheme in ("http", "https") and url.hostname:
+                    tab["url"] = urlunsplit((url.scheme, url.netloc.rsplit("@", 1)[-1], url.path, "", ""))[:500]
+            except ValueError:
+                pass
+        if selected == "workbench:" + raw["id"]:
+            active = raw["id"]
+            shown = active if visible else ""
+        tabs.append(tab)
+    if selected.startswith("file:") and selected[5:]:
+        try:
+            path = runtime.checked_file(cid, selected[5:])
+            if path.is_file():
+                active = "file:" + str(path)
+                shown = active if visible else ""
+                tabs.insert(0, {"id": active, "kind": "file", "path": str(path), "title": path.name,
+                                "unsaved": isinstance(focus, dict) and focus.get("unsaved") is True})
+        except (ValueError, OSError):
+            # Never reuse a previous target if a user has moved the file or changed the project.
+            active = ""
+    tabs.sort(key=lambda tab: tab["id"] != active)
+    result = {"session_id": cid, "active_tab_id": active, "visible_tab_id": shown, "tabs": tabs[:24]}
+    if len(tabs) > 24:
+        result["omitted_tabs"] = len(tabs) - 24
+    app = (runtime.storage.get_conversation_meta(cid) or {}).get("workbench_app_id")
+    if app:
+        result["app_id"] = app
+    return result
 
 
 def context_message(snapshot, session_id, source_message_id, previous_messages=()):
@@ -12,7 +60,7 @@ def context_message(snapshot, session_id, source_message_id, previous_messages=(
         return None
     previous = [message for message in previous_messages if isinstance(message, dict)
                 and (message.get("meta") or {}).get("source") == "workbench_submission"]
-    if not snapshot.get("tabs") and not previous and not snapshot.get("error"):
+    if not snapshot.get("tabs") and not snapshot.get("app_id") and not previous and not snapshot.get("error"):
         return None
     data = {key: value for key, value in snapshot.items() if key != "session_id"}
     serialized = json.dumps(data, ensure_ascii=False, sort_keys=True)

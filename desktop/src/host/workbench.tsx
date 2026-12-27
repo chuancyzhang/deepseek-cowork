@@ -1041,11 +1041,14 @@ export function useWorkbenchController() {
       if (!conversation) conversation = conversationAt(host, await ensureConversation());
       const id = conversation!.id;
       targetSendingKey = host.sessionKey('sending', id);host.set(targetSendingKey, true);
+      const selected = host.get<WorkspaceView>(host.sessionKey('workspaceView',id),emptyWorkspace).selected;
+      const workspace_focus = {open:host.get<boolean>(host.sessionKey('workspaceOpen',id),false), selected,
+        unsaved:host.get<Editor[]>(host.sessionKey('editors',id),[]).some(e => selected==='file:'+e.file.path && e.text!==e.saved)};
       if (isActive(conversation?.run?.status)) {
         const signature = JSON.stringify([id, conversation!.run!.id, submittedText, submittedAttachments]);
         let pending=pendingSteering.current.get(id);
         if(pending?.signature!==signature){pending={id:crypto.randomUUID(),signature};pendingSteering.current.set(id,pending)}
-        const result = await call('conversation.steer', { conversation_id: id, run_id: conversation!.run!.id, attachments: submittedAttachments, message: { id: pending.id, role: 'user', content: submittedText, meta: { kind: 'user_guidance', turn_id: conversation!.run!.id } } });
+        const result = await call('conversation.steer', { conversation_id: id, workspace_focus, run_id: conversation!.run!.id, attachments: submittedAttachments, message: { id: pending.id, role: 'user', content: submittedText, meta: { kind: 'user_guidance', turn_id: conversation!.run!.id } } });
         const accepted = result.result || result;
         if (!accepted.accepted && !accepted.message_committed) throw new Error('补充消息未被接收，内容已保留。');
         if (!accepted.accepted) error('补充内容已保存，但本轮未确认接收。请在对话中核对后继续。');
@@ -1054,7 +1057,7 @@ export function useWorkbenchController() {
         drafts.change(id, { text: value.text === submittedText ? '' : value.text,
           attachments: value.attachments.filter(file => !submittedAttachments.some(sent => sent.path === file.path)) });
       } else {
-        await drafts.submit(id, { text: submittedText, attachments: submittedAttachments,
+        await drafts.submit(id, { text: submittedText, attachments: submittedAttachments, workspace_focus,
           ...(conversation?.meta.creation_session ? {creation_scope:host.get(host.sessionKey('creationScope',id),'整个界面'),display_text:submittedText} : {}),
           model_id: conversation?.meta?.selected_model_id || settings?.selected_model_id,
           skills: conversation?.meta.selected_skill_names ?? conversation?.view?.selectedSkills ?? [] });

@@ -515,7 +515,12 @@ class DesktopFiles:
         if isinstance(content, list):
             content = "\n".join(part.get("text", "") for part in content if isinstance(part, dict) and part.get("type") in {"text", "output_text"})
         files = {}
-        for _start, _end, reference in iter_local_file_references(content):
+        references = [reference for _, _, reference in iter_local_file_references(content)]
+        # Deliverables explicitly presented by an engine need not be linked a second time in prose.
+        for reference in (message.get("meta") or {}).get("presented_files") or ():
+            if isinstance(reference, str):
+                references.append(reference)
+        for reference in references:
             path = normalize_workspace_file(reference, str(root), workspace_roots=roots)
             if not path:
                 continue

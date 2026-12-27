@@ -26,15 +26,28 @@ class TestPackagedRuntimeContract(unittest.TestCase):
             (root / lock.name).write_bytes(lock.read_bytes())
             import subprocess
             completed = subprocess.CompletedProcess([], 1, "", "ImportError: missing numpy DLL")
-            with patch.object(bundled_runtime_checks.subprocess, "run", return_value=completed) as run:
+            with (patch.dict(os.environ, {"JOBLIB_TEMP_FOLDER": directory}),
+                  patch.object(bundled_runtime_checks.subprocess, "run", return_value=completed) as run):
                 with self.assertRaisesRegex(ValueError, "missing numpy DLL"):
                     bundled_runtime_checks.validate_python_bundle(root)
             args, kwargs = run.call_args
             self.assertIn("-I", args[0])
+            self.assertEqual(kwargs["env"]["JOBLIB_TEMP_FOLDER"], directory)
             self.assertNotIn("PYTHONPATH", kwargs["env"])
             self.assertNotIn("PYTHONHOME", kwargs["env"])
             self.assertNotIn("site-packages", kwargs["env"]["PATH"])
             self.assertEqual(kwargs["env"]["PYTHONDONTWRITEBYTECODE"], "1")
+
+    @unittest.skipUnless(os.name == "nt", "Windows drive alias")
+    def test_non_ascii_joblib_directory_is_scoped_to_the_probe(self):
+        scratch = Path(ROOT, ".tmp", "python-bundle-check")
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="临时-", dir=scratch) as directory, patch.dict(os.environ):
+            os.environ.pop("JOBLIB_TEMP_FOLDER", None)
+            with bundled_runtime_checks._joblib_probe_path(directory) as path:
+                self.assertTrue(path.isascii())
+                self.assertTrue(os.path.samefile(path, directory))
+            self.assertFalse(os.path.exists(path))
 
     def test_data_analysis_versions_reject_incomplete_lock(self):
         with tempfile.TemporaryDirectory() as directory:

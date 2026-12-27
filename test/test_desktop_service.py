@@ -1708,6 +1708,7 @@ class DesktopTransactionTests(unittest.TestCase):
         from unittest.mock import Mock
         from core.desktop_store import DesktopChatStorage, DesktopStore
         from core.desktop_conversations import ConversationActions
+        from core.engines import EngineRegistry
         with tempfile.TemporaryDirectory(dir=QA_ROOT) as directory:
             storage = DesktopChatStorage(str(Path(directory) / 'history.db'))
             storage.upsert_conversation('chat', title='当前任务', meta={})
@@ -1715,6 +1716,7 @@ class DesktopTransactionTests(unittest.TestCase):
             storage.upsert_agent('child', 'chat', name='核对资料', status='running', meta={'execution_owner':'daemon'})
             service = SimpleNamespace(storage=storage, store=DesktopStore(storage), config=Mock(),
                 request_agent=Mock(return_value={'result':{'accepted':True,'message_id':'supplement'}}))
+            service.state = SimpleNamespace(engines=EngineRegistry(service.config))
             actions = ConversationActions(service)
             request = {'conversation_id':'chat','agent_id':'child','message_id':'supplement','content':'保留来源'}
             result = actions.dispatch('agent.send', request)
@@ -1760,6 +1762,7 @@ class DesktopTransactionTests(unittest.TestCase):
         from unittest.mock import Mock
         from core.desktop_store import DesktopChatStorage
         from core.desktop_conversations import ConversationActions
+        from core.engines import EngineRegistry
         with tempfile.TemporaryDirectory(dir=QA_ROOT) as directory:
             storage = DesktopChatStorage(str(Path(directory) / 'history.db'))
             storage.upsert_conversation('chat', title='并行查询', meta={})
@@ -1779,6 +1782,7 @@ class DesktopTransactionTests(unittest.TestCase):
             store.get_run.return_value = run
             service = SimpleNamespace(storage=storage, store=store, config=Mock(), state=SimpleNamespace(runtime_journal=journal),
                                       public_run=lambda value:value, workspace=lambda cid:Path(directory))
+            service.state.engines = EngineRegistry(service.config)
             actions = ConversationActions(service)
             self.addCleanup(actions.close)
             snapshot = actions.task_snapshot('chat', 'request')
@@ -1796,6 +1800,7 @@ class DesktopTransactionTests(unittest.TestCase):
         from unittest.mock import Mock
         from core.desktop_store import DesktopChatStorage, DesktopStore
         from core.desktop_conversations import ConversationActions
+        from core.engines import EngineRegistry
         from core.request_snapshot import RequestSnapshotStore
         with tempfile.TemporaryDirectory(dir=QA_ROOT) as directory:
             storage = DesktopChatStorage(str(Path(directory) / 'history.db'))
@@ -1810,6 +1815,7 @@ class DesktopTransactionTests(unittest.TestCase):
                 state=SimpleNamespace(runtime_journal=Mock()), public_run=lambda run: run, workspace=lambda cid: Path(directory))
             service.config.get_chat_history_dir.return_value = directory
             service.config.get_selected_model_id.return_value = 'model'
+            service.state.engines = EngineRegistry(service.config)
             actions = ConversationActions(service)
             snapshot = actions.dispatch('task.inspect', {'conversation_id':'chat'})
             self.assertEqual(snapshot['calls'][0]['arguments'], {'path':'a.txt'})

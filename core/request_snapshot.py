@@ -30,7 +30,9 @@ class RequestSnapshotStore:
             handle.write(str(request_id))
         payload = {
             "format_version": 1,
-            "scope": "Provider 完成协议转换及数据安全处理后提交给 SDK 的参数；不包含认证头。",
+            "scope": ("DSH 模型适配前的文本、工具定义和调用参数，不包含认证头及附件内容。"
+                      if protocol == "dsh.generate" else
+                      "Provider 完成协议转换及数据安全处理后提交给 SDK 的参数；不包含认证头。"),
             "session_id": str(session_id), "run_id": str(run_id),
             "request_id": str(request_id), "protocol": protocol,
             "model": params.get("model", ""),

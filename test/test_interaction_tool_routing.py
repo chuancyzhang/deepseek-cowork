@@ -55,7 +55,7 @@ class BackgroundInteractionTests(unittest.TestCase):
                     self.tool_tasks.close()
 
         chunks = []
-        with patch("core.runtime_coordinator.LLMWorker", Worker):
+        with patch("core.engines.cowork.agent.LLMWorker", Worker):
             for chunk in self.client.send_message_stream("daemon-session-test", "向我提问",
                     workspace_dir=self.temp_dir, run_context={"mode": "execution"}, writer_owner="ui:4242"):
                 chunks.append(chunk)
@@ -105,7 +105,7 @@ class BackgroundInteractionTests(unittest.TestCase):
                 finally:
                     self.tool_tasks.close()
 
-        with patch("core.runtime_coordinator.LLMWorker", Worker):
+        with patch("core.engines.cowork.agent.LLMWorker", Worker):
             chunks = list(self.client.send_message_stream("daemon-session-test", "test timeout",
                 workspace_dir=self.temp_dir, run_context={"mode": "execution"}, writer_owner="ui:4242"))
         self.assertFalse(any(chunk.get("type") == "tool_result" for chunk in chunks))

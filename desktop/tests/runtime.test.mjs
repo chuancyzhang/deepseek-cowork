@@ -7,6 +7,14 @@ import { conversationFiles } from '../src/attachments.ts';
 import {agentRecords, childMessages} from '../src/subagents.ts';
 import {parallelSubcallProgress,parallelProgressKey,parallelToolRows,parallelPreview,toolRunId} from '../src/parallelTools.ts';
 
+test('unconfirmed guidance stays visible on its own turn without changing saved messages',()=>{
+  const message = {id:'m', role:'user', content:'补充', created_at:10, meta:{turn_id:'a',same_turn_guidance:true}};
+  const event = {type:'observability',run_id:'a',data:{type:'guidance_delivery',message_id:'m',accepted:false}};
+  assert.equal(displayMessages([message], [event])[0].meta.guidance_unconfirmed,true);
+  assert.equal(displayMessages([message], [{...event,run_id:'b'}])[0].meta.guidance_unconfirmed,undefined);
+  assert.equal(message.meta.guidance_unconfirmed,undefined);
+});
+
 test('parallel calls merge progress by run and index, then use authoritative results without reordering',()=>{
   const event=(run,index,preview,sequence)=>({type:'observability',run_id:run,sequence,data:{type:'parallel_tool_subcall',tool_call_id:'same-call',index,status:'ok',name:'text_file_read',duration:.2,preview}});
   const events=[event('one',1,'第二项',1),event('other',0,'其他运行',2),event('one',1,'更新摘要',3)];

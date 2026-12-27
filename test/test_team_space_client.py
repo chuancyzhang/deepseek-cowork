@@ -67,6 +67,10 @@ class TeamSpaceClientTests(unittest.TestCase):
         self.assertTrue(context["meta"]["hidden"])
         self.assertIn("周五下午", context["content"])
         self.assertNotIn("私人草稿", context["content"])
+        self.client.project_message = None
+        with patch.object(self.client, "request", return_value=source):
+            prepare_project_context(self.client, self.binding, history + [context], "handoff", replay_context=False)
+        self.assertIn("周五下午", self.client.project_message["content"])
         self.assertEqual(self.client.project_references["snapshots"], [{"share_id": "invite", "snapshot_id": "v1"}])
         self.assertEqual(len(self.storage.list_team_space_conversations("company", "member")), 1)
         self.assertFalse(self.storage.list_team_space_conversations("company", "other"))
@@ -81,7 +85,10 @@ class TeamSpaceClientTests(unittest.TestCase):
         from core.team_projects import answer_thread
         source = {"name": "读书会", "description": "活动筹备", "revision": 1, "role": "member",
                   "assets": [], "discussions": [], "shares": []}
+        from core.engines import EngineRegistry
         service = Mock()
+        service.state.engines = EngineRegistry({})
+        self.addCleanup(service.state.engines.close)
         service.config.get_projects.return_value = []
         service.config.get_model_profile.return_value = {"id": "model", "api_key": "private-key"}
         service.config.get_selected_model_id.return_value = "model"

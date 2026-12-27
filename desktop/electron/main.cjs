@@ -3,6 +3,14 @@ const { TaskNotifications } = require('./task-notifications.cjs');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
+const {monitorDiagnosticStreams} = require('./diagnostic-streams.cjs');
+monitorDiagnosticStreams(stream => {
+  // Do not report a failed diagnostic write back to the same pipe.
+  void fs.mkdir(path.join(dataDir, 'logs'), {recursive: true})
+    .then(() => fs.appendFile(path.join(dataDir, 'logs', 'desktop-main.log'),
+      new Date().toISOString() + ' diagnostic_pipe_closed stream=' + stream + ' code=EPIPE\n'))
+    .catch(() => {});
+});
 const {defaults:defaultBrand,readBrand} = require('./branding.cjs');
 let brand = defaultBrand;
 let brandRead = 0;
@@ -11,6 +19,8 @@ const {applicationMenu} = require('./application-menu.cjs');
 const { PluginHost } = require('./plugins.cjs');
 const { CreationPreview, refreshSdk } = require('./creation-preview.cjs');
 const { BrowserHost } = require('./browser.cjs');
+const { DshClient } = require('./dsh-client.cjs');
+const dshClient = new DshClient();
 const { FileHost } = require('./files.cjs');
 const fileHost = new FileHost({releaseNative: lease => backend.call('file.release_native', {lease})});
 const { resolveDataDirectory } = require('./data-path.cjs');
@@ -141,7 +151,7 @@ async function quit({serviceStopped=false}={}) {
     if (serviceStopped) await backend.waitStopped();
     else await backend.stop();
     await plugins?.apps.closeTransfers();
-    backend.detach(); quitting = true; tray?.destroy(); app.quit();
+    dshClient.close(); backend.detach(); quitting = true; tray?.destroy(); app.quit();
   } finally { quitPending = false; }
 }
 async function requestExit() {
@@ -430,6 +440,13 @@ else {
         const {workspace,path:candidate}=await backend.call(method,params);
         await refreshSdk(workspace);
         return {path:candidate};
+      }
+      if (method === 'settings.action' && params.page === 'engine' && params.action === 'engine.plugins') {
+        await dshClient.open(window, await backend.call('engine.client', {}));
+        return {};
+      }
+      if (method === 'settings.action' && ['engine.update', 'engine.rollback', 'engine.import'].includes(params.action) && dshClient.window) {
+        throw new Error('请先关闭 DSH 插件窗口。');
       }
       if (allowed.has(method)) return backend.call(method, params);
       if (['browser.open', 'browser.navigate', 'browser.close', 'browser.command'].includes(method)) return backend.call(method, params);

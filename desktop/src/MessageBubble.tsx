@@ -1,4 +1,4 @@
-import {ArrowLeftRight, Share2} from 'lucide-react';
+import {AlertCircle, ArrowLeftRight, Share2} from 'lucide-react';
 import { Component, createContext, createRef, useContext, memo, useMemo, useRef, useState, useEffect, useLayoutEffect, type ReactNode } from 'react';
 import {WindowRow, LongText} from './HistoryWindow';
 import {MarkdownBlocks,plainFence} from './markdownBlocks';
@@ -277,6 +277,9 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, a
     {!answerOnly && !!message.tool_calls?.length && <div className="message-tool-calls">{message.tool_calls.map((tool, index) => <button className="message-tool-link" key={tool.id || index} onClick={() => onAction('tool', {...message, tool_call_id: tool.id})}><Wrench size={14}/><span>{tool.function?.name || tool.name || '工具调用'}</span><ChevronDown size={13}/></button>)}</div>}
     {!!otherFiles.length && <div className="message-files">{otherFiles.map(file => <button key={file.path} title={file.path} onClick={() => onFile(file.path)}><FileText size={14}/>{file.pastedTextLabel || file.name}</button>)}</div>}
     {text && <div className="markdown">{message.role === 'user' ? <UserText text={text} scope={cid + ':' + message.id}/> : text.split(/^::cowork-inline-vis\{file="([a-z0-9][a-z0-9.-]*\.html)"\}\s*$/m).map((part, index) => index % 2 ? <InlineVisualization key={part} cid={cid} file={part}/> : <Markdown key={index} part={index} text={part} streaming={message.live} onFile={onFile} files={referencedFiles} previewScope={cid+':'+message.id+':'+index} cid={cid}/>)}</div>}
+    {message.role === 'user' && message.meta?.guidance_unconfirmed && <small className="error-text" role="status">
+      <AlertCircle size={14} aria-hidden="true"/> 补充已保存，本轮未确认送达
+    </small>}
     {message.role === 'user' && imageFiles.length > 0 && <ImageAttachments cid={cid} files={imageFiles} onOpen={onFile}/>}
     {message.role==='assistant'&&!!message.meta?.team_sources?.length&&<div className="message-files" aria-label="查阅的团队资料">
       {message.meta.team_sources.map((ref:any)=><button key={ref.revision_id+':'+(ref.page||0)}

@@ -246,7 +246,7 @@ export default function Usage({ id, cid, revision, events, activeRunId, turnId, 
           </div>
           <div className="usage-cache">
             <div className="usage-cache-ring" style={cacheStyle}><strong>{cacheLabel}</strong></div>
-            <div><span>缓存命中率</span><small>仅计有缓存数据的请求</small></div>
+            <div><span>缓存命中率</span>{cachePercent == null && <small>尚未上报</small>}</div>
           </div>
         </div>
       </section>
@@ -283,7 +283,7 @@ export default function Usage({ id, cid, revision, events, activeRunId, turnId, 
         </>}
       </section>
 
-      {onSave && <section className="usage-section">
+      {onSave && budget?.budget_source !== 'engine' && <section className="usage-section">
         <div className="usage-heading usage-limit">
           <label htmlFor={targetId}>下次目标</label>
           <select id={targetId} value={target} disabled={busy}
@@ -304,7 +304,8 @@ export default function Usage({ id, cid, revision, events, activeRunId, turnId, 
 
       <details className="usage-section usage-details" ref={details}>
         <summary><ChevronRight size={14} aria-hidden="true"/>统计口径与详情</summary>
-        <p className="muted">生成速度根据收到的思考和正文片段估算。本轮用量合计当前或最近一轮由模型服务上报的输入与输出。上下文占用按最近一次请求估算，组成图仅计文本。</p>
+        <p className="muted">生成速度根据收到的思考和正文片段估算。本轮用量合计当前或最近一轮由模型服务上报的输入与输出。缓存命中率仅统计有缓存数据的请求。上下文占用按最近一次请求估算，组成图仅计文本。</p>
+        {budget?.budget_source === 'engine' && <p className="muted">本次请求由执行引擎管理上下文上限。</p>}
         {hasMoreHistory && <p className="muted">累计用量与缓存命中率按已载入的请求统计。</p>}
         {budgetNote && <p className="muted">{budgetNote}</p>}
         <pre>{JSON.stringify({ input_tokens: usage.input, output_tokens: usage.output, last_request: usage.last ?? null, capacity: usage.capacity ?? null }, null, 2)}</pre>

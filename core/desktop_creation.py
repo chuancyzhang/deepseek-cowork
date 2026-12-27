@@ -53,7 +53,7 @@ class DesktopCreation:
                     raise ValueError("设计任务已停止，本次试跑已结束。")
             result = request["result"]
             screenshot = result.pop("screenshot", None)
-            if screenshot and claim.get("model_supports_vision") and claim.get("model_api_protocol") in {"responses", "chat_completions"}:
+            if screenshot and claim.get("model_supports_vision") and claim.get("model_api_protocol") in {"responses", "chat_completions", "anthropic"}:
                 from core.tool_images import persist_tool_image_bytes
                 try:
                     result["content_parts"] = [persist_tool_image_bytes(

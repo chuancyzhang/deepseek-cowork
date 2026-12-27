@@ -1565,7 +1565,7 @@ class TestDaemonState(unittest.TestCase):
                     run_context=self.options.get("run_context"), turn_id=self.options["turn_id"],
                     request_id=self.options["request_id"]))
 
-        replacement = patch("core.runtime_coordinator.LLMWorker", Worker)
+        replacement = patch("core.engines.cowork.agent.LLMWorker", Worker)
         replacement.start()
         self.addCleanup(replacement.stop)
 
@@ -3064,8 +3064,12 @@ class TestLLMWorkerToolLoopGuard(unittest.TestCase):
                     "enterprise_questions",
                     "enterprise_accepted",
                     "chat_audit_version",
+                    "security_rebuildable",
+                    "security_rebuilt",
                 },
             )
+            self.assertIs(provider_calls[0]["request_context"]["security_rebuildable"], True)
+            self.assertIs(provider_calls[0]["request_context"]["security_rebuilt"], False)
             self.assertEqual(provider_calls[0]["request_context"]["enterprise_questions"], [])
             self.assertTrue(callable(provider_calls[0]["request_context"]["enterprise_accepted"]))
         finally:
@@ -5074,7 +5078,7 @@ class TestDaemonInteractionRoundtrip(unittest.TestCase):
                 self.content_signal.emit("delayed")
                 self.finished_signal.emit({"content": "done"})
 
-        with patch("core.runtime_coordinator.LLMWorker", _SlowStreamWorker), patch(
+        with patch("core.engines.cowork.agent.LLMWorker", _SlowStreamWorker), patch(
             "core.daemon.DAEMON_STREAM_RESPONSE_TIMEOUT_SEC",
             0.01,
             create=True,
@@ -5137,7 +5141,7 @@ class TestDaemonInteractionRoundtrip(unittest.TestCase):
                 )
 
         session_id = "ui-owned-daemon-session"
-        with patch("core.runtime_coordinator.LLMWorker", _UiOwnedWorker):
+        with patch("core.engines.cowork.agent.LLMWorker", _UiOwnedWorker):
             chunks = []
             for chunk in self.client.send_message_stream(
                     session_id,
@@ -5190,7 +5194,7 @@ class TestDaemonInteractionRoundtrip(unittest.TestCase):
                 chunks.append(chunk)
                 if chunk.get("type") == "content":
                     received.set()
-        with patch("core.runtime_coordinator.LLMWorker", _UpdateWorker):
+        with patch("core.engines.cowork.agent.LLMWorker", _UpdateWorker):
             reader = threading.Thread(target=consume)
             reader.start()
             self.assertTrue(received.wait(5))
@@ -5240,7 +5244,7 @@ class TestDaemonInteractionRoundtrip(unittest.TestCase):
             return real_update_run(target_session_id, run_id, patch)
 
         with (
-            patch("core.runtime_coordinator.LLMWorker", _SuccessfulWorker),
+            patch("core.engines.cowork.agent.LLMWorker", _SuccessfulWorker),
             patch.object(
                 self.state.runtime_journal,
                 "update_run",
@@ -5293,7 +5297,7 @@ class TestDaemonInteractionRoundtrip(unittest.TestCase):
             return original_save(session_id, messages, **kwargs)
 
         with (
-            patch("core.runtime_coordinator.LLMWorker", _SuccessfulWorker),
+            patch("core.engines.cowork.agent.LLMWorker", _SuccessfulWorker),
             patch.object(
                 self.state.chat_storage,
                 "save_conversation_safely",
@@ -5363,7 +5367,7 @@ class TestDaemonInteractionRoundtrip(unittest.TestCase):
             "request_id": "run-disconnect",
             "user_message_id": "user-disconnect",
         }
-        with patch("core.runtime_coordinator.LLMWorker", _DisconnectWorker):
+        with patch("core.engines.cowork.agent.LLMWorker", _DisconnectWorker):
             sock = socket.create_connection((host, port), timeout=1)
             sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
             sock.recv(4096)

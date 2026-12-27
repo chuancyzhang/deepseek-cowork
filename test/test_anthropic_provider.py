@@ -53,6 +53,14 @@ class TestAnthropicProviderMessages(unittest.TestCase):
         provider.supports_vision = False
         return provider
 
+    def test_text_survives_empty_attachment_projection_and_workbench_context(self):
+        for parts in ([], [{"type": "text", "text": "question"}]):
+            _, messages = self._build_provider()._prepare_messages([
+                {"role": "user", "content": "question", "content_parts": parts},
+                {"role": "user", "content": "active tab"},
+            ])
+            self.assertEqual([m["content"] for m in messages], ["question", "active tab"])
+
     def test_anthropic_stream_read_timeout_is_sixty_seconds(self):
         module = ModuleType("anthropic")
         module.Anthropic = MagicMock()

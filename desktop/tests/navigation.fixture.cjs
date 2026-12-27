@@ -1379,7 +1379,8 @@ async function checkSettings() {
   await openAccountMenu('settings');
   window.setSize(1390,900);
   await until('document.querySelector(".appearance-design") && document.querySelector(".settings-nav").offsetWidth>0');
-  assert.equal(await read('document.querySelectorAll(".settings-nav button").length'),9);
+  assert.deepEqual(await read('[...document.querySelectorAll(".settings-nav button")].map(el=>el.textContent.trim())'),
+    ['外观与阅读','回答偏好','长期记忆','执行引擎','模型与服务','消息连接','文件与存储','变量与凭据','诊断与日志','更新与关于']);
   await snap('settings-overview');
   await checkModelListScroll();
   for(const width of [799,800]) {
@@ -1408,6 +1409,9 @@ async function checkSettings() {
       return !!line.trim() && !!hover.trim() && line===root.getPropertyValue('--line') && hover===root.getPropertyValue('--hover');
     } finally { keys.forEach((key,i) => inline.setProperty(key,saved[i])); }
   })()`));
+  await search('DSH');
+  await until('!!document.querySelector("[data-setting-anchor=execution_engine] input:checked")');
+  assert.equal(await read('document.querySelector(".settings-nav [aria-current=page]").textContent.trim()'),'执行引擎');
   await search('深色 主题');
   await until('document.activeElement.closest("[data-setting-anchor]")?.dataset.settingAnchor==="mode"');
 

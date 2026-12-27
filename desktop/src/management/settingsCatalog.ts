@@ -1,4 +1,4 @@
-import { Activity, BookOpen, Boxes, Folder, KeyRound, MessageSquare, Palette, Plug, Settings2 } from 'lucide-react';
+import { Activity, Cpu, BookOpen, Boxes, Folder, KeyRound, MessageSquare, Palette, Plug, Settings2 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
 type Page = { id: string; label: string; icon: LucideIcon; aliases?: string; fields?: [string,string,string?][] };
@@ -13,6 +13,7 @@ export const sections: {label:string; pages:Page[]}[] = [
     {id:'memory',label:'长期记忆',icon:BookOpen,fields:[['summary','记忆摘要','全局记忆 项目摘要'],['memory.generate','从历史更新']]}
   ]},
   {label:'模型与连接',pages:[
+    {id:'engine',label:'执行引擎',icon:Cpu,aliases:'DeepSeek Harness DSH Cowork 插件',fields:[['execution_engine','执行引擎']]},
     {id:'models',label:'模型与服务',icon:Boxes,aliases:'服务商 默认模型',fields:[['api_key','填写 API Key','apikey 密钥'],['account','账号登录']]},
     {id:'im',label:'消息连接',icon:Plug,aliases:'渠道 飞书 企微 企业微信 钉钉 QQ 微信'}
   ]},

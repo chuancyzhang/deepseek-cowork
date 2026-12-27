@@ -228,7 +228,10 @@ const isGuidance = (message: Message) => message.role === 'user' && (message.met
 export function interleaveGuidance(messages: Message[], events: RuntimeEvent[]): Message[] {
   const runs = new Set(messages.filter(isGuidance).map(messageRun).filter(Boolean));
   if (!runs.size) return messages;
-  const result = [...messages];
+  const failed = new Set(events.filter(e => e.type === 'observability' && e.data?.type === 'guidance_delivery' && e.data.accepted === false)
+    .map(e => e.run_id + '/' + e.data.message_id));
+  const result = messages.map(m => isGuidance(m) && failed.has(messageRun(m) + '/' + m.id)
+    ? {...m, meta: {...m.meta, guidance_unconfirmed: true}} : m);
   for (const run of runs) {
     const entries = result.filter(message => messageRun(message) === run);
     const guidance = entries.filter(message => isGuidance(message) && validMessageTime(guidanceTime(message)))

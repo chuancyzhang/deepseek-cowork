@@ -1,0 +1,3 @@
+# The Cowork host owns titles. Never send an extra request on a managed account.
+- id: session-title-llm
+  disabled: true

@@ -180,7 +180,17 @@ async function run(){
   for(const model of ['agnes-video-2.5-flash','agnes-image-2.5-flash','my-video-chat-model'])await rpc('settings.save_model',{channel_id:channelId,model_name:model,name:'验证服务',base_url:'https://apihub.agnes-ai.com/v1'});
   const settings=await rpc('settings.get'),chat=settings.models.find(item=>item.model_name==='my-video-chat-model');
   await rpc('settings.select_model',{model_id:chat.id});
-  await openSettings();await click('返回聊天');await until('document.querySelector("[aria-label=消息输入]")');
+  await read('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+  await openSettings();await click('执行引擎');
+  await until('document.querySelector("[data-setting-anchor=execution_engine] input:checked")');
+  assert.equal(await read('document.querySelector("[data-setting-anchor=execution_engine] input:checked").value'),'cowork');
+  assert.deepEqual(await read('[...document.querySelectorAll("[data-setting-anchor=execution_engine] input[type=radio]")].map(option=>option.value)'),['cowork','dsh']);
+  await read('document.querySelector("input[value=dsh]").click()');
+  assert.equal((await rpc('settings.page',{page:'engine'})).values.execution_engine, 'cowork');
+  await click('取消修改');
+  await until('document.querySelector("input[value=cowork]").checked');
+  await snapshot('execution-engine');
+  await click('返回聊天');await until('document.querySelector("[aria-label=消息输入]")');
   await read('document.querySelector(".model-trigger").click()');await until('document.querySelector(".model-menu")');
   assert.ok(await read('document.querySelector(".model-menu .picker-list").textContent.includes("my-video-chat-model")'));
   assert.equal(await read('document.querySelector(".model-menu .picker-list").textContent.includes("agnes-video-2.5-flash")'),false);
@@ -207,7 +217,9 @@ async function run(){
     return res.end(JSON.stringify({data:['fixture','model-one','model-two','model-three'].map(id=>({id}))}));
   }let raw='';req.on('data',chunk=>raw+=chunk);req.on('end',()=>{
     const body=JSON.parse(raw);requests++;console.log('MEDIA_FIXTURE_REQUEST',body.model,requests);
-    const lastUser=body.messages.filter(message=>message.role==='user').at(-1);
+    // The host can append a submission-time workspace observation as a user-role record.
+    const lastUser=body.messages.findLast(message=>message.role==='user'
+      && !JSON.stringify(message.content).includes('本条用户消息发送时的右侧工作区快照'));
     const prompt=JSON.stringify(lastUser?.content||'');
     if(prompt.includes('制定灰度发布计划')||prompt.includes('监督主聊天')||prompt.includes('AI 协作消息')){
       res.writeHead(200,{'Content-Type':'text/event-stream'});
@@ -295,7 +307,10 @@ async function run(){
     await read('document.querySelector(".side-composer .send-button").click()');
     await until('document.querySelector(".side-feed")?.innerText.includes("连续 5 分钟超过错误率阈值")',30000);
     assert.ok(await read('Boolean(document.querySelector(".side-origin summary"))'));
-    assert.equal((await rpc('conversation.get',{conversation_id:cid})).messages.filter(m=>m.role==='user').length,2);
+    const parentMessages=(await rpc('conversation.get',{conversation_id:cid})).messages;
+    assert.equal(parentMessages.filter(m=>m.role==='user'&&!m.meta?.hidden).length,2);
+    assert.ok(parentMessages.every(m=>!String(m.content).includes('确认回滚条件')||m.role!=='user'));
+    assert.ok(parentMessages.filter(m=>m.meta?.source==='workbench_submission').every(m=>m.meta.hidden&&m.meta.session_id===cid));
     await snapshot('side-chat-live','.main-shell');
     const editSide=text=>read(`(()=>{const el=document.querySelector(".side-composer textarea");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(el,${JSON.stringify(text)});el.dispatchEvent(new Event("input",{bubbles:true}));})()`);
     await until('document.querySelector(".side-feed .process-duration")?.textContent.includes("用时")');
@@ -395,6 +410,7 @@ async function run(){
     await read('(()=>{const el=document.querySelector("[aria-label=侧边聊天名称]");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,"发布审查");el.dispatchEvent(new Event("input",{bubbles:true}));})()');
     await key('Enter');await until('document.querySelector(".side-chat-bar strong")?.innerText==="发布审查"');
     await editSide('请监督主聊天，检查回滚条件是否完整。');
+    await until('document.querySelector(".side-composer .send-button[title=发送]:enabled")');
     await read('document.querySelector(".side-composer .send-button").click()');
     await until('document.querySelector(".side-watch") && document.querySelector(".side-feed")?.innerText.includes("继续检查后续修改")',30000);
     await until('document.querySelector(".message-scroll .peer-message")?.innerText.includes("错误率连续")');

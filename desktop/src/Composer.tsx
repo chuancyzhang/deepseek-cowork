@@ -99,6 +99,12 @@ export default function Composer(props: Props) {
     (item.configured || account?.connection_source !== 'package'));
   const model = models.find(model => model.id === (prefs.selected_model_id || settings?.selected_model_id));
   const selectedId = prefs.selected_model_id || settings?.selected_model_id;
+  const nativeOptions = !prefs.team_space_required && !prefs.creation_session &&
+    !enterpriseSelection(prefs.conversation_agent?.id || '') && !skills.some(enterpriseSelection);
+  const efforts = nativeOptions ? model?.engine_efforts : undefined;
+  const effort = prefs.reasoning_effort || model?.reasoning_effort;
+  const engineIssue = nativeOptions && !active && model?.configured && model.chat_supported !== false &&
+    (model.engine_issue || (effort && efforts && !efforts.includes(effort) ? '当前引擎不支持所选推理深度。' : ''));
   const until = model?.authorization_until;
   const [, tick] = useState(0);
   useEffect(() => {
@@ -340,6 +346,8 @@ export default function Composer(props: Props) {
     {needsModel && (props.home || expired || signedOut) ? <p className="composer-model-warning" role="status">
       {setupHint[0]}<button className="text-link" disabled={expired && accountBusy} onClick={configureModel}>{setupHint[1]}</button>
     </p> : model?.chat_supported === false && <p className="composer-model-warning" role="alert">当前模型用于{model.purpose_label}。<button className="text-link" onClick={()=>open('model')}>请选择对话模型</button>，输入与附件会保留。</p>}
+    {engineIssue && <p className="composer-model-warning" role="alert">{engineIssue}
+      <button className="text-link" onClick={()=>open('model')}>调整模型</button></p>}
     {!props.home && <div className="composer-footer">{roots.length > 1 ? <details ref={folders} className="composer-folders" key={conversation?.id}>
       <summary><Folder size={13}/>工作目录 · {folderLabel(prefs.workspace_dir, roots)} +{roots.length - 1}</summary>
       <div>{roots.map(path => <div key={path}>{path}{path === prefs.workspace_dir && <small> · 主文件夹</small>}</div>)}</div>
@@ -371,7 +379,7 @@ export default function Composer(props: Props) {
         {pending && <div className="mention-actions"><button className="secondary" onClick={close}>取消</button><button className="primary" disabled={busy} onClick={() => void applyMention()}>应用选择</button></div>}
       </> : menu === 'permission' ? <section className="single-menu">{[[false, '请求批准', '需要授权的操作先询问你'], [true, '完全访问', '在当前用户权限范围内直接执行']].map(([enabled, label, detail]) => <button key={String(enabled)} className="picker-row" disabled={busy} aria-pressed={Boolean(settings?.god_mode) === enabled} onClick={async () => {setBusy(true); try {await props.permission(Boolean(enabled)); close();} catch (failure) {setFailure((failure as Error).message);} finally {setBusy(false);}}}><ShieldCheck size={16}/><span>{label}<small>{detail}</small></span>{Boolean(settings?.god_mode) === enabled && <Check size={14}/>}</button>)}{failure && <p className="error-text">{failure}</p>}</section> : <section className="single-menu"><label className="picker-search"><Search size={14}/><input aria-label="搜索对话模型" placeholder="搜索对话模型" value={query} onChange={event => setQuery(event.target.value)}/></label><div className="picker-list">{[...new Set(chatModels.map(item => item.channel_id))].map(channel => {
         const models = chatModels.filter(item => item.channel_id === channel && [item.label, item.model_name].some(text => text.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) || [];
-        return models.length > 0 && <div key={channel}><div className="model-group">{models[0].channel_display_name}</div>{models.map(item => <button className="picker-row" key={item.id} ref={restoreRemovedModelFocus} disabled={busy} aria-pressed={item.id === model?.id} onClick={async () => {setBusy(true); try {await props.selectModel(item.id); close();} catch (failure) {setFailure((failure as Error).message);} finally {setBusy(false);}}}><span>{item.display_name || item.model_name}{!item.configured && <small>未配置</small>}</span>{item.id === model?.id && <Check size={14}/>}</button>)}</div>;
+        return models.length > 0 && <div key={channel}><div className="model-group">{models[0].channel_display_name}</div>{models.map(item => <button className="picker-row" key={item.id} ref={restoreRemovedModelFocus} disabled={busy} aria-pressed={item.id === model?.id} onClick={async () => {setBusy(true); try {await props.selectModel(item.id); close();} catch (failure) {setFailure((failure as Error).message);} finally {setBusy(false);}}}><span>{item.display_name || item.model_name}{!item.configured ? <small>未配置</small> : nativeOptions && item.engine_issue && <small>当前引擎不支持</small>}</span>{item.id === model?.id && <Check size={14}/>}</button>)}</div>;
       })}
         {modelSync.status === 'loading' && <p className="muted" role="status">正在同步企业模型…</p>}
         {modelSync.status === 'error' && <p className={until && !expired ? 'muted' : 'error-text'} role="alert">企业模型列表未能更新。{modelSync.message} <button className="text-link" onClick={() => retrySync(value => value + 1)}>重试</button></p>}
@@ -380,7 +388,7 @@ export default function Composer(props: Props) {
         {!chatModels.some(item => [item.label, item.model_name].some(text => text.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) &&
           (modelSync.status === 'inactive' || (modelSync.status === 'ready' && query)) &&
           <p className="muted">{query ? '没有匹配的对话模型' : '尚未配置对话模型'}</p>}
-      </div><label className="reasoning-select">推理深度<select disabled={busy} value={prefs.reasoning_effort || ''} onChange={event => void applyPreference({reasoning_effort: event.target.value})}>{['', ...new Set([...(model?.reasoning_efforts || ['none','low','medium','high','xhigh','max']), ...(prefs.reasoning_effort ? [prefs.reasoning_effort] : [])])].map(level => <option key={level} value={level}>{({none:'关闭',low:'低',medium:'中',high:'高',xhigh:'更高',max:'最高'} as Record<string,string>)[level] || level || '服务默认'}</option>)}</select></label>{failure && <p className="error-text">{failure}</p>}<button className="picker-row" onClick={() => {close(); void props.route('settings');}}>管理对话模型<ChevronRight size={14}/></button></section>}
+      </div><label className="reasoning-select">推理深度<select disabled={busy} value={prefs.reasoning_effort || ''} onChange={event => void applyPreference({reasoning_effort: event.target.value})}>{['', ...new Set([...(model?.reasoning_efforts || ['none','low','medium','high','xhigh','max']), ...(prefs.reasoning_effort ? [prefs.reasoning_effort] : [])])].map(level => <option key={level} value={level} disabled={Boolean(level && efforts && !efforts.includes(level))}>{({none:'关闭',low:'低',medium:'中',high:'高',xhigh:'更高',max:'最高'} as Record<string,string>)[level] || level || '服务默认'}</option>)}</select></label>{failure && <p className="error-text">{failure}</p>}<button className="picker-row" onClick={() => {close(); void props.route('settings');}}>管理对话模型<ChevronRight size={14}/></button></section>}
     </div>}
   </div>;
 }

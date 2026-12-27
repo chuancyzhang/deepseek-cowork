@@ -21,7 +21,7 @@ from .deepseek import (
 from .responses_replay import RESPONSES_REPLAY_INPUT_KEY
 from .chat_completions_stream import iter_chat_completions_events
 from core.conversation_integrity import ensure_tool_call_sequence
-from core.tool_images import build_responses_tool_output, build_chat_tool_image_message
+from core.tool_images import build_responses_tool_output, build_chat_tool_image_message, build_messages_tool_output
 from core.data_security import SecurityError, guard as security_guard, protected_stream, project_provider_request
 from core.request_snapshot import capture_provider_request
 
@@ -1630,11 +1630,17 @@ class MoonshotProvider(OpenAIProvider):
         return clean
 
 class AnthropicProvider(LLMProvider):
+    api_protocol = "anthropic"
+
     def __init__(self, api_key, base_url, model_name, supports_vision=False):
         import anthropic
         from anthropic import Anthropic
-        # Anthropic SDK handles base_url differently usually, but we can pass it
-        client_kwargs = {"base_url": base_url}
+        # The Messages SDK appends /v1/messages itself. Keep the configured
+        # URL intact for enterprise authorization, but avoid /v1/v1 on wire.
+        sdk_base = base_url
+        if isinstance(base_url, str) and base_url.rstrip("/").endswith("/v1"):
+            sdk_base = base_url.rstrip("/")[:-3]
+        client_kwargs = {"base_url": sdk_base}
         cleaned_key = str(api_key or "").strip()
         if self._uses_bearer_auth(base_url):
             if cleaned_key.lower().startswith("bearer "):
@@ -1712,12 +1718,26 @@ class AnthropicProvider(LLMProvider):
             terminal_seen = False
             checkpoint_request = bool((request_context or {}).get("tools_disabled"))
             response_id, stop_reason = "", ""
+            usage = {}
             for event in _iter_registered_provider_stream(request_context, stream):
                 if event.type == "message_stop":
                     terminal_seen = True
                 elif event.type == "message_start":
                     response_id = str(getattr(getattr(event, "message", None), "id", "") or "")
+                    initial = getattr(event.message, "usage", None)
+                    plain = getattr(initial, "input_tokens", None)
+                    read = getattr(initial, "cache_read_input_tokens", None)
+                    write = getattr(initial, "cache_creation_input_tokens", None)
+                    if isinstance(plain, int):
+                        usage["input_tokens"] = plain + (read or 0) + (write or 0)
+                        if isinstance(read, int):
+                            usage["cached_input_tokens"] = read
+                        if isinstance(write, int):
+                            usage["cache_write_input_tokens"] = write
                 elif event.type == "message_delta":
+                    outgoing = getattr(getattr(event, "usage", None), "output_tokens", None)
+                    if isinstance(outgoing, int):
+                        usage["output_tokens"] = outgoing
                     stop_reason = str(getattr(getattr(event, "delta", None), "stop_reason", "") or stop_reason)
                 elif event.type == "content_block_delta":
                     delta_type = getattr(event.delta, "type", "")
@@ -1742,6 +1762,9 @@ class AnthropicProvider(LLMProvider):
                                 "arguments": "",
                             },
                         }
+            if "input_tokens" in usage and "output_tokens" in usage:
+                usage["total_tokens"] = usage["input_tokens"] + usage["output_tokens"]
+                yield {"type": "usage", "usage": usage}
             if (checkpoint_request or is_official_deepseek_api(self.base_url)) and not terminal_seen:
                 raise ProviderStreamError(
                     "Anthropic stream ended without a message_stop."
@@ -1801,7 +1824,8 @@ class AnthropicProvider(LLMProvider):
                 pending_tool_results.append({
                     "type": "tool_result",
                     "tool_use_id": tool_call_id,
-                    "content": content if content is not None else "",
+                    "content": build_messages_tool_output(content or "", content_parts,
+                        supports_vision=self.supports_vision, tool_call_id=tool_call_id) if content_parts else (content or ""),
                 })
                 continue
 
@@ -1821,7 +1845,7 @@ class AnthropicProvider(LLMProvider):
                     content or "",
                     content_parts,
                     supports_vision=self.supports_vision,
-                )
+                ) or content
             if isinstance(content, str):
                 new_content = content
             elif isinstance(content, list):

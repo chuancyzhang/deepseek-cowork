@@ -5,6 +5,7 @@ import {Empty, ErrorState, managementNames, PageToolbar} from '../Management';
 import {rpc} from '../managementApi';
 import type {Plugin} from '../types';
 import './pluginManager.css';
+import DshPlugins from '../management/DshPlugins';
 import {AppLibrary} from './AppLibrary';
 
 const Appearance = lazy(() => import('../management/Preferences').then(module => ({default: module.Appearance})));
@@ -25,7 +26,34 @@ export default function PluginManager({kind = 'plugins'}: {kind?: string}) {
       <Paintbrush size={16}/>在创造模式中设计主题
     </button>
   </section>;
-  return <PluginCatalog key={kind} apps={kind === 'apps'}/>;
+  return kind === 'apps' ? <PluginCatalog apps/> : <PluginSources/>;
+}
+
+function PluginSources() {
+  const [source, setSource] = useState('cowork');
+  const [engine, setEngine] = useState<{native_plugins: boolean; values: {execution_engine: string}}>();
+  const [failure, setFailure] = useState('');
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    setFailure('');
+    void rpc('settings.page', {page: 'engine'}).then(page => {
+      if (alive) setEngine(page);
+    }).catch(error => { if (alive) setFailure(error.message); });
+    return () => { alive = false; };
+  }, [refresh]);
+  return <>
+    {failure && <ErrorState message={failure} retry={() => setRefresh(value => value + 1)}/>}
+    {engine?.native_plugins && <div className="segmented" role="group" aria-label="插件来源">
+      {['cowork', 'dsh'].map(id => <button key={id} aria-pressed={source === id}
+        className={source === id ? 'selected' : ''} onClick={() => setSource(id)}>
+        {id === 'cowork' ? 'Cowork 插件' : 'DSH 插件'}
+      </button>)}
+    </div>}
+    {engine?.native_plugins && source === 'dsh'
+      ? <DshPlugins active={engine.values.execution_engine === 'dsh'}/>
+      : <PluginCatalog apps={false}/>}
+  </>;
 }
 
 function PluginCatalog({apps}: {apps: boolean}) {

@@ -2,6 +2,7 @@
 module.exports = [
   "media.config", "media.validate", "media.save", "media.tasks", "media.resume", "media.retry", "media.continue", "media.stop", "media.refresh",
   "updates.get", "updates.check", "updates.local", "updates.test_link", "updates.cancel", "updates.dismiss", "updates.end_interrupted",
+  "engine.plugins.list",
   "settings.page",
   "settings.page_save",
   "settings.action",

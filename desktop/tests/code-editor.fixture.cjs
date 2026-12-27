@@ -180,7 +180,17 @@ async function run(){
   for(const model of ['agnes-video-2.5-flash','agnes-image-2.5-flash','my-video-chat-model'])await rpc('settings.save_model',{channel_id:channelId,model_name:model,name:'验证服务',base_url:'https://apihub.agnes-ai.com/v1'});
   const settings=await rpc('settings.get'),chat=settings.models.find(item=>item.model_name==='my-video-chat-model');
   await rpc('settings.select_model',{model_id:chat.id});
-  await openSettings();await click('返回聊天');await until('document.querySelector("[aria-label=消息输入]")');
+  await read('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+  await openSettings();await click('执行引擎');
+  await until('document.querySelector("[data-setting-anchor=execution_engine] input:checked")');
+  assert.equal(await read('document.querySelector("[data-setting-anchor=execution_engine] input:checked").value'),'cowork');
+  assert.deepEqual(await read('[...document.querySelectorAll("[data-setting-anchor=execution_engine] input[type=radio]")].map(option=>option.value)'),['cowork','dsh']);
+  await read('document.querySelector("input[value=dsh]").click()');
+  assert.equal((await rpc('settings.page',{page:'engine'})).values.execution_engine, 'cowork');
+  await click('取消修改');
+  await until('document.querySelector("input[value=cowork]").checked');
+  await snapshot('execution-engine');
+  await click('返回聊天');await until('document.querySelector("[aria-label=消息输入]")');
   await read('document.querySelector(".model-trigger").click()');await until('document.querySelector(".model-menu")');
   assert.ok(await read('document.querySelector(".model-menu .picker-list").textContent.includes("my-video-chat-model")'));
   assert.equal(await read('document.querySelector(".model-menu .picker-list").textContent.includes("agnes-video-2.5-flash")'),false);

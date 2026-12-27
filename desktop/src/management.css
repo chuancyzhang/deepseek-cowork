@@ -50,6 +50,15 @@ body{font-family:var(--font-family);font-size:calc(14px * var(--font-scale))}
 .connection-channels{margin:0;gap:6px}
 .connection-channels button{white-space:nowrap}
 .settings-section:has(.connection-channels){padding-top:0;border-top:0}
+.form-grid .engine-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:12px;grid-column:1/-1}
+.form-grid .engine-choices>label{display:flex;flex-direction:row;align-items:center;gap:12px;min-width:0;padding:16px;cursor:pointer;border:1px solid var(--line);border-radius:10px}
+.engine-choices>label:hover{background:var(--hover)}
+.engine-choices>label:has(:checked){background:var(--soft);border-color:var(--primary)}
+.engine-choices>label:focus-within{outline:2px solid var(--primary);outline-offset:2px}
+.engine-choices>label>span{flex:1;overflow-wrap:anywhere}
+.engine-choices small{display:block;color:var(--muted);grid-column:1/-1}
+.form-grid .engine-choices input[type=radio]{width:16px;height:16px;min-height:0;flex:none;margin:0;accent-color:var(--primary)}
+.settings-section:has(.engine-choices) .button-row{margin-top:16px;flex-wrap:wrap}
 .settings-section .advanced-fields{margin-bottom:20px}
 .settings-section .advanced-fields>summary{color:var(--muted);font-size:13px;padding:8px 0;cursor:pointer}
 .settings-section .advanced-fields[open]>summary{margin-bottom:12px}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -113,6 +114,35 @@ print(json.dumps({'versions': expected, 'checks': ['imports', 'linear-algebra', 
 '''
 
 
+@contextmanager
+def _joblib_probe_path(directory):
+    """Keep the loky resource tracker's ASCII names inside this build's temporary directory."""
+    if os.name != "nt" or directory.isascii() or os.environ.get("JOBLIB_TEMP_FOLDER"):
+        yield os.environ.get("JOBLIB_TEMP_FOLDER") or directory
+        return
+
+    # Python 3.14's loky tracker encodes its absolute memmap paths as ASCII.
+    # SUBST can give the probe a short-lived alias even on volumes without 8.3 names.
+    subst = str(Path(os.environ["SystemRoot"]) / "System32/subst.exe")
+    for letter in reversed("DEFGHIJKLMNOPQRSTUVWXYZ"):
+        drive = letter + ":"
+        alias = drive + "\\"
+        if os.path.exists(alias):
+            continue
+        result = subprocess.run([subst, drive, directory], capture_output=True,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        if result.returncode:
+            continue
+        try:
+            yield alias
+        finally:
+            if os.path.samefile(alias, directory):
+                subprocess.run([subst, drive, "/D"], check=True, capture_output=True,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+        return
+    raise RuntimeError("Joblib requires an ASCII JOBLIB_TEMP_FOLDER for this build path.")
+
+
 def validate_python_bundle(root: Path) -> dict:
     root = Path(root).resolve()
     versions = data_analysis_versions(root / "requirements-data-analysis.txt")
@@ -125,8 +155,9 @@ def validate_python_bundle(root: Path) -> dict:
     env["PATH"] = os.pathsep.join(map(str, [root, root / "DLLs", windows / "System32", windows]))
     scratch = Path(__file__).resolve().parents[1] / ".tmp" / "python-bundle-check"
     scratch.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="probe-", dir=scratch) as directory:
-        env.update(TEMP=directory, TMP=directory, MPLCONFIGDIR=directory,
+    with (tempfile.TemporaryDirectory(prefix="probe-", dir=scratch) as directory,
+          _joblib_probe_path(directory) as joblib_temp):
+        env.update(TEMP=directory, TMP=directory, MPLCONFIGDIR=directory, JOBLIB_TEMP_FOLDER=joblib_temp,
                    APPDATA=directory, LOCALAPPDATA=directory, USERPROFILE=directory,
                    PYTHONDONTWRITEBYTECODE="1")
         result = subprocess.run(

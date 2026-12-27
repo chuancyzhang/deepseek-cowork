@@ -24,6 +24,8 @@ run(process.execPath, [path.join(root, 'web/editors/build.mjs')]);
 const build = spawnSync(process.execPath, [path.join(desktop,'node_modules/vite/bin/vite.js'), 'build'], {cwd:desktop, env, stdio:'inherit', windowsHide:true});
 if (build.status !== 0) throw new Error('界面构建失败。');
 run(python, ['-m','PyInstaller','deepseek-cowork.spec','--noconfirm','--clean','--distpath',path.join(qa,'service-dist'),'--workpath',path.join(qa,'pyinstaller')]);
+const dsh = path.join(qa, 'dsh-bundle');
+run(python, ['-X', 'utf8', '-B', '-m', 'scripts.package_dsh', dsh]);
 const pkg = JSON.parse(await fs.readFile(path.join(desktop,'package.json'),'utf8'));
 const versionSource = await fs.readFile(path.join(root,'core/app_version.py'),'utf8');
 const version = versionSource.match(/APP_VERSION\s*=\s*["']([^"']+)/)?.[1];
@@ -46,6 +48,9 @@ for (const output of outputs) {
     '/win32icon:'+path.join(root,'images/logo.ico'),'/resource:'+recoveryScript+',installer.ps1',
     '/out:'+path.join(output,'deepseek-cowork.exe'),path.join(desktop,'scripts/UpdateLauncher.cs')]);
   await fs.cp(path.join(qa,'service-dist/cowork-service'),path.join(output,'resources/service'),{recursive:true});
+  for (const name of ['dsh-runtime.json', 'dsh-runtime.zip']) {
+    await fs.copyFile(path.join(dsh, name), path.join(output, 'resources/service/_internal/core/engines/dsh', name));
+  }
   await fs.cp(path.join(root,'web/editors/dist'),path.join(output,'resources/web/editors/dist'),{recursive:true});
   await fs.copyFile(path.join(root,'LICENSE'),path.join(output,'LICENSE-Cowork.txt'));
   await fs.copyFile(path.join(root,'images/logo.ico'),path.join(output,'resources/logo.ico'));

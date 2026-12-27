@@ -532,3 +532,173 @@ class NativeHarnessTests(HarnessFixture):
                 self.assertNotEqual(event["data"]["kind"], "completed")
                 break
         host.detach("two", session)
+
+
+@unittest.skipUnless(os.environ.get("COWORK_TEST_DESKTOP_SERVICE"), "requires the packaged Windows service")
+class BundledHarnessTests(HarnessFixture):
+    def verify_product_contract(self, client, model):
+        """Run the same desktop contract on both workers, including both handoffs."""
+        workspace = self.root / "contract"
+        workspace.mkdir()
+        path = workspace / "Live-tab.md"
+        path.write_text("unsubmitted draft", encoding="utf-8")
+        cid = client.call("conversation.create", workspace_dir=str(workspace), workbench_app_id="app.contract")["id"]
+        previous = None
+        for index, engine in enumerate(("cowork", "dsh", "cowork")):
+            with self.subTest(engine=engine, turn=index):
+                page = client.call("settings.page", page="engine")
+                client.call("settings.page_save", page="engine", value={"execution_engine": engine},
+                            revision=page["revision"])
+                marker = "contract-" + uuid.uuid4().hex
+                request = dict(conversation_id=cid, request_id=uuid.uuid4().hex, message_id=uuid.uuid4().hex,
+                    text=marker, model_id=model, workspace_focus={"open": True, "selected": "file:" + str(path), "unsaved": True})
+                before = len(self.server.bodies)
+                for _ in range(2):
+                    client.call("conversation.send", **request)
+                view = client.wait_run(cid)
+                self.assertEqual(view["run"]["status"], "completed", view["run"].get("error"))
+                self.assertEqual(sum(m.get("id") == request["message_id"] for m in view["messages"]), 1)
+                self.assertEqual(sum(m.get("content") == "ok" and m["role"] == "assistant"
+                                     for m in view["messages"]), index + 1)
+                bodies = [json.dumps(row["messages"]) for row in self.server.bodies[before:] if row.get("tools")]
+                self.assertEqual(len(bodies), 1)
+                for required in filter(None, (previous, marker, "app.contract", "Live-tab.md", "unsaved")):
+                    self.assertTrue(required in bodies[0], f"Missing submitted context: {required}")
+                self.assertNotIn("unsubmitted draft", bodies[0])
+                usage = client.call("conversation.usage", conversation_id=cid)
+                self.assertEqual(usage["latest"], request["request_id"])
+                self.assertTrue(any(event.get("run_id") == request["request_id"] and
+                    event.get("data", {}).get("usage", {}).get("total_tokens") == 22 for event in usage["events"]))
+                snapshot = client.call("task.context", conversation_id=cid, run_id=request["request_id"])
+                self.assertEqual(snapshot["protocol"], "dsh.generate" if engine == "dsh" else "anthropic")
+                self.assertNotIn(self.profile["api_key"], json.dumps(snapshot))
+                previous = marker
+
+    def verify_stopped_guidance(self, client, model):
+        rid, mid = uuid.uuid4().hex, uuid.uuid4().hex
+        cid = client.call("conversation.create")["id"]
+        client.call("conversation.send", conversation_id=cid, request_id=rid,
+                    message_id=uuid.uuid4().hex, text="stop during startup", model_id=model)
+
+        def started(event):
+            data = event.get("data", {})
+            return event.get("event") == "runtime" and data.get("run_id") == rid and data.get("type") == "turn_started"
+
+        if not any(map(started, client.events)):
+            client.until(started)
+        message = {"id": mid, "role": "user", "content": "additional instruction",
+                   "meta": {"kind": "user_guidance", "turn_id": rid}}
+        receipt = client.call("conversation.steer", conversation_id=cid, run_id=rid, message=message)
+        self.assertTrue(receipt["queued"] and receipt["message_committed"])
+        client.call("conversation.stop", conversation_id=cid, run_id=rid)
+        saved = client.wait_run(cid, "interrupted")
+        self.assertEqual([m["id"] for m in saved["messages"] if m["id"] == mid], [mid])
+        self.assertIn({"type": "guidance_delivery", "message_id": mid, "accepted": False},
+                      [e["payload"].get("data") for e in saved["events"]])
+
+    def verify_automation_contract(self, client, model):
+        for engine in ("cowork", "dsh"):
+            with self.subTest(automation=engine):
+                page = client.call("settings.page", page="engine")
+                client.call("settings.page_save", page="engine", value={"execution_engine": engine},
+                            revision=page["revision"])
+                marker = "automation-" + uuid.uuid4().hex
+                task = client.call("favorites.save", value={"name": marker, "prompt": marker, "model_id": model,
+                    "skill_names": ["data-analysis"],
+                    "schedule": {"enabled": True, "schedule_type": "once", "delay_seconds": 1}})
+                deadline = time.monotonic() + 40
+                while time.monotonic() < deadline:
+                    rows = client.call("favorites.history", task_id=task["id"])
+                    if rows and rows[0]["status"] in ("completed", "failed", "interrupted"):
+                        break
+                    time.sleep(.2)
+                self.assertEqual([row["status"] for row in rows], ["completed"])
+                scheduled = client.wait_run(rows[0]["session_id"])
+                self.assertEqual(scheduled["meta"]["sidebar_visibility"], "schedule_only")
+                manual = client.call("favorites.run", id=task["id"], request_id=marker)
+                view = client.wait_run(manual["conversation_id"])
+                self.assertEqual(view["run"]["status"], "completed")
+                replay = client.call("favorites.run", id=task["id"], request_id=marker)
+                self.assertEqual(replay["run_id"], manual["run_id"])
+                self.assertNotEqual(manual["conversation_id"], rows[0]["session_id"])
+                requests = [body for body in self.server.bodies
+                            if body.get("tools") and marker in json.dumps(body["messages"])]
+                self.assertEqual(len(requests), 2)
+                for body in requests:
+                    self.assertIn("quality-and-diagnostics.md", json.dumps(body))
+                    self.assertEqual(any(t["name"] == "cowork" for t in body["tools"]), engine == "dsh")
+
+    def test_offline_first_use_and_real_plugin_call(self):
+        from test_desktop_service import ServiceClient
+        self.server.steps = ["cowork"]
+        with patch.dict(os.environ, {"HTTPS_PROXY": "http://127.0.0.1:1", "HTTP_PROXY": "http://127.0.0.1:1",
+                                     "npm_config_offline": "true"}):
+            client = ServiceClient(self.root)
+        self.addCleanup(client.close)
+        page = client.call("settings.page", page="engine")
+        self.assertFalse(page["installed"])
+        self.assertEqual(page["values"]["execution_engine"], "cowork")
+        receipt = client.call("settings.action", page="engine", action="engine.prepare")
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            job = client.call("jobs.get", id=receipt["job_id"])
+            if job["status"] in ("completed", "interrupted", "failed", "cancelled"):
+                break
+            time.sleep(.5)
+        self.assertEqual(job["status"], "completed", job.get("error"))
+        self.assertTrue(client.call("settings.page", page="engine")["native_plugins"])
+        # Inventory runs before a model is configured. A subsequent run must obtain its own credentials.
+        inventory = client.call("engine.plugins.list")
+        self.assertTrue(any(item["name"] == "@deepseek-ai/dsh-base" and item["state"] == "enabled"
+                            for item in inventory))
+        configuration = client.call("settings.save_model", name="DSH local fixture", model_name="deepseek-flash",
+                                    provider_type="anthropic", api_key=self.profile["api_key"],
+                                    base_url=self.profile["endpoint"])
+        client.call("settings.page_save", page="engine", revision=page["revision"], value={"execution_engine": "dsh"})
+        self.assertTrue(client.call("settings.page", page="engine")["installed"])
+        cid = client.call("conversation.create")["id"]
+        data = dict(conversation_id=cid, request_id=uuid.uuid4().hex, message_id=uuid.uuid4().hex,
+                    text="search browser", model_id=configuration["selected_model_id"])
+        client.call("conversation.send", **data)
+        client.call("conversation.send", **data)
+        result = client.wait_run(cid)
+        self.assertEqual(result["run"]["status"], "completed", result["run"].get("error"))
+        self.assertEqual([row["content"] for row in result["messages"] if row["role"] == "assistant"], ["ok"])
+        self.assertEqual(self.server.tools.count("cowork"), 1)
+        self.assertTrue(any(event.get("event") == "runtime" and event["data"].get("type") == "tool_result"
+                            and "browser_action" in str(event["data"]) for event in client.events))
+        usage = client.call("conversation.usage", conversation_id=cid)
+        calls = [event["data"]["usage"] for event in usage["events"]
+                 if event.get("data", {}).get("type") == "llm_usage"]
+        self.assertEqual([row["total_tokens"] for row in calls], [22, 22])
+        snapshot = client.call("task.context", conversation_id=cid, run_id=data["request_id"])
+        self.assertEqual(snapshot["protocol"], "dsh.generate")
+        self.assertNotIn(self.profile["api_key"], json.dumps(snapshot))
+
+        # The same frozen installation must open a private managed process without a download.
+        design = client.call("creation.open", conversation_id=cid, new_design=True)["conversation_id"]
+        client.call("conversation.send", conversation_id=design, request_id=uuid.uuid4().hex,
+                    message_id=uuid.uuid4().hex, text="check design", model_id=configuration["selected_model_id"])
+        created = client.wait_run(design)
+        self.assertEqual(created["run"]["status"], "completed", created["run"].get("error"))
+        self.assertEqual(list((self.root / "engines/dsh").glob("managed-*")), [])
+        self.assertIn("cowork", self.server.tools)
+        self.assertNotIn("bash", self.server.tools)
+
+        client.call("settings.permission", enabled=True)
+        self.server.steps = [("subagent", {"description": "Review", "name": "review", "prompt": "Reply OK"})]
+        request = uuid.uuid4().hex
+        client.call("conversation.send", conversation_id=cid, request_id=request,
+                    message_id=uuid.uuid4().hex, text="delegate", model_id=configuration["selected_model_id"])
+        result = client.wait_run(cid)
+        self.assertEqual(result["run"]["status"], "completed", result["run"].get("error"))
+        child, = client.call("task.inspect", conversation_id=cid, run_id=request)["agents"]
+        self.assertEqual(child["status"], "completed")
+        page = client.call("agent.get", conversation_id=cid, agent_id=child["id"])
+        self.assertEqual([m["role"] for m in page["messages"]], ["user", "assistant"])
+        self.assertEqual(page["messages"][-1]["content"], "ok")
+        with self.assertRaises(RuntimeError):
+            client.call("agent.get", conversation_id=design, agent_id=child["id"])
+        self.verify_stopped_guidance(client, configuration["selected_model_id"])
+        self.verify_product_contract(client, configuration["selected_model_id"])
+        self.verify_automation_contract(client, configuration["selected_model_id"])

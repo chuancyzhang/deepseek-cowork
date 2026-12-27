@@ -188,11 +188,12 @@ class DesktopService:
     def chat_model_settings(self):
         models = []
         enterprise_default = ""
+        engine = self.state.engines.get(self.config.get("execution_engine", "cowork"))
         for profile in self.config.iter_model_profiles():
             usage = self.media.model_usage(profile)
             models.append({key: profile.get(key) for key in ("id", "display_name", "model_name", "channel_id", "channel_display_name", "provider_type", "base_url", "reasoning_effort", "reasoning_efforts")}
                           | {"configured": bool(profile.get("api_key")), "label": self.config.get_model_label(profile["id"]), "connection_test": self.media.connection_test(profile),
-                             "authorization_until": profile.get("authorization_until"), **usage})
+                             "authorization_until": profile.get("authorization_until"), **usage, **engine.model_options(profile)})
             if profile.get("member_default") and usage["chat_supported"] is not False:
                 enterprise_default = profile["id"]
         selected = self.config.get_selected_model_id()
@@ -392,6 +393,8 @@ class DesktopService:
                 self.models.close()
                 self.conversations.close()
                 self.ledger.close()
+                if hasattr(self.state, "engines"):
+                    self.state.engines.close()
                 self.shutdown_complete = True
                 log.info("service_shutdown_saved")
                 return {"stopped": True}

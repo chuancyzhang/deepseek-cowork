@@ -277,10 +277,13 @@ class ReliableSubagentTests(unittest.TestCase):
         manager.execution_owner = "daemon"
         aid = manager.spawn_agent("daemon task")["agent_id"]
         server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), DaemonRequestHandler)
+        from core.engines import EngineRegistry
         server.state = types.SimpleNamespace(chat_storage=self.storage, config_manager=self.config,
+                                            engines=EngineRegistry(self.config), shutdown_requested=False,
                                             lock=threading.RLock(), update_preparing=False,
                                             update_requests={}, update_errors={})
         from core.runtime_coordinator import RuntimeCoordinator
+        server.state.stored_agents = server.state.engines.stored_agents(self.storage)
         server.state.request = types.MethodType(RuntimeCoordinator.request, server.state)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

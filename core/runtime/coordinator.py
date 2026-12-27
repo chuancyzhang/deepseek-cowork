@@ -9,8 +9,8 @@ import logging
 from functools import wraps
 
 runtime_log = logging.getLogger("runtime.coordinator")
-from core.engines.cowork.agent import LLMWorker
-from core.engines.cowork.agent_manager import AGENT_LIVE_STATUSES, get_agent_manager_registry
+from core.engines import DEFAULT_ENGINE, EngineRegistry
+from core.engines.base import subscribe_engine_events
 from core.storage.chat import ChatStorage, ConversationWriteConflict
 from core.chat_save_queue import classify_chat_save_error
 from core.config_manager import ConfigManager
@@ -115,9 +115,11 @@ def _session_command(method):
 class RuntimeCoordinator:
     def __init__(self, config_manager, *, storage=None, journal=None, defer_skills=False):
         self.config_manager = config_manager
+        self.engines = EngineRegistry(config_manager, inflight=self._engine_inflight)
         history_dir = config_manager.get_chat_history_dir()
         db_path = os.path.join(history_dir, "chat_history.sqlite")
         self.chat_storage = storage if storage is not None else ChatStorage(db_path)
+        self.stored_agents = self.engines.stored_agents(self.chat_storage)
         self.runtime_journal = journal if journal is not None else RuntimeJournal(history_dir)
         config_manager.runtime_journal = self.runtime_journal
         config_manager.runtime_storage = self.chat_storage
@@ -156,6 +158,17 @@ class RuntimeCoordinator:
                 self.skill_catalog_error = str(exc)
                 _log_daemon(f"skill_catalog preload_failed error={exc}")
 
+    def _engine_inflight(self, engine_id):
+        # Include queued runs and the gap between worker exit and durable commit.
+        with self.lock:
+            if any(getattr(entry.get("worker"), "snapshot", {}).get("id") == engine_id
+                   for entry in self.active_workers.values()):
+                return True
+        return self.desktop_store is not None and any(
+            json.loads(record["payload"]).get("engine", {}).get("id") == engine_id
+            for record in self.desktop_store.active_runs()
+        )
+
     def touch(self):
         self.last_activity = time.time()
         if self.suspended:
@@ -173,7 +186,9 @@ class RuntimeCoordinator:
             run, created = self.desktop_store.accept(payload)
             if created:
                 self.ensure_runtime_run(cid, rid, rid, f"desktop:{os.getpid()}", self.chat_storage.get_messages(cid))
-                self.runtime_journal.update_run(cid, rid, {"status": "queued"})
+                self.runtime_journal.update_run(cid, rid, {
+                    "status": "queued", "engine": payload.get("engine", {"id": DEFAULT_ENGINE}),
+                })
         with self.lock:
             self.accepted_runs[rid] = cid
         return run, created
@@ -279,6 +294,15 @@ class RuntimeCoordinator:
             if execution_policy is not None:
                 payload["execution_policy"] = execution_policy
             event = self.runtime_journal.append_event(session_id, run_id, "final", payload)
+            if terminal == "completed" and not ui_owned:
+                with self.lock:
+                    active = self.active_workers.get(session_id) or {}
+                    callback = getattr(active.get("worker"), "committed", None)
+                if active.get("run_id") == run_id and callable(callback):
+                    try:
+                        callback(messages)
+                    except Exception:
+                        runtime_log.exception("engine_binding_save_failed session=%s run=%s", session_id, run_id)
         self.clear_active_worker(session_id, expected_run_id=run_id)
         return payload, event["sequence"]
 
@@ -342,7 +366,7 @@ class RuntimeCoordinator:
                 if time.monotonic() >= deadline:
                     raise RuntimeError("后台会话仍在保存，请稍后重试。")
                 time.sleep(0.05)
-            get_agent_manager_registry().stop_for_update(self.chat_storage.db_path, timeout=max(0, deadline-time.monotonic()))
+            self.stored_agents.stop_for_update(timeout=max(0, deadline-time.monotonic()))
             if self.update_errors:
                 raise RuntimeError("后台内容保存失败：" + "; ".join(self.update_errors.values()))
             _log_daemon("update_prepare_saved")
@@ -401,7 +425,7 @@ class RuntimeCoordinator:
         if time.time() - self.last_activity < self.idle_timeout:
             return
         with self.lock:
-            if self.active_workers or self.detached_workers or get_agent_manager_registry().active_count(self.chat_storage.db_path):
+            if self.active_workers or self.detached_workers or self.stored_agents.active_count():
                 return
             self.sessions = {}
             self.suspended = True
@@ -959,6 +983,20 @@ class RuntimeCoordinator:
                          session_id, expected, message["id"], result.get("accepted"), result["message_committed"])
         return result
 
+    @_session_command
+    def settle_guidance(self, session_id, run_id, delivery):
+        receipts = (self.runtime_journal.get_run(session_id, run_id) or {}).get("guidance_receipts", {})
+        receipt = receipts.get(delivery["message_id"])
+        if not receipt or not receipt["result"].get("queued"):
+            return
+        accepted = delivery["accepted"]
+        receipt["result"].update(queued=False, accepted=accepted)
+        if not accepted:
+            receipt["result"]["error"] = "delivery_unconfirmed"
+        self.runtime_journal.update_run(session_id, run_id, {"guidance_receipts": receipts})
+        runtime_log.info("guidance_delivery session=%s run=%s message=%s accepted=%s",
+                         session_id, run_id, delivery["message_id"], accepted)
+
     def update_guidance_session(self, session_id, expected_turn_id, message_id, message):
         with self.lock:
             active = self.active_workers.get(session_id) or {}
@@ -995,41 +1033,9 @@ class RuntimeCoordinator:
 
     def _close_live_subagents(self, session_id, force=False):
         try:
-            close_reason = "父会话已停止，子任务本轮已停止，消息与队列已保留。"
-            manager = get_agent_manager_registry().get_session_manager(
-                session_id,
-                chat_storage=self.chat_storage,
-                config_manager=self.config_manager,
-            )
-            manager.execution_owner = "daemon"
-            manager.step_signal = None
-            manager.agent_state_signal = None
-            live_items = manager.list_agent_summaries(status_filter=list(AGENT_LIVE_STATUSES))
-            for item in live_items:
-                agent_id = item.get("id")
-                if not agent_id:
-                    continue
-                try:
-                    summary = manager.interrupt_agent(agent_id, item.get("run_id", ""))
-                    _log_daemon(
-                        "close sub-agent "
-                        + json.dumps(
-                            {
-                                "session_id": session_id,
-                                "agent_id": agent_id,
-                                "force": bool(force),
-                                "status": summary.get("status"),
-                                "reason": close_reason,
-                            },
-                            ensure_ascii=False,
-                        )
-                    )
-                except Exception as close_err:
-                    _log_daemon(
-                        f"close sub-agent failed session_id={session_id} agent_id={agent_id} error={close_err}"
-                    )
-        except Exception as e:
-            _log_daemon(f"_close_live_subagents failed session_id={session_id} error={e}")
+            self.stored_agents.interrupt(session_id)
+        except Exception:
+            runtime_log.exception("child_interrupt_failed session=%s force=%s", session_id, force)
 
     def _run_worker_once(
         self,
@@ -1052,8 +1058,8 @@ class RuntimeCoordinator:
             )
             done.set()
 
-        worker = LLMWorker(
-            worker_messages,
+        worker = self.engines.worker(
+            None, worker_messages,
             self.config_manager,
             workspace_dir,
             session_id=session_id,
@@ -1063,9 +1069,6 @@ class RuntimeCoordinator:
             skill_catalog_service=self.skill_catalog,
             dependency_coordinator=self.dependency_coordinator,
         )
-        if worker.agent_manager is not None:
-            worker.agent_manager.execution_owner = "daemon"
-
         worker.finished_signal.subscribe(on_finished)
         def on_thread_exit():
             if not done.is_set():
@@ -1538,12 +1541,8 @@ class RuntimeRequest:
             return
         if action == "subagent_control":
             try:
-                from core.engines.cowork.subagent_control import dispatch_subagent
                 state = self.state
-                manager = get_agent_manager_registry().get_session_manager(
-                    str(data.get("session_id") or ""), state.chat_storage, state.config_manager)
-                manager.execution_owner = "daemon"
-                result = dispatch_subagent(manager, data.get("operation"), data)
+                result = state.stored_agents.dispatch(data)
                 self.send({"status": "ok", "result": result})
             except Exception as exc:
                 self.send({"status": "error", "error": str(exc)})
@@ -1559,7 +1558,7 @@ class RuntimeRequest:
                     "suspended": state.suspended,
                     "last_activity": state.last_activity,
                     "sessions": len(state.sessions),
-                    "active_runs": len(state.active_workers) + len(state.detached_workers) + get_agent_manager_registry().active_count(state.chat_storage.db_path),
+                    "active_runs": len(state.active_workers) + len(state.detached_workers) + state.stored_agents.active_count(),
                     "pid": os.getpid(),
                     "signature": get_runtime_signature(),
                 }
@@ -1770,6 +1769,9 @@ class RuntimeRequest:
 
             def send_stream(payload):
                 payload = dict(payload)
+                delivery = payload.get("type") == "observability" and payload["data"].get("type") == "guidance_delivery"
+                if delivery:
+                    state.settle_guidance(session_id, request_id, payload["data"])
                 payload["session_id"] = session_id
                 payload["run_id"] = request_id
                 if payload.get("type") in {"turn_started", "final"}:
@@ -1781,7 +1783,8 @@ class RuntimeRequest:
                 )
                 try:
                     return pipeline.enqueue(
-                        payload, terminal=payload.get("type") in {"final", "interaction_finished"},
+                        # Stopping discards further model output, but delivery receipts must survive.
+                        payload, terminal=delivery or payload.get("type") in {"final", "interaction_finished"},
                     )
                 except Exception as exc:
                     _log_daemon(
@@ -1837,8 +1840,13 @@ class RuntimeRequest:
                 finally:
                     done.set()
 
-            worker = LLMWorker(
-                messages,
+            # Only a durable submission can pin the engine. Ignore transport overrides.
+            engine = (state.runtime_journal.get_run(session_id, request_id) or {}).get("engine")
+            if engine is None:
+                engine = state.engines.snapshot(run_context.get("selected_model_profile") or {}, run_context)
+                state.runtime_journal.update_run(session_id, request_id, {"engine": engine})
+            worker = state.engines.worker(
+                engine, messages,
                 state.config_manager,
                 workspace_dir,
                 session_id=session_id,
@@ -1848,8 +1856,6 @@ class RuntimeRequest:
                 skill_catalog_service=state.skill_catalog,
                 dependency_coordinator=state.dependency_coordinator,
             )
-            if worker.agent_manager is not None:
-                worker.agent_manager.execution_owner = "daemon"
             worker_holder["worker"] = worker
             pipeline = RuntimeStream(
                 state.runtime_journal, session_id, request_id,
@@ -1859,24 +1865,10 @@ class RuntimeRequest:
             self._stream_pipeline = pipeline
             self._stream_worker = worker
             worker._runtime_stream_pipeline = pipeline
-            worker.thinking_signal.subscribe(lambda text: send_stream({"type": "thinking", "delta": text}))
-            worker.content_signal.subscribe(lambda text: send_stream({"type": "content", "delta": text}))
-            content_snapshot_signal = getattr(worker, "content_snapshot_signal", None)
-            if content_snapshot_signal is not None:
-                content_snapshot_signal.subscribe(
-                    lambda text: send_stream({"type": "content_snapshot", "content": text}),
-                )
-            worker.tool_call_signal.subscribe(lambda data: send_stream({"type": "tool_call", "data": data}))
-            worker.tool_result_signal.subscribe(lambda data: send_stream({"type": "tool_result", "data": data}))
-            worker.agent_state_signal.subscribe(lambda data: send_stream({"type": "agent_state", "data": data}))
-            def observe(data):
-                if data.get("type") == "context_storage_request":
-                    state.context_storage(session_id, data)
-                else:
-                    send_stream({"type": "observability", "data": data})
-            worker.observability_signal.subscribe(observe)
-            worker.output_signal.subscribe(lambda text: send_stream({"type": "log", "data": text}))
-            worker.finished_signal.subscribe(on_finished)
+            subscribe_engine_events(
+                worker, send_stream, finish=on_finished,
+                context_request=lambda data: state.context_storage(session_id, data),
+            )
             def on_thread_exit():
                 if not done.is_set():
                     on_finished({"error": str(worker.failure or "运行线程未返回结果"),

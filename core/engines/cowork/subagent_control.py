@@ -1,7 +1,10 @@
 """Host-only child controls. Never switch execution owners after a transport failure."""
+import logging
 import os
 from core.engines.cowork.agent_manager import get_agent_manager_registry
 from core.storage.journal import RuntimeJournal
+
+log = logging.getLogger("runtime.cowork")
 
 
 def dispatch_subagent(manager, operation, data):
@@ -37,6 +40,33 @@ def dispatch_subagent(manager, operation, data):
 class SubagentControl:
     def __init__(self, storage, config, daemon_client=None):
         self.storage, self.config, self.daemon_client = storage, config, daemon_client
+
+    def active_count(self):
+        return get_agent_manager_registry().active_count(self.storage.db_path)
+
+    def stop_for_update(self, timeout):
+        get_agent_manager_registry().stop_for_update(self.storage.db_path, timeout=timeout)
+
+    def dispatch(self, data):
+        manager = get_agent_manager_registry().get_session_manager(str(data.get("session_id") or ""), self.storage, self.config)
+        manager.execution_owner = "daemon"
+        return dispatch_subagent(manager, data.get("operation"), data)
+
+    def interrupt(self, session_id):
+        from .agent_manager import AGENT_LIVE_STATUSES
+        manager = get_agent_manager_registry().get_session_manager(session_id, chat_storage=self.storage, config_manager=self.config)
+        manager.execution_owner = "daemon"
+        manager.step_signal = None
+        manager.agent_state_signal = None
+        for item in manager.list_agent_summaries(status_filter=list(AGENT_LIVE_STATUSES)):
+            agent_id = item.get("id")
+            if not agent_id:
+                continue
+            try:
+                summary = manager.interrupt_agent(agent_id, item.get("run_id", ""))
+                log.info("child_interrupted session=%s agent=%s status=%s", session_id, agent_id, summary.get("status"))
+            except Exception:
+                log.exception("child_interrupt_failed session=%s agent=%s", session_id, agent_id)
 
     def request(self, conversation_id, operation, **data):
         rows = self.storage.list_agents(conversation_id)

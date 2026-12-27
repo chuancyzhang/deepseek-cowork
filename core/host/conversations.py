@@ -88,9 +88,20 @@ class ConversationActions:
         return self.service.request_agent({**data, "action": "subagent_control", "session_id": session_id,
                                            "operation": operation}).get("result")
 
-    def child_control(self, cid, operation, **data):
-        from core.engines.cowork.subagent_control import SubagentControl
-        return SubagentControl(self.storage, self.config, self).request(cid, operation, **data)
+    def child_control(self, cid, operation, *, parent_events=None, **data):
+        from core.runtime.children import PREFIX, children, control
+        if str(data.get("agent_id", "")).startswith(PREFIX):
+            self.record(cid)
+            return control(self.service, cid, operation, **data)
+        result = self.service.state.engines.stored_agents(self.storage, self).request(cid, operation, **data)
+        if operation == "list":
+            if parent_events is None:
+                run = self.store.latest_run(cid)
+                events = self.service.state.runtime_journal.read_events(cid, run["id"]) if run else []
+            else:
+                run, events = parent_events
+            result.extend(page["summary"] for page in children(run, events).values())
+        return result
 
     def task_snapshot(self, cid, run_id=None):
         from core.conversation_render import build_conversation_render_items
@@ -151,7 +162,8 @@ class ConversationActions:
                 result = data.get('result_obj') if data.get('result_obj') is not None else data.get('result', '')
                 item['result'] = result
                 item['error'] = data.get('error') or (result.get('error') if isinstance(result, dict) else None)
-                item['status'] = (result.get('status') if isinstance(result, dict) else None) or ('failed' if item['error'] else 'completed')
+                failed = item['error'] or (data.get('meta') or {}).get('failed')
+                item['status'] = (result.get('status') if isinstance(result, dict) else None) or ('failed' if failed else 'completed')
                 duration = data.get('duration')
                 if isinstance(duration, (int, float)):
                     item['elapsed_ms'] = duration * 1000
@@ -175,7 +187,7 @@ class ConversationActions:
                 **{key: preferences.get(key) for key in ('mode', 'conversation_agent', 'knowledge_refs', 'conversation_refs',
                     'workflow_mode', 'office_output_profile', 'reasoning_effort')}}
         result = {'run': self.service.public_run(run), 'calls': list(calls.values()),
-            'agents': self.child_control(cid, 'list'), 'current_context': context(record['meta']),
+            'agents': self.child_control(cid, 'list', parent_events=(run, events)), 'current_context': context(record['meta']),
             'submitted_context': context(payload.get('preferences') or {}, payload) if run else None}
         log.debug('task_inspected session=%s run=%s calls=%s agents=%s', cid, run['id'] if run else '', len(calls), len(result['agents']))
         return result
@@ -1086,6 +1098,7 @@ class ConversationRuntime:
                 self.conversations.idle(cid)
             payload["runtime_context"] = run_context(self, cid, payload, profile)
             context = payload["runtime_context"]
+            payload["engine"] = self.state.engines.snapshot(profile, context)
             origin = ((context.get("enterprise_capabilities") or {}).get("binding") or profile.get("enterprise")
                       or context.get("team_space"))
             if origin:

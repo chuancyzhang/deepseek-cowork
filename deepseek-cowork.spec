@@ -694,6 +694,16 @@ application_datas.extend(
 )
 application_datas.extend(_collect_browser_skill_bundle_for_analysis())
 application_datas.extend(_collect_wecom_cli_bundle_for_analysis())
+# Keep the pre-layered import paths available to third-party plugins loaded at runtime.
+LEGACY_CORE_HIDDENIMPORTS = [
+    "core." + module for module in (
+        "desktop_service", "desktop_conversations", "desktop_settings", "desktop_submission",
+        "desktop_transport", "desktop_jobs", "runtime_coordinator", "runtime_stream", "runtime_tasks",
+        "chat_storage", "desktop_store", "runtime_journal", "runtime_ledger", "memory_store",
+        "message_persistence", "skill_manager", "skill_catalog", "tool_registry", "tool_tasks",
+        "execution_authorization", "interaction", "agent", "agent_manager", "subagent_control",
+    )
+]
 DYNAMIC_SKILL_CORE_HIDDENIMPORTS = _collect_dynamic_skill_core_hiddenimports(
     os.path.join(SPEC_DIR, "skills"),
     os.path.join(SPEC_DIR, "ai_skills"),
@@ -748,6 +758,7 @@ a = Analysis(
         qqbot_hidden
         + MCP_ANALYSIS_HIDDENIMPORTS
         + DYNAMIC_SKILL_CORE_HIDDENIMPORTS
+        + LEGACY_CORE_HIDDENIMPORTS
         + collect_submodules("bundled_plugins.data_security")
         + collect_submodules("winpty", filter=lambda name: not name.startswith("winpty.tests"))
         + [

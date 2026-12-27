@@ -638,8 +638,8 @@ class TestFileSystemPatch(unittest.TestCase):
     def test_removed_tool_names_do_not_leak_into_runtime_prompt_skill_or_ui_sources(self):
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         source_paths = (
-            os.path.join(repo_root, "core", "agent.py"),
-            os.path.join(repo_root, "core", "tool_registry.py"),
+            os.path.join(repo_root, "core", "engines", "cowork", "agent.py"),
+            os.path.join(repo_root, "core", "capabilities", "tool_registry.py"),
             os.path.join(repo_root, "skills", "file-system", "impl.py"),
             os.path.join(repo_root, "skills", "file-system", "SKILL.md"),
             os.path.join(repo_root, "main.py"),

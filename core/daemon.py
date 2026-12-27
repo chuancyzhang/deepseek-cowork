@@ -6,7 +6,7 @@ import socketserver
 import time
 from core.config_manager import ConfigManager
 from core.clarify_mode import normalize_run_context
-from core.runtime_coordinator import RuntimeCoordinator, get_runtime_signature, _log_daemon
+from core.runtime.coordinator import RuntimeCoordinator, get_runtime_signature, _log_daemon
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 23333

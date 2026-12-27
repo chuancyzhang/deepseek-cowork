@@ -2,6 +2,8 @@
 
 文档适用版本：**5.4.8** · [文档首页](README.md) · [本版说明](releases/5.4.8.md) · [用户手册](user-guide.md) · [企业部署指南](enterprise/deployment.md)
 
+双引擎架构和 DSH 插件接入对应 [5.4.9（未发布）](releases/unreleased.md)。
+
 本文面向开发者和扩展维护者。可以从一次任务在桌面端的入口出发，沿着宿主、Python 服务和持久化记录定位实现。
 
 | 要查的问题 | 阅读入口 |

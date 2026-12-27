@@ -10,7 +10,6 @@ Documented version: **5.4.8** · [Version notes](docs/releases/5.4.8.md) · [Rel
 
 ## Key capabilities
 
-- **[Switch execution engines](docs/user-guide.md#切换执行引擎)**. Cowork is the default engine. On Windows x64, switch to the bundled DeepSeek Harness (DSH) in Settings, continue in the same chat, and import your existing local DSH plugins.
 - **Conversations and multitasking**. Start a standalone chat or connect one or more local folders to a project. Read earlier messages, add instructions, or [switch chats](docs/user-guide.md#切换聊天与保留输入) while a task runs. Use a [side chat](docs/user-guide.md#让两边的-ai-配合) to ask the main chat a question or review the current task as it progresses. Follow parallel tools and subtasks in separate tabs and receive sidebar and Windows notifications when work finishes or needs approval.
 - **File reading, editing, and change tracking**: preview Word and PPT files natively offline without launching Office software (or switch to Print Layout when checking page breaks) alongside PDF reading and AI layout checks, edit spreadsheets, code, HTML, and Markdown in place, inspect wide Excel sheets in region-reading mode, and review either per-turn file changes or live Git working-tree diffs.
 - **Data analysis, charts, and media**: run data analysis and Jupyter notebooks with bundled Python libraries, render Mermaid diagrams, interactive Visualize views, and sandboxed HTML/JavaScript previews, and configure dedicated models for image and video generation or video understanding.

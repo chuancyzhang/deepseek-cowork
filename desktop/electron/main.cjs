@@ -3,6 +3,14 @@ const { TaskNotifications } = require('./task-notifications.cjs');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
+const {monitorDiagnosticStreams} = require('./diagnostic-streams.cjs');
+monitorDiagnosticStreams(stream => {
+  // Do not report a failed diagnostic write back to the same pipe.
+  void fs.mkdir(path.join(dataDir, 'logs'), {recursive: true})
+    .then(() => fs.appendFile(path.join(dataDir, 'logs', 'desktop-main.log'),
+      new Date().toISOString() + ' diagnostic_pipe_closed stream=' + stream + ' code=EPIPE\n'))
+    .catch(() => {});
+});
 const {defaults:defaultBrand,readBrand} = require('./branding.cjs');
 let brand = defaultBrand;
 let brandRead = 0;

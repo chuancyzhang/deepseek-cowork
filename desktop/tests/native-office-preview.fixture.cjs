@@ -13,7 +13,7 @@ app.whenReady().then(async()=>{
   // visibility:hidden iframes and masks the pending-preview readiness deadlock.
   const offscreen=process.env.COWORK_NATIVE_OFFSCREEN==='1';
   const window=new BrowserWindow({width:1200,height:850,show:false,webPreferences:{offscreen,backgroundThrottling:false}}),read=code=>window.webContents.executeJavaScript(code);
-  window.webContents.on('console-message',(_event,...args)=>{if(/native_preview_ready|Uncaught|Error/.test(String(args)))console.log(String(args));});
+  window.webContents.on('console-message',({message})=>{if(/native_preview_ready|Uncaught|Error/.test(message))console.log(message);});
   await window.loadFile(path.join(data,'dist/index.html'));
   const inputs=JSON.parse(await fs.readFile(path.join(data,'inputs.json'),'utf8')).map(file=>host.register(file));
   async function until(code,timeout=20000){const start=Date.now();while(Date.now()-start<timeout){if(await read(code))return;await delay(20);}throw Error('timeout '+code+' '+JSON.stringify(await read('({events,calls})')));}

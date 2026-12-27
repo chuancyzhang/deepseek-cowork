@@ -20,7 +20,7 @@
 
 ### 1. 全局运行拓扑与源码地图
 
-桌面交互、定时计划、消息渠道（IM）与子任务共享同一个 Python 运行核心（`RuntimeCoordinator` + `LLMWorker` + `Tool Registry`）。每次任务在接收时锁定会话、工作目录、模型、能力快照与权限模式；前端界面完全由已持久化的运行事实与事件增量驱动。
+Cowork 统一管理桌面工作台、项目、聊天记录和任务状态。桌面任务在接收时固定执行引擎、模型、会话、工作目录和权限。调度器从记录中选择引擎，接收增量事件并写入同一份账本。界面从已保存的消息和事件恢复，不依赖特定引擎的内部协议。
 
 ```mermaid
 flowchart TB
@@ -30,14 +30,24 @@ flowchart TB
     end
     Channel["IM 渠道守护进程 (core/daemon.py)"] --> Core
     Scheduler["定时调度器 (TaskAutomationService)"] --> Core
-    IPC <-->|"JSONL RPC v2"| Service["领域服务分发 (core/desktop_service.py)"]
+    IPC <-->|"JSONL RPC v2"| Service["领域服务分发 (core/host/service.py)"]
     Service -->|"已授权的应用调用"| Backend["应用后台 (独立 Python 进程)"]
     Service --> Core["RuntimeCoordinator"]
-    Core --> Worker["LLMWorker + Run Context"]
-    Catalog["Skill Catalog 快照"] --> Worker
+    Core --> Registry["EngineRegistry 按任务快照选择引擎"]
+    Registry --> Worker["Cowork · LLMWorker"]
+    Registry --> DSH["DSH · HarnessWorker"]
     Worker <--> Provider["Provider Adapter (OpenAI / Responses / Anthropic)"]
-    Worker <--> Tools["Tool Registry (内置 / Skill / MCP)"]
-    Worker --> Ledger["RuntimeLedger (有序 JSONL WAL)"]
+    DSH <--> Native["原生 DSH 进程 · Session / Cordis 插件 / 模型"]
+    Worker <--> Tools["宿主能力 · 技能 / MCP / 授权 / 交互"]
+    Native <-->|"cowork 工具"| Tools
+    Native <-->|"受控模型请求"| Bridge["ModelBridge"]
+    Bridge <--> Provider
+    Worker --> Shared["ProductWorker · 团队授权 / 工作台 / 文件记录"]
+    DSH --> Shared
+    Shared --> Tools
+    Worker --> Events["统一事件与完成回执"]
+    DSH --> Events
+    Events --> Ledger["RuntimeLedger (有序 JSONL WAL)"]
     Ledger --> DB["SQLite 批量整理器 (WAL + FULL)"]
     Ledger --> Host
     Service <-->|"HTTPS / HTTP"| Enterprise["独立部署企业中心 (web/platform/)"]
@@ -54,13 +64,16 @@ flowchart TB
 | | `core/desktop_creation.py`、`core/desktop_studio.py`、`core/desktop_app_backend.py` | 设计会话、规则试算与按版本授权的应用后台 |
 | | `core/desktop_reviews.py`、`core/desktop_scheduler.py` | 回答草稿审阅、常用任务保存与执行 |
 | | `core/theme_package.py`、`core/theme_service.py` | 声明式主题包校验、字体/Token 映射与预览激活事务 |
-| **运行调度与持久化** | `core/desktop_service.py` | 本地认证 JSONL RPC 生命周期与领域模块（会话、工作台、设置、连接、更新）装配 |
-| | `core/runtime_coordinator.py`、`core/runtime_tasks.py` | 多入口任务提交、取消令牌、终态收敛、长上下文整理回执与原生线程生命周期 |
-| | `core/agent.py`、`core/llm/` | Agent Loop、流式分片解析（`core/llm/chat_completions_stream.py`）、多模型协议适配与上下文组装 |
-| | `core/runtime_ledger.py`、`core/runtime_stream.py` | 数据目录单写者 JSONL WAL、流式批处理、SQLite 异步整理与有界背压 |
-| | `core/message_persistence.py`、`core/chat_storage.py` | UI 元数据剥离、协议消息过滤、SQLite 会话历史读写与全文索引 |
-| **工具、能力与文件引擎** | `core/tool_registry.py`、`core/tool_tasks.py`、`core/tool_output.py` | 工具注册、可见性过滤、长耗时后台任务与独立流式输出日志 |
-| | `core/skill_manager.py`、`core/skill_install.py`、`core/skill_package.py` | 能力快照编译、按需指导披露、统一来源安装与原子校验发布 |
+| **运行调度与持久化** | `core/host/service.py` | 本地认证 JSONL RPC 生命周期与领域模块（会话、工作台、设置、连接、更新）装配 |
+| | `core/runtime/coordinator.py`、`core/runtime/tasks.py` | 多入口任务提交、取消令牌、终态收敛、长上下文整理回执与原生线程生命周期 |
+| | `core/runtime/product.py`、`core/runtime/children.py` | 共享的任务上下文、授权、工具调用、资源回收与原生子任务展示 |
+| | `core/engines/__init__.py`、`core/engines/base/` | 注册执行引擎、声明适用范围、校验任务快照、定义工作线程接口与事件格式 |
+| | `core/engines/dsh/`、`desktop/electron/dsh-client.cjs` | DSH 会话交接、工具互通、原生插件、独立运行包与版本切换 |
+| | `core/engines/cowork/agent.py`、`core/llm/` | Agent Loop、流式分片解析（`core/llm/chat_completions_stream.py`）、多模型协议适配与上下文组装 |
+| | `core/storage/ledger.py`、`core/runtime/stream.py` | 数据目录单写者 JSONL WAL、流式批处理、SQLite 异步整理与有界背压 |
+| | `core/storage/messages.py`、`core/storage/chat.py` | UI 元数据剥离、协议消息过滤、SQLite 会话历史读写与全文索引 |
+| **工具、能力与文件引擎** | `core/capabilities/tool_registry.py`、`core/capabilities/tool_tasks.py`、`core/tool_output.py` | 工具注册、可见性过滤、长耗时后台任务与独立流式输出日志 |
+| | `core/capabilities/skill_manager.py`、`core/skill_install.py`、`core/skill_package.py` | 能力快照编译、按需指导披露、统一来源安装与原子校验发布 |
 | | `core/filesystem_ops.py`、`core/apply_patch.py` | 文本编码识别、局部精确上下文匹配与原子补丁写入 |
 | | `core/file_capabilities.py`、`core/deliverable_editing.py` | 文件类型能力注册、编辑会话指纹与防冲突事务保存 |
 | | `core/turn_files.py`、`core/workspace_changes.py` | 文件锁内的本轮改动快照库（`turn_files.sqlite`）与内置 Git 工作树实时差异查询 |
@@ -135,6 +148,38 @@ flowchart TB
 - **可选的应用后台**。完整工作台声明 `backend` 并提供 `backend.py`。预览只检查语法和函数入口。正式调用 [`cowork.backend.call(params)`](../desktop/sdk/README.md#应用后台) 时，SDK 校验活动实例，Electron 从已保存的应用包取出代码。[后台运行入口](../core/desktop_app_backend.py) 核对应用编号、当前位置与版本授权，用独立 Python 进程执行 `main(params, secrets)`。数据通过标准输入和 JSON 返回值传递，无需经由聊天或模型。
 - **运行数据与权限**。默认工作目录按应用和项目最初的目录标识划分，独立使用另存。目录用于组织数据，进程仍有当前系统账号的权限。凭据由系统保护，授权和数据都保留在应用包外。停用会停止对应进程并清除该位置的授权和凭据。分享、复制、恢复版本均不搬移运行数据。
 
+### 执行引擎与原生插件
+
+Cowork 负责配置、工作区、消息接收、运行记录、交互和持久化。执行引擎负责模型循环和原生工具协议。桌面请求在接收时通过 [EngineRegistry](../core/engines/__init__.py) 固定引擎和运行包版本，记录中不含连接密钥。其他流式请求在首次领取运行时选择。重放读取原记录，执行失败不会换引擎重发。
+
+| 边界 | 实现与校验 |
+| --- | --- |
+| 宿主 | [任务接收](../core/host/conversations.py)和[设置](../core/host/settings.py)使用同一份能力声明。切换时检查默认模型，模型列表提供当前引擎的普通聊天兼容提示。提交时按实际任务和授权复核。设置只改变后续选择。运行中和排队中的任务从接收记录读取引擎快照。 |
+| 调度与契约 | [调度器](../core/runtime/coordinator.py)通过 [ExecutionEngine](../core/engines/base/__init__.py) 创建工作线程。[事件订阅](../core/engines/base/events.py)统一传送正文、思考、工具、子任务和日志。上下文保存请求及完成回执分别交给宿主处理，写入错误回传给生产者。 |
+| Cowork | [CoworkEngine](../core/engines/cowork/__init__.py) 创建原有 LLMWorker，保留工具顺序、提示词和缓存行为。宿主通过注册中心取得[持久化子任务控制器](../core/engines/cowork/subagent_control.py)，按原执行方查询和停止任务，不依赖当前选中的引擎。原生 DSH 子任务由对应的 DSH 会话控制。 |
+| DSH | 每个运行中的任务独占一个 Node 进程，执行结束后关闭。普通任务沿用该版本的原生会话与插件目录。插件管理另用不带模型凭据的进程。会话事件转换为 Cowork 现有的文本、工具、交互及终态事件。 |
+| 宿主服务 | [ProductWorker](../core/runtime/product.py) 统一核验团队绑定、企业能力、数据安全和工具授权。工作台快照以提交时的会话和实际资源为准。资料、技能、专家、项目和工作目录随本轮任务传入，普通聊天的固定提示词和工具顺序保持稳定。 |
+| 受控请求 | 团队、企业与创造模式使用独立的临时 DSH Profile，不注入模型凭据或用户插件。[受控模型目录](../core/engines/dsh/model.mjs) 通过 DSH 的 LlmAdapter 注册本轮指定的真实模型名与输入类型。[ModelBridge](../core/engines/dsh/model.py) 把请求交给 Cowork Provider 处理授权、审计和流式返回。受控任务只开放宿主工具入口和原生提问，并在执行前复核。每轮结束回收临时环境，已持久化的受控标记阻止任务被改为普通请求。拷问模式仅由 Cowork 提供。 |
+| 产品上下文 | [ProductWorker](../core/runtime/product.py) 共享工作台、Office 输出要求和团队资料引用。受控会话重新获取授权范围内的资料上下文，避免把历史中已隐藏的内容误当作本轮已发送。图片在宿主侧校验，临时标识绑定本轮、消息角色和工具调用，模型不能凭路径引用其他任务的图片。 |
+| 团队共享讨论 | 项目服务校验问题归属、操作回执及资料权限，在首次生成前选择引擎。DSH 使用 [SharedDiscussion](../core/engines/dsh/shared.py) 独立会话。模型只接收共享问题、讨论、项目资料和本次授权的查询结果。宿主保留共享工具审批、来源版本复核和按问题标识去重发布的职责。 |
+| 用量与检查 | [用量转换](../core/engines/dsh/metrics.py) 按请求与子任务去重，输入包含未缓存、缓存读与缓存写。上下文组成是文本估算。普通 DSH 的请求快照来自模型适配前的文本与工具参数。受控任务从 Provider 的数据安全处理之后采集。 |
+| 任务与文件 | 子任务记录以所属主任务和本次激活标识隔离，停止和补充均检查当前归属。原生 write、edit、apply_patch 经批准后先登记工作目录内的修改，再由 DSH 执行。present 的文件复用宿主展示与路径校验。命令行及自定义插件直接写入不在此跟踪范围内。 |
+| 历史 | Cowork 成功提交后保存普通 DSH 原生会话标识、可见消息数量与摘要。对话、工作目录、服务地址和历史前缀一致时复用原生会话，补入缺失的近期问答。分支改写、上轮未提交时新建原生会话。交接内容限制为约 96,000 字符，优先保留最近问题和完整回复，超长回复保留首尾并标明省略。 |
+| 失败收尾 | 事件写入等异常触发原生停止，等待本轮及子任务退出后才解绑。8 秒内未确认时只关闭本轮进程。启动期间的补充消息先保存排队回执，原生投递结果按运行和消息标识更新原回执，未确认时在对应消息旁提示。受控流在发起线程释放企业请求上下文。 |
+| 工具与权限 | DSH 单独注册固定的 cowork 工具，首次请求会形成新的 DSH 工具前缀。模型先搜索再按名称调用，沿用宿主的工具目录和运行授权。原生插件通过 Cordis 加载。工作台用 `engine.plugins.list` 读取包名、标题、说明、版本和状态。安装与配置由 DSH 原生窗口处理，窗口使用独立浏览器分区和临时桌面认证。 |
+| 升级与恢复 | Windows 发行包内置锁定版本的 DSH、Node.js、pnpm 和原生基础插件。首次启用校验 SHA-256 和依赖锁后离线解压。首次安装和安装后都能导入本机插件。再次导入时复用本机运行包，在副本中替换桌面 Profile 并核验清单，保留原有会话绑定。用户可手动跟随 DSH 的 latest 标签。按版本建立副本，核对已启用插件并在隔离环境离线验证对话、工具和用量。恢复时检查目标版本、任务占用和原生接口。自检通过后原子替换 active.json，保留上一版本标识。每版插件配置独立，Cowork 历史库共用。 |
+
+增加执行引擎时，在 `core/engines/` 下实现 `ExecutionEngine`，声明支持的对话模式和功能，用 `EngineRegistry.register` 注册工厂。实现方通过 `model_options` 提供普通聊天的模型限制，并负责连接准备、可持久化快照、执行和关闭。聊天界面、任务账本和历史库由宿主复用。引擎专属的安装和管理操作单独接入设置。可参考 [引擎契约测试](../test/test_execution_engines.py) 中的第三种测试引擎。
+
+旧的 `core.agent`、`core.runtime_coordinator` 等导入路径指向同一份实现模块，以便已有技能和插件继续使用相同的注册表与运行状态。新增实现使用分层路径。打包时由 `deepseek-cowork.spec` 保留旧导入入口。
+
+在 Windows x64 上验证新版本时，将环境变量 COWORK_TEST_DSH_RUNTIME 指向已安装的引擎版本目录（包含 node_modules），将仓库根目录和 test 加入 PYTHONPATH，运行以下命令。原生测试使用独立临时目录和回环地址上的模拟模型，不读取用户会话。
+
+```powershell
+.venv\Scripts\python.exe -X utf8 -B -m unittest test_execution_engines test_dsh_native
+node --test desktop/tests/diagnostic-streams.test.mjs
+```
+
 ### 2. Agent Loop 与多协议适配
 
 每次顶层会话同一时刻最多维持一个活动运行（不同会话及子任务可并行），状态机覆盖 `queued → running → stopping → completed / failed / interrupted`。核心执行循环如下：
@@ -181,7 +226,7 @@ sequenceDiagram
     participant U as 宿主界面
     participant S as DesktopService / RuntimeCoordinator
     participant L as RuntimeLedger (JSONL WAL)
-    participant W as LLMWorker / Tool Registry
+    participant W as Cowork 或 DSH 执行引擎
     participant D as SQLite (WAL + FULL)
     U->>S: 携带稳定 request_id 提交消息与上下文
     S->>L: 原子写入用户消息、去重回执与运行登记
@@ -204,7 +249,7 @@ sequenceDiagram
 
 ### 4. 后台长工具、实时输出与观测
 
-- **长工具无缝转后台**：`core/tool_tasks.py` 为耗时超过前台等待窗口的工具分配稳定 `task_id` 并返回 `background_tool` 状态，底层线程继续执行；模型后续调用 `wait_tool` 等待或取消时，前端将其合并展示在同一条原工具记录中，并通过交付收据确保原路返回与异步完成通知严格去重。
+- **长工具无缝转后台**：`core/capabilities/tool_tasks.py` 为耗时超过前台等待窗口的工具分配稳定 `task_id` 并返回 `background_tool` 状态，底层线程继续执行；模型后续调用 `wait_tool` 等待或取消时，前端将其合并展示在同一条原工具记录中，并通过交付收据确保原路返回与异步完成通知严格去重。
 - **独立流式输出日志**：`core/tool_output.py` 为 Python（无缓冲模式）、JavaScript、Shell 与依赖安装按“会话 + 运行 + 调用 ID”维护独立 JSONL 日志。增量解码落盘后生成最多 `8 行 / 8 KiB` 的预览检查点供前端展开区每 `250 ms` 轻量读取（右侧详情按 `64 KiB` 分段读取，单次日志默认上限 `50 MiB` 可由 `COWORK_TOOL_LOG_BYTES` 调整，超限仅停止写盘并继续排空管道保留真实退出码），从而避免将海量终端输出刷入会话消息库。大型工具返回同样自动归档，供模型通过 `text_file_read` 的 `next_offset` 分段按需读取。
 - **并行工具逐项进度**：`parallel_tools` 在结果收集线程中为各子项发送一次 `parallel_tool_subcall` 终态事件（摘要上限 8 行、UTF-8 1 KiB；子线程只负责执行工具，排队项在启动前检查取消）。事件随运行日志持久化，`task_snapshot()` 按运行归并为 `subcall_progress`，聊天与任务详情共用 `parallelTools.ts`，按“聚合结果 > 实时摘要 > 参数骨架”恢复原始顺序；详情入口优先匹配 `request_id`，历史消息按非空运行标识与 `turn_id` / `ui_turn_id` 别名集合关联并校验会话归属。进度事件纯作运行观测与展示，不写入模型消息，不影响工具定义或稳定 Prompt Prefix。
 - **观测与界面自动联动**：内置网页首次由当前会话任务创建时发布带会话与运行身份的 `browser_opened`，由常驻宿主判断是否自动展开工作区（用户手动收起或切换标签后不再强行打断）。用量浮窗由 `desktop/src/usageMetrics.ts` 基于观测事件独立计算实时速率、服务端上报 Token 与同次请求的本地上下文估算，不介入模型请求构造。
@@ -392,7 +437,9 @@ $env:COWORK_PYTHON = (Resolve-Path .venv/Scripts/python.exe).Path
 npm --prefix desktop run package:win
 ```
 
-打包完成后，建议在与源码仓库无关的工作目录对冻结后端服务执行端到端回归：
+Windows 打包脚本在独立目录运行 scripts.package_dsh，从依赖锁全新安装并启动探测。运行包只收录模块、桥接清单和依赖锁。原生会话、配置及凭据目录与构建输入隔离。安装后用冻结服务验证离线首次启用和宿主工具调用。
+
+[发行包测试](../test/test_dsh_native.py) 通过真实桌面服务创建工作台，使用本机模拟模型顺序执行 Cowork → DSH → Cowork。逐轮检查重复提交、上一轮可见消息、所选文件、未保存草稿隔离、用量与请求快照。两个引擎还各执行一次定时任务和手动常用任务，校验选中技能、调度历史和重复提交回执。
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s test -p test_desktop_service.py -v
@@ -400,6 +447,7 @@ npm --prefix desktop test
 npm --prefix desktop run build
 $env:COWORK_TEST_DESKTOP_SERVICE = (Resolve-Path "desktop/out/DeepSeek Cowork-win32-x64/resources/service/cowork-service.exe").Path
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s test -p test_desktop_service.py -v
+.\.venv\Scripts\python.exe -X utf8 -B -m unittest discover -s test -p test_dsh_native.py -v
 Remove-Item Env:COWORK_TEST_DESKTOP_SERVICE
 ```
 

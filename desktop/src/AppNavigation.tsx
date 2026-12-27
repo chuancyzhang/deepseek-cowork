@@ -1,14 +1,13 @@
-import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
-import {ArrowUpRight, Bell, ChevronRight, CircleHelp, Folder, FolderPlus, LoaderCircle, MessageSquare, PanelLeft, Search, SquarePen, X} from 'lucide-react';
+import {Bell, Folder, FolderPlus, LoaderCircle, MessageSquare, PanelLeft, Search, SquarePen} from 'lucide-react';
 import Dialog from './Dialog';
 import {useWorkbench} from './host/Host';
 import {useHostField} from './host/context';
-import {receiveRun} from './host/conversations';
-import {emptyWorkspace, type WorkspaceView} from './Workspace';
-import {elapsedTime, formatDuration, isActive, mergeEvents, unwrapEvents} from './runtime';
+import RunningTasks, {usePendingAnswer} from './RunningTasks';
+import {isActive} from './runtime';
 import {chatWorkspace, pathKey, projectPaths} from './projects';
-import type {Conversation, ProjectRecord, Run, RuntimeEvent} from './types';
+import type {Conversation, ProjectRecord, Run} from './types';
 import './navigation.css';
 import {useApps} from './plugins/useApps';
 import {AppStartup} from './plugins/AppNavigation';
@@ -22,20 +21,33 @@ export default function AppNavigation() {
   const c = useWorkbench(),apps=useApps();
   const [runs] = useHostField<Record<string,Run>>('runs',{});
   const [sidebarTarget] = useHostField<HTMLDivElement | null>('navigation:sidebarTools',null);
-  const [panel,setPanel] = useState<''|'search'|'tasks'|'shortcuts'>('');
+  const [taskTarget] = useHostField<HTMLDivElement | null>('navigation:sidebarTasks',null);
+  const [panel,setPanel] = useState<''|'search'|'shortcuts'>('');
+  const [tasksOpen,setTasksOpen] = useState(false);
+  const [taskMenuOpen,setTaskMenuOpen] = useState(false);
   const [menu,setMenu] = useState('');
   const searchTrigger = useRef<HTMLButtonElement>(null), tasksTrigger = useRef<HTMLButtonElement>(null);
   const toolsTarget = c.sidebar ? sidebarTarget : null;
+  const taskSlot = toolsTarget && taskTarget;
   const activeRuns = useMemo(() => Object.values(runs).filter(run => isActive(run.status)).sort((a,b) => (a.created_at || 0)-(b.created_at || 0)),[runs]);
+  const waiting = usePendingAnswer(activeRuns);
   const close = () => setPanel('');
-  useEffect(() => {c.host.set('navigation:overlay',Boolean(panel || menu));return () => {c.host.set('navigation:overlay',false);};},[c.host,panel,menu]);
+  const closeTasks = useCallback(()=>setTasksOpen(false),[]);
+  const overlay = Boolean(panel || menu || taskMenuOpen || (tasksOpen && !taskSlot));
+  useLayoutEffect(() => {c.host.set('navigation:overlay',overlay);return () => {c.host.set('navigation:overlay',false);};},[c.host,overlay]);
   useEffect(() => {void call('app.menu_state',{canExport:Boolean(c.current?.has_messages || c.current?.messages?.length)}).catch(reason=>c.error(reason.message));},[c.current?.id,c.current?.has_messages,c.current?.messages?.length]);
 
+  function toggleSidebar() {
+    setTasksOpen(false);
+    c.setSidebar(previous=>!previous);
+  }
   async function command(action:string) {
     if (document.querySelector('dialog[open]') && !panel) return;
-    if (['search','tasks','shortcuts'].includes(action)) {setPanel(previous=>previous===action?'':action as typeof panel);return;}
+    if (action==='tasks') {close();setTasksOpen(previous=>!previous);return;}
+    if (!taskSlot) setTasksOpen(false);
+    if (['search','shortcuts'].includes(action)) {setPanel(previous=>previous===action?'':action as typeof panel);return;}
     close();
-    if (action === 'sidebar') c.setSidebar(previous=>!previous);
+    if (action === 'sidebar') toggleSidebar();
     else if (action === 'new-chat') {
       if(apps.active)await apps.run(()=>apps.newChat(apps.activeProject,apps.active));
       else await c.newConversation();
@@ -80,22 +92,19 @@ export default function AppNavigation() {
     catch(reason){c.error((reason as Error).message);}
     finally {setMenu('');}
   }
-  async function openRun(run:Run, details=false) {
-    close();await c.switchConversation(run.conversation_id);
-    const id = run.conversation_id;
-    if (!details || c.selectedId.current !== id || c.host.get<any>(c.host.sessionKey('current',id))?.id !== id) return;
-    c.host.set<WorkspaceView>(c.host.sessionKey('workspaceView',id),previous=>({...previous || emptyWorkspace(),selected:'tasks',tasksPinned:true,tasksOpen:false,task:{section:'calls',runId:run.id}}));
-    c.host.set(c.host.sessionKey('workspaceOpen',id),true);
-  }
+  const tasks = tasksOpen && <RunningTasks runs={activeRuns} trigger={tasksTrigger} inline={Boolean(taskSlot)}
+    close={closeTasks} onMenuOpen={setTaskMenuOpen}/>;
+  const taskLabel = '运行任务'+(activeRuns.length?'，'+activeRuns.length+' 项进行中':'')+(waiting?'，有任务等你回答':'');
   const tools = <div className="navigation-tools">
-    <button ref={tasksTrigger} className={'navigation-tasks icon-button'+(panel==='tasks'?' selected':'')} title="运行任务" aria-label={'运行任务'+(activeRuns.length?'，'+activeRuns.length+' 项进行中':'')} aria-haspopup="dialog" aria-expanded={panel==='tasks'} onClick={()=>setPanel(panel==='tasks'?'':'tasks')}>
+    <button ref={tasksTrigger} className={'navigation-tasks icon-button'+(waiting?' waiting':'')} title={tasksOpen && taskSlot?'返回项目列表':taskLabel}
+      aria-label={taskLabel} aria-haspopup={taskSlot?undefined:'dialog'} aria-expanded={tasksOpen} onClick={()=>void command('tasks')}>
       <Bell size={17}/>{activeRuns.length>0&&<span className="navigation-count" aria-hidden="true">{activeRuns.length > 99 ? '99+' : activeRuns.length}</span>}
     </button>
     <button ref={searchTrigger} className="icon-button" title="搜索聊天与项目 · Ctrl+K" aria-label="搜索聊天与项目" aria-haspopup="dialog" aria-expanded={panel==='search'} onClick={()=>setPanel('search')}><Search size={17}/></button>
   </div>;
   return <>
     <header className={'window-titlebar app-navigation'+(/Windows/i.test(navigator.userAgent)?' windows':'')} aria-label="应用导航">
-      <button className="icon-button navigation-sidebar" title="显示 / 隐藏侧边栏 · Ctrl+Shift+S" aria-label={c.sidebar?'收起侧边栏':'展开侧边栏'} aria-expanded={c.sidebar} onClick={()=>c.setSidebar(previous=>!previous)}><PanelLeft size={18}/></button>
+      <button className="icon-button navigation-sidebar" title="显示 / 隐藏侧边栏 · Ctrl+Shift+S" aria-label={c.sidebar?'收起侧边栏':'展开侧边栏'} aria-expanded={c.sidebar} onClick={toggleSidebar}><PanelLeft size={18}/></button>
       <span className="navigation-divider" aria-hidden="true"/>
       <nav className="application-menus" aria-label="应用菜单">{menuNames.map(([id,label])=><button key={id} aria-haspopup="menu" aria-expanded={menu===id} onMouseDown={event=>event.preventDefault()} onClick={event=>void openMenu(id,event.currentTarget)} onKeyDown={event=>{if(event.key==='ArrowDown'){event.preventDefault();void openMenu(id,event.currentTarget);}}}>{label}</button>)}</nav>
       <AppStartup/>
@@ -104,7 +113,7 @@ export default function AppNavigation() {
     </header>
     {toolsTarget && createPortal(tools, toolsTarget)}
     {panel==='search'&&<GlobalSearch conversations={c.conversations} projects={c.settings?.projects || []} close={close} onChat={async id=>{close();await c.switchConversation(id);}} onProject={async path=>{close();const p=c.settings?.projects.find(item=>item.path===path);if(p)await apps.run(()=>apps.enterProject(p));}} onAction={command} error={c.error}/>}
-    {panel==='tasks'&&<RunningTasks runs={activeRuns} trigger={tasksTrigger} placement={toolsTarget} close={close} open={openRun} background={async()=>{close();await c.openSettings('jobs');}}/>}
+    {tasks && taskSlot ? createPortal(tasks,taskSlot) : tasks}
     {panel==='shortcuts'&&<Dialog title="键盘快捷键" onClose={close} className="navigation-shortcuts"><dl>{shortcuts.map(([label,key])=><div key={key}><dt>{label}</dt><dd><kbd>{key}</kbd></dd></div>)}</dl></Dialog>}
   </>;
 }
@@ -177,60 +186,4 @@ export function GlobalSearch({conversations,projects,close,onChat,onProject,onAc
     </div>
     <footer className="global-search-footer"><span>↑ ↓ 选择　Enter 打开</span><span>Esc 关闭</span></footer>
   </Dialog>;
-}
-
-function RunningTasks({runs,trigger,placement,close,open,background}:{runs:Run[];trigger:RefObject<HTMLButtonElement|null>;placement:HTMLDivElement|null;close:()=>void;open:(run:Run,details?:boolean)=>Promise<void>;background:()=>Promise<void>}) {
-  const root=useRef<HTMLElement>(null);
-  const position = useCallback(() => {
-    const box = trigger.current?.getBoundingClientRect(), element = root.current;
-    if (!box || !element) return;
-    element.style.top = (box.bottom + 8) + 'px';
-    element.style.left = Math.max(12, Math.min(box.right - element.offsetWidth, innerWidth - element.offsetWidth - 12)) + 'px';
-    element.style.maxHeight = Math.max(0, innerHeight - box.bottom - 20) + 'px';
-  }, [trigger]);
-  useLayoutEffect(position, [position, placement, runs.length]);
-  useEffect(()=>{
-    root.current?.querySelector<HTMLButtonElement>('button')?.focus();
-    const dismiss=(event:PointerEvent)=>{if(!root.current?.contains(event.target as Node)&&!trigger.current?.contains(event.target as Node))close();};
-    const key=(event:KeyboardEvent)=>{if(event.key==='Escape'){event.preventDefault();close();trigger.current?.focus();}};
-    const blur=()=>close();
-    document.addEventListener('pointerdown',dismiss);document.addEventListener('keydown',key);window.addEventListener('resize',position);window.addEventListener('blur',blur);
-    return()=>{document.removeEventListener('pointerdown',dismiss);document.removeEventListener('keydown',key);window.removeEventListener('resize',position);window.removeEventListener('blur',blur);};
-  },[position]);
-  return <section className="running-tasks" ref={root} role="dialog" aria-label="运行任务">
-    <header><h2>运行任务</h2><span>{runs.length?runs.length+' 项进行中':''}</span><button className="icon-button" aria-label="关闭运行任务" onClick={()=>{close();trigger.current?.focus();}}><X size={17}/></button></header>
-    <div className="running-task-list">{runs.length?runs.map(run=><RunningTask key={run.id} run={run} open={open}/>):<p className="navigation-empty">当前没有正在运行的任务</p>}</div>
-    <footer><button onClick={()=>void background()}>后台操作<ChevronRight size={15}/></button></footer>
-  </section>;
-}
-
-function RunningTask({run,open}:{run:Run;open:(run:Run,details?:boolean)=>Promise<void>}) {
-  const c=useWorkbench(),cid=run.conversation_id;
-  const [liveEvents]=useHostField<RuntimeEvent[]>(c.host.sessionKey('events',cid),[]);
-  const [snapshot,setSnapshot]=useState<Conversation|null>(null),[failure,setFailure]=useState(''),[readFailed,setReadFailed]=useState(false),[revision,setRevision]=useState(0),[busy,setBusy]=useState(false),[now,setNow]=useState(Date.now()/1000);
-  const item=c.conversations.find(item=>item.id===cid)||snapshot;
-  useEffect(()=>{
-    let valid=true;setReadFailed(false);setFailure('');
-    // Read the initial pending question too; subsequent changes stay host-owned.
-    void call<Conversation>('conversation.get',{conversation_id:cid}).then(value=>{
-      if(!valid)return;setSnapshot(value);receiveRun(c.host,value.run||null,cid);
-    }).catch(reason=>{if(valid){setReadFailed(true);setFailure('任务信息暂时无法读取：'+reason.message);}});
-    const timer=setInterval(()=>setNow(Date.now()/1000),1000);
-    return()=>{valid=false;clearInterval(timer);};
-  },[cid,run.id,c.host,revision]);
-  // Snapshot metadata never writes interaction state. Durable live events win,
-  // including a finished receipt arriving before the initial read completes.
-  const events=mergeEvents(unwrapEvents(snapshot?.events||[]),liveEvents).filter(event=>event.run_id===run.id);
-  const pending=[...events].reverse().find(event=>event.type==='interaction_request');
-  const waiting=Boolean(pending&&!events.some(event=>event.type==='interaction_finished'&&event.data?.request_id===pending.data?.request_id));
-  const duration=elapsedTime(run.created_at,now);
-  const status=run.status==='stopping'?'正在停止':waiting?'等待你的回答':run.status==='queued'?'等待开始':'正在运行';
-  async function stop(){setBusy(true);setFailure('');try{await c.stopRun(cid,run.id);}catch(reason){setFailure('停止未完成：'+(reason as Error).message);}finally{setBusy(false);}}
-  return <article className="running-task">
-    <strong title={item?.display_title||item?.title}>{item?.display_title||item?.title||(readFailed?'未能读取聊天名称':'正在读取聊天…')}</strong>
-    <div className="running-task-meta">{item?.meta.project_name||(item?.meta.workspace_source!=='chat'?(item?.meta.workspace_dir||'').split(/[\\/]/).pop():'')||'独立聊天'}{duration!=null&&<> · {formatDuration(duration)}</>}</div>
-    <div className="running-task-status">{waiting?<CircleHelp size={15}/>:<LoaderCircle size={15} className="spin"/>}{status}</div>
-    {failure&&<p role="alert" className="error-text">{failure}{readFailed&&<button onClick={()=>setRevision(value=>value+1)}>重试</button>}</p>}
-    <div className="running-task-actions"><button onClick={()=>void open(run)}>{waiting?'前往回答':'查看对话'}<ArrowUpRight size={14}/></button><button onClick={()=>void open(run,true)}>任务详情</button><button className="running-task-stop" disabled={busy||run.status==='stopping'} onClick={()=>void stop()}>{busy||run.status==='stopping'?'正在停止…':'停止'}</button></div>
-  </article>;
 }

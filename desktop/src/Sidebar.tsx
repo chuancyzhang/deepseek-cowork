@@ -27,6 +27,7 @@ type Props = {
   route: string;
   running: Set<string>;
   toolsRef: Ref<HTMLDivElement>;
+  tasksRef?: Ref<HTMLDivElement>;
   onSelect: (id: string) => void;
   onNew: (workspace?: string, groupId?: string) => void | Promise<void>;
   onUpdateDetails: () => void;
@@ -484,6 +485,7 @@ export default function Sidebar(props: Props) {
       <div ref={props.toolsRef}/>
       {currentVersion && <small className="brand-version" title={`v${currentVersion}`}>v{currentVersion}</small>}
     </div>
+    {props.tasksRef && <div className="sidebar-task-slot" ref={props.tasksRef}/>}
     <button className="new-chat" onClick={() => props.onNew()}><SquarePen size={18}/>新建聊天</button>
     <nav id={listId} className={'conversation-list' + (drag.dragging ? ' sidebar-dragging' : '')} ref={drag.list} aria-label="分组、项目与聊天"
       onScroll={() => {if (menu) setMenu(null); if (groupMenu) setGroupMenu(null);}} onDragStart={event => event.preventDefault()}>

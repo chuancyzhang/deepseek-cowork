@@ -28,7 +28,7 @@ Module._load=function(name,...rest){return name==='electron'?{...electron,dialog
   ...(process.env.COWORK_TEST_TASK_NOTICES ? {Notification:TestNotification} : {})}:originalLoad.call(this,name,...rest);};
 app.commandLine.appendSwitch('disable-gpu');
 const {Backend}=require('../electron/backend.cjs'),originalCall=Backend.prototype.call;
-let window,backend,slowSearch,fastSearch,searchFailure=false,taskReadRelease,stopFailure=false,browserHost;
+let window,backend,slowSearch,fastSearch,searchFailure=false,taskReadRelease,taskReadFailure,stopFailure=false,browserHost;
 let preparingSearch=false, retryRequested=false;
 let enterpriseSignedIn=false, enterpriseCredential=false, deferEnterpriseCatalog=false, staleEnterpriseCatalog;
 let enterpriseLoginStatus=null, enterpriseLoginJob=null, methodSpace=null;
@@ -162,6 +162,7 @@ Backend.prototype.call=async function(method,p={}){
   const value=await originalCall.call(this,method,p);
   if(modelSyncProbe && method==='settings.get')return {...value,models:modelSyncProbe.models,selected_model_id:'enterprise:company:test'};
   if(method==='conversation.get'){
+    if(taskReadFailure===p.conversation_id && p.display_window && !p.activate)throw Error('测试任务读取失败');
     if(holdLatest===true && p.display_window && p.activate===false && !p.around) {
       await new Promise(resolve=>{holdLatest=resolve;});
     }
@@ -578,6 +579,114 @@ async function checkChatHeader() {
   await until('!!document.querySelector(".workspace-bar")&&document.querySelector(".chat-header-tools [aria-label=工作区]").getAttribute("aria-expanded")==="true"');
   await read('document.querySelector(".chat-header-tools [aria-label=工作区]").click()');
   await until('!document.querySelector(".workspace-bar")&&!document.querySelector(".usage-popover")');
+}
+
+async function checkRunningTasks({docs,review,report,guests,preview}) {
+  const stamp=Date.now()/1000;
+  for(const [record,id,age] of [[review,'review-run',138],[report,'report-run',46],[guests,'guests-run',110],[preview,'preview-run',72],[docs,'docs-run',96]]){
+    const run={id,conversation_id:record.id,status:'running',created_at:stamp-age,updated_at:stamp};runs.set(record.id,run);
+    window.webContents.send('cowork:events',[{event:'run_started',conversation_id:record.id,run}]);
+  }
+  const runtime=(chat,event)=>window.webContents.send('cowork:events',[{event:'runtime',conversation_id:chat.id,data:event}]);
+  function finish(chat) {
+    const run={...runs.get(chat.id),status:'completed',updated_at:Date.now()/1000};
+    runs.set(chat.id,run);
+    window.webContents.send('cowork:events',[{event:'run_finished',conversation_id:chat.id,run}]);
+  }
+  const taskClick=(id,button='open')=>read(`document.querySelector('.running-task[data-run-id="${id}-run"] .running-task-${button}').click()`);
+  const bell=()=>read('document.querySelector(".navigation-tasks").click()');
+  const reply={type:'interaction_request',sequence:1,run_id:'guests-run',data:{request_id:'guests',metadata:{run_id:'guests-run'},kind:'question'}};
+  snapshots.set(guests.id,{events:[reply]});
+  runtime(guests,reply);
+  const retry={type:'observability',sequence:1,run_id:'report-run',data:{type:'provider_retry',request_id:'sync',attempt:2,max_retries:5}};
+  snapshots.set(report.id,{events:[retry]});
+  const question={type:'interaction_request',sequence:1,run_id:'review-run',data:{request_id:'question',run_id:'review-run'}};
+  snapshots.set(review.id,{events:[question]});taskReadRelease=review.id;
+  const scroll=await read('(()=>{const el=document.querySelector(".conversation-list");el.scrollTop=70;return el.scrollTop})()');
+  await bell();await until('document.querySelectorAll(".sidebar .running-task").length===5');await wait(()=>typeof taskReadRelease==='function');
+  const receipt={type:'interaction_finished',sequence:2,run_id:'review-run',data:{request_id:'question'}};
+  runtime(review,receipt);
+  taskReadRelease();taskReadRelease=null;await delay(120);
+  snapshots.set(review.id,{events:[question,receipt]});
+  await until('document.querySelector(".running-task.retry .running-task-status")?.textContent==="重试 2/5"');
+  assert.equal(await read('document.querySelector(".sidebar .conversation-list").checkVisibility()'),false);
+  assert.equal(await read('document.querySelector(".running-tasks header").textContent'),'运行任务');
+  assert.equal(await read('document.querySelector(".navigation-tasks.waiting .navigation-count").textContent'),'5');
+  assert.equal(await read('document.querySelector(".running-task.current .running-task-title").textContent'),'整理项目文档');
+  assert.equal(await read('document.querySelectorAll(".running-task .spin").length'),3);
+  assert.deepEqual(await read('[...document.querySelectorAll(".running-task")].map(el=>el.dataset.runId)'),['guests-run','report-run','review-run','docs-run','preview-run']);
+  assert.equal(await read('document.querySelector(".running-task.waiting .running-task-meta").textContent'),'客户档案');
+  assert.equal(await read('document.querySelector(".running-task.waiting .running-task-status").textContent'),'等你回答');
+  assert.match(await read('document.querySelector(".running-task.current .running-task-status").textContent'),/^01:\d\d$/);
+  assert.equal((await rpc('app.bootstrap')).last_conversation,docs.id);
+  await snap('running-tasks');
+  await snap('running-tasks-rail','.sidebar',0);
+  const taskKey=key=>read(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:${JSON.stringify(key)},bubbles:true,cancelable:true}))`);
+  await taskKey('ArrowDown');
+  assert.equal(await read('document.activeElement.closest(".running-task").dataset.runId'),'guests-run');
+  await taskClick('report','more');await until('!!document.querySelector(".running-task-menu")');
+  await snap('running-task-menu','.sidebar',0);
+  await taskKey('Escape');
+  await until('!document.querySelector(".running-task-menu") && document.activeElement.classList.contains("running-task-more")');
+  const size=window.getSize();
+  window.setSize(900,680);window.webContents.setZoomFactor(1.25);
+  await until('innerWidth<=721');
+  for(let i=0;i<5;i++)await read('document.querySelector(".sidebar-resizer").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft",bubbles:true}))');
+  await until('document.querySelector(".sidebar").offsetWidth===204');
+  assert.equal(await read('[...document.querySelectorAll(".running-task-open,.running-task-list")].every(el=>el.scrollWidth<=el.clientWidth+1)'),true);
+  await snap('running-tasks-narrow');
+  await rpc('settings.theme',{theme:'dark'});await until('document.documentElement.dataset.theme==="dark"');
+  await snap('running-tasks-dark-scaled');
+  await rpc('settings.theme',{theme:'light'});await until('document.documentElement.dataset.theme==="light"');
+  await read('document.querySelector(".sidebar-resizer").dispatchEvent(new KeyboardEvent("keydown",{key:"Home",bubbles:true}))');
+  window.webContents.setZoomFactor(1);window.setSize(...size);
+  await until('document.querySelector(".sidebar").offsetWidth===240');
+  await bell();await until('!document.querySelector(".running-tasks")');
+  assert.equal(await read('document.querySelector(".conversation-list").scrollTop'),scroll);
+  taskReadFailure=preview.id;
+  command('tasks');await until('!!document.querySelector(".running-task.retry")');
+  await until('document.querySelector(".running-task [role=alert]")?.textContent.includes("任务信息暂时无法读取")');
+  taskReadFailure=null;
+  await clickText('.running-task [role=alert] button','重试');
+  await until('!document.querySelector(".running-task [role=alert]")');
+  runtime(guests,{type:'interaction_finished',sequence:2,run_id:'guests-run',data:{request_id:'guests'}});
+  runtime(report,{type:'content',sequence:2,run_id:'report-run',delta:'已恢复输出'});
+  await until('document.querySelectorAll(".running-task .spin").length===5 && !document.querySelector(".navigation-tasks.waiting,.running-task-divider")');
+  // Once the host trims background history, an old read must not revive a resolved question or retry.
+  window.webContents.send('cowork:events',[guests,report].flatMap(chat=>Array.from({length:130},(_,index)=>({
+    event:'runtime',conversation_id:chat.id,data:{type:'step',run_id:runs.get(chat.id).id,sequence:3+index}
+  }))));
+  await delay(100);
+  assert.equal(await read('document.querySelectorAll(".running-task .spin").length'),5);
+  await taskClick('preview');await until('document.querySelector(".running-task.current")?.dataset.runId==="preview-run"');
+  assert.equal((await rpc('app.bootstrap')).last_conversation,preview.id);
+  await taskClick('docs');await until('document.querySelector(".running-task.current")?.dataset.runId==="docs-run"&&document.querySelector("[aria-label=消息输入]")?.value==="按这个结构继续完善快速开始部分。"');
+  const stopping={...runs.get(guests.id),status:'stopping',updated_at:Date.now()/1000};
+  runs.set(guests.id,stopping);
+  window.webContents.send('cowork:events',[{event:'run_stopping',conversation_id:guests.id,run:stopping}]);
+  await until('document.querySelector(".running-task.stopping .running-task-status")?.textContent==="正在停止"');
+  await taskClick('guests','more');await until('document.querySelector(".running-task-stop")?.disabled');
+  finish(guests);finish(preview);finish(docs);
+  await until('document.querySelectorAll(".running-task").length===2');
+  const stopReport=async()=>{await taskClick('report','more');await until('!!document.querySelector(".running-task-menu")');await clickText('.running-task-menu button','停止任务');};
+  stopFailure=true;await stopReport();await until('document.querySelector(".running-tasks [role=alert]")?.textContent.includes("停止未完成")');
+  assert.equal(await read('document.querySelectorAll(".running-task").length'),2);stopFailure=false;
+  await stopReport();await until('document.querySelectorAll(".running-task").length===1');
+  assert.deepEqual(stops,[{conversation_id:report.id,run_id:'report-run'}]);
+  assert.equal(await read('document.querySelector(".title-button").textContent'),'整理项目文档');
+  assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'按这个结构继续完善快速开始部分。');
+  await taskClick('review','more');await clickText('.running-task-menu button','任务详情');await until('!!document.querySelector(".task-workspace")');
+  assert.equal((await rpc('app.bootstrap')).last_conversation,review.id);
+  // Empty state is driven by the durable run update, not a local success flag.
+  finish(review);
+  await until('document.querySelector(".running-tasks")?.textContent.includes("暂无运行任务")');
+  await read('document.querySelector(".running-tasks header button").click()');
+  await until('document.querySelector(".conversation-list").checkVisibility()');
+  command('sidebar');await until('!document.querySelector(".sidebar")');
+  await bell();await until('!!document.querySelector(".running-tasks[role=dialog]")');
+  await read('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
+  await until('!document.querySelector(".running-tasks")&&document.activeElement.classList.contains("navigation-tasks")');
+  command('sidebar');await until('!!document.querySelector(".sidebar")');
 }
 
 async function checkUsagePersistence(report) {
@@ -2105,6 +2214,14 @@ async function run(){
   await checkSidebarWidth();
   await checkSidebar();
   await checkHomeProjectMenu();
+  const projects=await rpc('project.list');
+  async function projectChat(name,title) {
+    const chat=await rpc('conversation.create',{workspace_dir:projects.find(item=>item.name===name).path});
+    await rpc('conversation.rename',{conversation_id:chat.id,title});
+    return chat;
+  }
+  const guests=await projectChat('客户档案','核对参会名单');
+  const preview=await projectChat('cross-platform-cowork','验证预览功能');
   command('search');await until('!!document.querySelector(".global-search input")');
   await until('document.activeElement===document.querySelector(".global-search input")');
   await fill('.global-search input','整理项目文档');await until('document.querySelectorAll(".global-search-result").length===1');
@@ -2157,37 +2274,16 @@ async function run(){
   await read('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));');
   await until('!document.querySelector(".sidebar-context-menu")');
   await checkChatHeader();
-  const stamp=Date.now()/1000;
-  for(const [record,id,age] of [[review,'review-run',138],[report,'report-run',46]]){
-    const run={id,conversation_id:record.id,status:'running',created_at:stamp-age,updated_at:stamp};runs.set(record.id,run);
-    window.webContents.send('cowork:events',[{event:'run_started',conversation_id:record.id,run}]);
-  }
-  const question={type:'interaction_request',sequence:1,run_id:'review-run',data:{request_id:'question',run_id:'review-run'}};
-  snapshots.set(review.id,{events:[question]});taskReadRelease=review.id;
-  command('tasks');await until('document.querySelectorAll(".running-task").length===2');await wait(()=>typeof taskReadRelease==='function');
-  window.webContents.send('cowork:events',[{event:'runtime',conversation_id:review.id,data:{type:'interaction_finished',sequence:2,run_id:'review-run',data:{request_id:'question'}}}]);
-  taskReadRelease();taskReadRelease=null;await delay(120);
-  assert.equal(await read('document.querySelector(".running-task").textContent.includes("等待你的回答")'),false);
-  await snap('running-tasks');
-  stopFailure=true;await read('document.querySelectorAll(".running-task-stop")[1].click()');await until('document.querySelector(".running-tasks [role=alert]")?.textContent.includes("停止未完成")');
-  assert.equal(await read('document.querySelectorAll(".running-task").length'),2);stopFailure=false;
-  await read('document.querySelectorAll(".running-task-stop")[1].click()');await until('document.querySelectorAll(".running-task").length===1');
-  assert.deepEqual(stops,[{conversation_id:report.id,run_id:'report-run'}]);
-  assert.equal(await read('document.querySelector(".title-button").textContent'),'整理项目文档');
-  assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'按这个结构继续完善快速开始部分。');
-  await read('document.querySelectorAll(".running-task-actions button")[1].click()');await until('!!document.querySelector(".task-workspace")');
-  assert.equal((await rpc('app.bootstrap')).last_conversation,review.id);
-  // Empty state is driven by the durable run update, not a local success flag.
-  runs.set(review.id,{...runs.get(review.id),status:'completed',updated_at:Date.now()/1000});
-  window.webContents.send('cowork:events',[{event:'run_finished',conversation_id:review.id,run:runs.get(review.id)}]);
-  command('tasks');await until('document.querySelector(".running-tasks")?.textContent.includes("当前没有正在运行")');
-  await read('document.querySelector(".running-tasks header button").click()');
+  await checkRunningTasks({docs,review,report,guests,preview});
   // A real native webpage must park behind the global search, then resume.
   const localFile=await rpc('workspace.attach_data',{conversation_id:review.id,name:'navigation.html',base64:Buffer.from('<h1>Local navigation test</h1>').toString('base64')});
   const opened=await rpc('browser.open',{conversation_id:review.id,path:localFile.path});
   await until('Boolean([...document.querySelectorAll(".workspace-tab")].find(button=>button.textContent.includes("navigation")))');
   await read('[...document.querySelectorAll(".workspace-tab [role=tab]")].find(button=>button.textContent.includes("navigation")).click()');
   await wait(()=>browserHost?.visible?.id===opened.tab.id);
+  command('tasks');await until('!!document.querySelector(".sidebar .running-tasks")');
+  await delay(120);assert.equal(browserHost.visible?.id,opened.tab.id);
+  command('tasks');
   await read('document.querySelector(".sidebar-utilities > button").click()');
   await wait(()=>browserHost.visible===null);
   await read('document.querySelector(".account-menu button").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
@@ -2239,6 +2335,7 @@ async function run(){
   assert.equal(await read('(()=>{const r=document.querySelector(".usage-popover").getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;})()'),true);
   await snap('usage-dark-scaled');
   const usageSnapshot = snapshots.get(docs.id);
+  const stamp=Date.now()/1000;
   const usageRun = {id:'usage-layout-run',conversation_id:docs.id,status:'running',created_at:stamp,updated_at:stamp};
   const history = Array.from({length: 8}, (_, index) => messages.map(message => ({
     id: 'usage-history-' + index + '-' + message.id, role: message.role, content: message.content

@@ -73,6 +73,7 @@ export default function BuiltinWorkbench({embedded=false}:{embedded?:boolean}) {
     messages, questions, editor, registry,
   } = useWorkbench();
   const sidebarTools = useCallback((target: HTMLDivElement | null) => {host.set('navigation:sidebarTools', target);}, [host]);
+  const sidebarTasks = useCallback((target: HTMLDivElement | null) => {host.set('navigation:sidebarTasks', target);}, [host]);
   const [homeEditor] = useHostField('home:open', false);
   const [taskOverlay] = useHostField<unknown>('reusableTask:dialog', null);
   const [taskTransfer] = useHostField<unknown>('task:transfer', null);
@@ -330,7 +331,7 @@ const fileTools = editor && current && <>{editor.file.payload.untitled?<input cl
 
 return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`}>
     {!embedded && <ModelSetup/>}
-    {sidebar&&!embedded&&!creationOpen && <Sidebar teams={teams}
+    {sidebar&&!embedded&&!creationOpen && <Sidebar teams={teams} tasksRef={sidebarTasks}
       chooseApp={project=>apps.setDialog({kind:'project',project})}
       projectApp={project=>({
         defaultName:apps.defaultApp(project)?.name, linked:apps.linked(project).length>0,

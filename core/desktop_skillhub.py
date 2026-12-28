@@ -51,7 +51,7 @@ class DesktopSkillHub:
                     manager = self.s.state.skill_catalog.snapshot().manager
                     result = self.client.install(manager, slug, version, namespace=namespace, update_skill=current["name"] if current else None)
                     self.s.management.skill_change("updated" if current else "created", result["names"])
-                    return {**result, "installed": self.installed(), "message": "更新完成。" if current else "已安装，可在“我的能力”中开启。"}
+                    return {**result, "installed": self.installed(), "message": "更新完成。" if current else "已安装，可在“工具”中启用。"}
                 finally:
                     self.install_lock.release()
             return self.s.jobs.submit("安装技能 " + slug, install)

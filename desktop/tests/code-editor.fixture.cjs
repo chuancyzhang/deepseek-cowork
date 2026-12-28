@@ -140,8 +140,18 @@ async function run(){
   await read('document.querySelector("[title=收起工作区]").click()');
   await assert.rejects(rpc('settings.page',{page:'experiments'}),/设置页面不存在/);
   const setField=async(label,value)=>read(`(()=>{const el=document.querySelector('[aria-label="${label}"]');if(el instanceof HTMLInputElement)Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,${JSON.stringify(value)});else el.value=${JSON.stringify(value)};el.dispatchEvent(new Event(el instanceof HTMLInputElement?'input':'change',{bubbles:true}));})()`);
-  const openMedia=async()=>{await click('能力');await click('多媒体');await until('document.querySelector(".media-config-form")');};
+  const openMedia=async()=>{
+    await click('能力');
+    await until('document.querySelector("[aria-label=查看多媒体]")');
+    await read('document.querySelector("[aria-label=查看多媒体]").click()');
+    await until('document.querySelector(".media-config-form")');
+  };
   await openMedia();
+  await until('document.querySelector(".tool-files summary")');
+  await read('document.querySelector(".tool-files summary").click()');
+  await until('document.querySelector(".skill-file")?.value.includes("multimedia")');
+  assert.equal(await read('document.querySelector(".skill-file").readOnly'),true);
+  await read('document.querySelector(".tool-files summary").click()');
   assert.equal(await read('document.querySelectorAll(".media-model-select").length'),3);
   assert.equal(await read('document.querySelector(".multimedia-plugin").textContent.includes("音频")'),false);
   assert.equal(await read('document.querySelector(".media-config-actions .primary").disabled'),true);

@@ -17,6 +17,20 @@ class TestSkillAdapter(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
+    def test_yaml_header_keeps_text_and_rejects_duplicate_keys(self):
+        from core.skill_adapter import parse_skill_md_content
+        path = os.path.join(self.temp_dir, "SKILL.md")
+        with open(path, "w", encoding="utf-8") as stream:
+            stream.write('---\nname: on\ndescription: >-\n  Read:\n  weekly reports\n'
+                         'metadata:\n  version: "1.0"\n---\n# Report\n')
+        fields, body = parse_skill_md_content(path)
+        self.assertEqual(fields, {"name": "on", "description": "Read: weekly reports", "metadata": {"version": "1.0"}})
+        self.assertEqual(body, "# Report\n")
+        with open(path, "w", encoding="utf-8") as stream:
+            stream.write("---\nname: first\nname: second\n---\n")
+        with self.assertRaisesRegex(ValueError, "重复"):
+            parse_skill_md_content(path)
+
     def test_detects_standard_agent_skill_source_dir(self):
         source_dir = os.path.join(self.temp_dir, "agent-skill")
         os.makedirs(os.path.join(source_dir, "scripts"), exist_ok=True)

@@ -47,6 +47,7 @@ from core.skill_adapter import (
     adapt_skill_directory,
     discover_importable_skill_dirs,
     discover_skill_artifacts,
+    parse_skill_md_content,
 )
 from core.capabilities.tool_registry import (
     TOOL_SOURCE_CORE_BUILTIN,
@@ -472,8 +473,22 @@ class SkillManager:
 
     def _skill_identity(self, skill_path):
         md_path = os.path.join(skill_path, "SKILL.md")
-        meta, body = self._parse_skill_md_content(md_path) if os.path.exists(md_path) else ({}, "")
         spec = self._load_skill_json(skill_path)
+        issue = ""
+        if spec.get("source_format") == "agent_skill" and os.path.isfile(md_path):
+            try:
+                meta, body = parse_skill_md_content(md_path)
+            except (ValueError, OSError) as exc:
+                # Leave the source accessible for repair without running a broken skill.
+                issue = str(exc) if type(exc) is ValueError else "无法读取 SKILL.md，请检查文件和编码。"
+                print(f"[SkillManager] Invalid SKILL.md for {os.path.basename(skill_path)}: {issue}")
+                meta, body = {}, ""
+            if meta.get("description"):
+                spec["description"] = meta["description"]
+            if meta.get("display_name"):
+                spec["display_name"] = meta["display_name"]
+        else:
+            meta, body = self._parse_skill_md_content(md_path) if os.path.exists(md_path) else ({}, "")
         source_type = (
             spec.get("source_type")
             or spec.get("source_format")
@@ -491,6 +506,7 @@ class SkillManager:
             "spec": spec,
             "source_type": str(source_type or "").strip(),
             "default_enabled": default_enabled,
+            "issue": issue,
         }
 
     def _is_skill_enabled_for_path(self, skill_name, skill_path, identity=None):
@@ -505,6 +521,8 @@ class SkillManager:
         if self._skill_source_kind_for_path(skill_path) == TOOL_SOURCE_CORE_BUILTIN:
             return True
         identity = identity or self._skill_identity(skill_path)
+        if identity.get("issue"):
+            return False
         default_enabled = identity.get("default_enabled", True)
         if self.config_manager:
             return self.config_manager.is_skill_enabled(skill_name, default_enabled=default_enabled)
@@ -1364,100 +1382,9 @@ class SkillManager:
                 "source_kind": record.source_kind,
             }
 
-        lookup_schema = {
-            "type": "object",
-            "properties": {
-                "name": {
-                    "type": "string",
-                    "description": "Exact user-defined application variable name.",
-                }
-            },
-            "required": ["name"],
-        }
-        record = self.tool_registry.register(
-            "lookup_app_variable",
-            self._lookup_app_variable,
-            "Read one application variable by its exact name. A secret is returned only when the user explicitly allowed AI access.",
-            lookup_schema,
-            skill_name="builtin",
-            kind="builtin_app_variable",
-            search_hint="application variable global variable saved text setting lookup 全局变量 普通变量 查询",
-            read_only=True,
-            destructive=False,
-            allowed_modes=["execution"],
-            should_defer=False,
-            always_load=True,
-            runtime_binding={"type": "builtin_method"},
-            skill_refs=["builtin"],
-            source_kind=TOOL_SOURCE_CORE_BUILTIN,
-        )
-        if record:
-            self.tools["lookup_app_variable"] = self._lookup_app_variable
-            self.tool_records["lookup_app_variable"] = {
-                "name": record.name,
-                "description": record.description,
-                "kind": record.kind,
-                "parameters_schema": record.parameters_schema,
-                "aliases": list(record.aliases),
-                "search_hint": record.search_hint,
-                "read_only": record.read_only,
-                "destructive": record.destructive,
-                "allowed_modes": sorted(record.allowed_modes),
-                "should_defer": record.should_defer,
-                "always_load": record.always_load,
-                "runtime_binding": record.runtime_binding,
-                "skill_refs": list(record.skill_refs),
-                "source_kind": record.source_kind,
-            }
-
-    def _lookup_app_variable(self, name, _context=None):
-        context = _context if isinstance(_context, dict) else {}
-        run_context = context.get("run_context") if isinstance(context.get("run_context"), dict) else {}
-        if not run_context.get("app_variable_access") or context.get("is_subagent"):
-            return {
-                "status": "denied",
-                "message": "当前运行上下文不允许读取全局普通变量。",
-            }
-        exact_name = str(name or "").strip()
-        manager = self.config_manager
-        if manager is None or not hasattr(manager, "get_variable_store"):
-            return {"status": "unavailable", "message": "全局变量存储不可用。"}
-        if not exact_name:
-            return {"status": "error", "message": "必须提供准确的变量名称。"}
-        store = manager.get_variable_store()
-        try:
-            result = store.resolve_for_ai(exact_name)
-        except Exception as exc:
-            return {
-                "status": "error",
-                "name": exact_name,
-                "message": f"读取全局变量失败：{exc}",
-            }
-        if result.get("status") == "not_found":
-            return {
-                "status": "not_found",
-                "name": exact_name,
-                "message": "未找到该名称的全局变量；不会返回其他变量列表。",
-            }
-        if result.get("status") == "restricted":
-            return {
-                "status": "restricted",
-                "name": exact_name,
-                "message": "该凭据未允许 AI 读取；如确需使用，请在“变量与凭据”中显式授权。",
-            }
-        return {
-            "status": "ok",
-            "name": result.get("name") or exact_name,
-            "kind": result.get("kind") or "text",
-            "value": result.get("value"),
-            "message": "该变量值已发送给当前模型，并进入当前 Tool 结果和会话历史。",
-        }
-
     def _tool_search(self, query, limit=8, include_loaded=False, _context=None):
         context = _context if isinstance(_context, dict) else {}
         run_context = dict(context.get("run_context")) if isinstance(context.get("run_context"), dict) else {}
-        if context.get("is_subagent"):
-            run_context["app_variable_access"] = False
         run_mode = run_context.get("mode")
         discovered = context.get("discovered_tool_names")
         if discovered is None:
@@ -1699,7 +1626,7 @@ class SkillManager:
             return {str(key): self._render_mcp_preset_value(item, env_values) for key, item in value.items()}
         return value
 
-    def build_skill_mcp_server_configs(self, skill_name):
+    def build_skill_mcp_server_configs(self, skill_name, *, prepare_dependencies=True):
         record = self._record_for_skill_name(skill_name)
         if not record:
             return {"ok": False, "error": f"Skill '{skill_name}' not found.", "servers": []}
@@ -1736,11 +1663,12 @@ class SkillManager:
                         "error": f"MCP preset '{rendered.get('id')}' must declare exactly one module or entrypoint.",
                         "servers": [],
                     }
-                dependency_status = (self.ensure_skill_dependencies_ready(skill_name)
-                                     if self.dependency_coordinator is not None else
-                                     self._prepare_skill_dependencies(skill_name, record.get("path") or ""))
-                if not dependency_status.get("ok"):
-                    return {"ok": False, "error": dependency_status.get("message") or "Skill dependencies are not ready.", "servers": []}
+                if prepare_dependencies:
+                    dependency_status = (self.ensure_skill_dependencies_ready(skill_name)
+                                         if self.dependency_coordinator is not None else
+                                         self._prepare_skill_dependencies(skill_name, record.get("path") or ""))
+                    if not dependency_status.get("ok"):
+                        return {"ok": False, "error": dependency_status.get("message") or "Skill dependencies are not ready.", "servers": []}
                 command = get_runtime_executable("python")
                 if not command:
                     return {"ok": False, "error": "Cowork sandbox Python runtime is unavailable.", "servers": []}
@@ -2075,6 +2003,25 @@ class SkillManager:
             self.skill_prompts_full[skill_name] = record["prompt"]
             self.skill_records[skill_name] = record
             self.skill_to_tools.setdefault(skill_name, list(tool_refs))
+
+    def selected_mcp(self, run_context):
+        """Return only explicitly bound endpoints, never siblings or an entire plugin."""
+        return [name for name in normalize_selected_skill_names(run_context.get("selected_skill_names"))
+                if (self.skill_records.get(name) or {}).get("mcp_server")]
+
+    def prepare_selected_mcp(self, run_context):
+        for name in self.selected_mcp(run_context):
+            record = self.skill_records[name]
+            server = record["mcp_server"]
+            label = server.get("name") or name
+            if not self._is_skill_allowed_by_scope(name, run_context):
+                raise ValueError(f"当前对话没有使用「{label}」的权限。")
+            if not server.get("enabled", True) or name not in self.loaded_skills_meta:
+                raise ValueError(f"「{label}」已停用，请重新启用或从对话移除。")
+            if not self._ensure_mcp_tools_for_skill(name):
+                raise ValueError(f"无法读取「{label}」的工具列表，请在「管理连接」测试连接后重试。")
+            if not self.skill_records[name].get("tool_refs"):
+                raise ValueError(f"「{label}」没有可用工具，请核对服务权限后重试。")
 
     def _ensure_mcp_tools_for_skill(self, skill_name):
         record = self.skill_records.get(str(skill_name or "").strip())
@@ -2459,6 +2406,7 @@ class SkillManager:
         if not skill_path:
             return {"ok": False, "error": f"Skill '{skill_name}' not found.", "files": [], "editable": False}
         files = []
+        generated = self._load_skill_json(skill_path).get("generated_from_markdown") is True
         for root, dirs, filenames in os.walk(skill_path):
             dirs[:] = [name for name in dirs if name not in EXCLUDED_DIRS and not name.startswith(".")]
             rel_root = os.path.relpath(root, skill_path)
@@ -2466,7 +2414,8 @@ class SkillManager:
                 if filename == ".DS_Store":
                     continue
                 rel_path = filename if rel_root == "." else os.path.join(rel_root, filename)
-                files.append(rel_path.replace("\\", "/"))
+                if not (generated and rel_path == "skill.json"):
+                    files.append(rel_path.replace("\\", "/"))
         files.sort(key=lambda item: (0 if item in {"SKILL.md", "skill.json", "impl.py"} else 1, item.lower()))
         return {"ok": True, "error": "", "files": files, "editable": self.is_skill_editable(skill_name)}
 
@@ -2488,6 +2437,9 @@ class SkillManager:
         _root, path, error = self._resolve_skill_file_path(skill_name, relative_path, require_writable=True)
         if error:
             return {"ok": False, "error": error}
+        if (os.path.normcase(path) == os.path.normcase(os.path.join(_root, "skill.json"))
+                and self._load_skill_json(_root).get("generated_from_markdown") is True):
+            return {"ok": False, "error": "请直接编辑 SKILL.md。"}
         original = None
         existed = os.path.isfile(path)
         temp_path = ""
@@ -2560,6 +2512,15 @@ class SkillManager:
                     spec = payload
             except Exception as e:
                 issues.append(f"skill.json is invalid: {e}")
+        if spec.get("source_format") == "agent_skill" and os.path.isfile(md_path):
+            try:
+                meta, _ = parse_skill_md_content(md_path)
+                if meta.get("name") != skill_name:
+                    issues.append("请保留技能标识 name，使用 display_name 修改显示名称。")
+                if not str(meta.get("description", "")).strip():
+                    issues.append("请填写 description。")
+            except (OSError, ValueError) as exc:
+                issues.append(str(exc))
         impl_path = os.path.join(skill_path, "impl.py")
         if os.path.isfile(impl_path):
             try:
@@ -2601,7 +2562,7 @@ class SkillManager:
                 pass
         skill_md_path = os.path.join(source_path, "SKILL.md")
         if os.path.isfile(skill_md_path):
-            meta, _body = self._parse_skill_md_content(skill_md_path)
+            meta, _body = parse_skill_md_content(skill_md_path)
             skill_name = str(meta.get("name") or "").strip()
             if skill_name:
                 return skill_name
@@ -2774,11 +2735,12 @@ class SkillManager:
 
     def _write_skill_archive_entries(self, archive, skill_path, archive_root=None):
         archive_root = archive_root or os.path.basename(os.path.normpath(skill_path))
+        generated = self._load_skill_json(skill_path).get("generated_from_markdown") is True
         for root, dirs, filenames in os.walk(skill_path):
             dirs[:] = [name for name in dirs if name not in EXCLUDED_DIRS]
             rel_root = os.path.relpath(root, skill_path)
             for filename in filenames:
-                if filename in {".DS_Store", ".skillhub.json"}:
+                if filename in {".DS_Store", ".skillhub.json"} or (generated and rel_root == "." and filename == "skill.json"):
                     continue
                 source_file = os.path.join(root, filename)
                 if rel_root == ".":
@@ -2924,6 +2886,7 @@ class SkillManager:
         self._scan_dist_dirs()
         sources = catalog_sources or {}
         inventory = {}
+        invalid = {}
         for skills_dir in self._skill_roots_in_load_order():
             if not os.path.exists(skills_dir):
                 continue
@@ -2934,6 +2897,8 @@ class SkillManager:
                 if not self._is_skill_directory(path):
                     continue
                 identity = sources.get(path) or self._skill_identity(path)
+                if identity.get("issue"):
+                    invalid[name] = identity["issue"]
                 record = self.skill_records.get(name) or self._load_skill_record(name, path, identity, display_only=True)
                 enabled = self._is_skill_enabled_for_path(name, path, identity)
                 if name == "browser-automation":
@@ -2989,6 +2954,9 @@ class SkillManager:
                 if issue:
                     info.update(enabled=False, platform_unavailable=issue)
                 info["config_fields"] = copy.deepcopy(spec.get("config_fields") or [])
+            if skill_name in invalid:
+                info.update(issue=invalid[skill_name], enabled=False)
+                info["config_status"].update(complete=False)
             all_skills.append(info)
         return all_skills
 
@@ -3394,8 +3362,6 @@ class SkillManager:
 
     def _is_tool_allowed_by_skill_scope(self, tool_name, run_context):
         resolved_name = self.tool_registry.resolve_name(tool_name) or str(tool_name or "").strip()
-        if resolved_name == "lookup_app_variable":
-            return bool((run_context or {}).get("app_variable_access"))
         if resolved_name in {"history_search", "history_read"}:
             return bool(((run_context or {}).get("desktop_long_context") or {}).get("enabled"))
         allowed_skill_names = self._allowed_skill_names(run_context)

@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {ArrowLeft, ArrowRight, Check, ChevronDown, LoaderCircle} from 'lucide-react';
 import {ErrorState, Field, useFormDraft} from '../../Management';
 import {rpc} from '../../managementApi';
@@ -25,7 +25,7 @@ type MediaConfig = {
   options: Record<Kind, Binding[]>;
   binding_status: Partial<Record<Kind, {valid?: boolean; message?: string}>>;
 };
-type Props = {onDirty:(value:boolean)=>void;back:()=>void;returnToChat:()=>void;saved:()=>Promise<void>;
+type Props = {actions:ReactNode;onDirty:(value:boolean)=>void;back:()=>void;returnToChat:()=>void;saved:()=>Promise<void>;
   confirm:(title:string,detail:string,choices:string[])=>Promise<number>};
 const identity = (binding: Binding) => JSON.stringify([binding.channel_id,binding.model,binding.adapter]);
 const baseline = (data: MediaConfig): Draft => ({bindings:data.bindings, services:[], apiKeys:{}, addition:null});
@@ -44,7 +44,7 @@ export default function Multimedia(props: Props) {
     : <p role="status"><LoaderCircle className="spin" size={16}/>正在读取多媒体配置…</p>}</div>;
 }
 
-function MediaForm({data,loaded,onDirty,confirm,back,returnToChat,saved}: Props & {data: MediaConfig; loaded:(value:MediaConfig)=>void}) {
+function MediaForm({data,loaded,actions,onDirty,confirm,back,returnToChat,saved}: Props & {data: MediaConfig; loaded:(value:MediaConfig)=>void}) {
   const form = useFormDraft('skill:multimedia:models', baseline(data), onDirty, ['apiKeys']);
   const draft = form.value as Draft;
   const [busy,setBusy] = useState(false), [failure,setFailure] = useState(''), [issues,setIssues] = useState<Issues>({});
@@ -127,7 +127,7 @@ function MediaForm({data,loaded,onDirty,confirm,back,returnToChat,saved}: Props 
   }
 
   async function leave(action:()=>void) {
-    if (!busy && (!form.dirty || await confirm('保留未保存的编辑？','草稿会保留在本机，下次进入可以继续。只有点击保存才会修改配置。',['继续编辑','保留草稿并离开']) === 1)) action();
+    if (!busy && (!form.dirty || await confirm('保留未保存的编辑？','普通字段会保留，未保存的 API Key 需重新填写。',['继续编辑','保留草稿并离开']) === 1)) action();
   }
   async function save() {
     if (busy || addition) return;
@@ -172,7 +172,7 @@ function MediaForm({data,loaded,onDirty,confirm,back,returnToChat,saved}: Props 
   const saveLabel = data.enabled ? (hasBinding ? '保存配置' : '保存并停用')
     : hasBinding || emptyDisabled ? '保存并启用' : '保存配置';
   return <>
-    <header className="item-editor-heading"><button className="icon-button" title="返回技能" disabled={busy} onClick={()=>void leave(back)}><ArrowLeft size={18}/></button><h2>多媒体</h2></header>
+    <header className="item-editor-heading"><button className="icon-button" title="返回工具" aria-label="返回工具" disabled={busy} onClick={()=>void leave(back)}><ArrowLeft size={18}/></button><h2>多媒体</h2>{actions}</header>
     <form className="detail-form media-config-form" onSubmit={event=>{event.preventDefault();void save();}}>
       {groups.map(group => <section className="media-model-group" key={group.name}><h3>{group.name}</h3><div>{group.rows.map(([kind,label]) => {
         const binding = draft.bindings[kind], editing = addition?.kind === kind;

@@ -199,7 +199,7 @@ class PlatformTests(unittest.TestCase):
             return {"id": item["id"], "kind": item["kind"], "version": version or item["version"]}
 
         self.assertEqual(self.client.get(admin_path, headers=alice_header).status_code, 403)
-        skill = create("skill", "经营分析", {"instructions": "按月汇总销售。",
+        skill = create("skill", "经营分析", {"instructions": "按月汇总销售。", "policy": "required",
                        "files": {"references/input.md": "首行是标题。", "scripts/report.py": "total = sum([1, 2])"}})
         expert = create("expert", "经营顾问", {"instructions": "生成经营报告。", "skill_ids": [skill["id"]]})
         change(expert, "test", status=400)
@@ -211,6 +211,8 @@ class PlatformTests(unittest.TestCase):
         expert = change(expert, "grant", all_members=True, member_ids=[])
         self.assertEqual({item["name"] for item in self.client.get(catalog_path, headers=alice_header).json()["items"]},
                          {"经营分析", "经营顾问"})
+        published = self.client.get(catalog_path, headers=alice_header).json()["items"]
+        self.assertEqual(next(row for row in published if row["id"] == skill["id"])["policy"], "required")
         bob_items = self.client.get(catalog_path, headers=bob_header).json()["items"]
         self.assertEqual([item["id"] for item in bob_items], [expert["id"]])
         self.assertFalse(bob_items[0]["available"])

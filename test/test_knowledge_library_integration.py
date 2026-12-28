@@ -91,8 +91,9 @@ class KnowledgeIntegrationTests(unittest.TestCase):
         store.upsert("LEXIANG_TOKEN", "secret", "private-token")
         store.upsert("TENCENT_DOCS_OUTPUT_FOLDER", "text", "reports")
         manager.config_manager = SimpleNamespace(get_variable_store=lambda: store)
-        self.assertEqual(manager._lookup_app_variable("LEXIANG_TOKEN", {"run_context": context})["status"], "restricted")
-        self.assertEqual(manager._lookup_app_variable("TENCENT_DOCS_OUTPUT_FOLDER", {"run_context": context})["value"], "reports")
+        self.assertNotIn("lookup_app_variable", manager.tools)
+        self.assertIsNone(store.get_text_exact("LEXIANG_TOKEN"))
+        self.assertEqual(store.get_text_exact("TENCENT_DOCS_OUTPUT_FOLDER"), "reports")
 
     def mcp_manager(self, source, *, server_id="custom-docs", enabled=True):
         manager = self.manager()

@@ -4,7 +4,7 @@ import {WindowRow, LongText} from './HistoryWindow';
 import {MarkdownBlocks,plainFence} from './markdownBlocks';
 import ReactMarkdown, {type Components, type UrlTransform} from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Blocks, Star, FileOutput, Presentation, FileSpreadsheet, BookOpen, Check, ChevronDown, ChevronUp, ChevronRight, CircleHelp, Copy, ExternalLink, FileText, GitBranch, PanelRightOpen, Image as ImageIcon, Link, LoaderCircle, MessageSquare, MoreHorizontal, Pencil, Puzzle, RefreshCw, Sparkles, Trash2, Users, Wrench } from 'lucide-react';
+import { Blocks, Star, FileOutput, Presentation, FileSpreadsheet, BookOpen, Check, ChevronDown, ChevronUp, ChevronRight, CircleHelp, Copy, ExternalLink, FileText, GitBranch, PanelRightOpen, Image as ImageIcon, LoaderCircle, MessageSquare, MoreHorizontal, Pencil, RefreshCw, Sparkles, Trash2, Users, Wrench } from 'lucide-react';
 import {agentRecords, agentTools} from './subagents';
 import type { FileReference, Message, TurnFile } from './types';
 import {FileSummary} from './WorkspaceChanges';
@@ -270,7 +270,7 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, a
     {media.length > 0 && <div className="message-media">{media.map(file => <MediaResult key={file.path} file={file} cid={cid} onFile={onFile}/>)}</div>}
     {(references.length > 0 || context.skills?.length > 0 || context.knowledge?.length > 0) && <div className="message-contexts" aria-label="发送时选中的上下文">
       {references.map((ref: any) => <span className="context-chip conversation-chip" key={ref.id || ref.session_id} title={'对话快照：' + ref.title}><MessageSquare size={13}/><span>对话 {ref.title}</span></span>)}
-      {context.skills?.map((name: string) => <span className="context-chip skill-chip" key={name} title={name}>{name.startsWith('mcp-server-') ? <Link size={13}/> : <Puzzle size={13}/>}<span>{name.startsWith('mcp-server-') ? '连接器' : '技能'} {name}</span></span>)}
+      {context.skills?.map((name: string) => <span className="context-chip skill-chip" key={name} title={name}><Wrench size={13}/><span>工具 {name}</span></span>)}
       {context.knowledge?.map((ref: any, index: number) => <span className="context-chip knowledge-chip" key={index} title={ref.title}><BookOpen size={13}/><span>资料 {ref.title}</span></span>)}
     </div>}
     {!answerOnly && !!message.reasoning_content && <Disclosure stateKey={cid + ':' + message.id} kind="thinking" title={<><Sparkles size={13}/>深度思考</>}><div className="markdown" data-reading-key={'thinking:'+message.id}><Markdown text={message.reasoning_content} streaming={message.live} onFile={onFile} cid={cid}/></div></Disclosure>}

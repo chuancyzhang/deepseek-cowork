@@ -38,7 +38,7 @@ def _local_skill(skill, manager, context, origin=None):
     run_context = context.get("run_context") or {}
     discovery = None
     if not enabled:
-        state, message = "disabled", "已安装但未开启，请在 AI 能力商城 → 我的能力中开启。"
+        state, message = "disabled", "已安装，可在“能力 → 工具”中启用。"
     elif not manager._is_skill_allowed_by_scope(name, run_context):
         state, message = "out_of_scope", "已安装，但不在当前会话允许的能力范围内。"
     elif not record:
@@ -181,7 +181,7 @@ def get_skillhub_skill(slug, namespace, _context=None):
             "owner": (data.get("owner") or {}).get("handle") or "",
             "url": skill_url(slug, namespace),
             **installation,
-            "install_path": "AI 能力商城 → SkillHub → 搜索此 slug → 查看详情并安装；再到我的能力开启和配置。",
+            "install_path": "能力 → 工具 → 添加 → 浏览 SkillHub，搜索此 slug，查看详情并安装，再回到工具页配置和启用。",
         }
     except Exception as exc:
         return _error(exc, context, "detail", phase)

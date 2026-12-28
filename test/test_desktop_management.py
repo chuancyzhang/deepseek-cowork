@@ -9,6 +9,61 @@ import uuid
 from test_desktop_service import ServiceClient, QA_ROOT
 
 
+def test_tool_connection_owns_its_services_and_keeps_credentials_private(tmp_path):
+    client = ServiceClient(tmp_path)
+    token = "fixture-" + uuid.uuid4().hex
+    tool = "tencent-docs"
+    try:
+        call = client.call
+        with pytest.raises(RuntimeError, match="连接配置"):
+            call("skills.enable", name=tool, enabled=True)
+        with pytest.raises(RuntimeError, match="请填写"):
+            call("skills.configure", name=tool, values={"token": ""}, enable=True)
+        call("skills.configure", name=tool, values={"token": token}, enable=True)
+        detail = call("skills.get", name=tool)
+        owned = {item["id"] for item in detail["managed"]}
+        assert detail["enabled"] and len(owned) == 5
+        assert "token" in detail["configured_fields"] and "token" not in detail["values"]
+        inventory = call("skills.inventory", tools=True)
+        assert sum(item.get("name") == tool for item in inventory) == 1
+        assert not any(item.get("id") in owned for item in inventory)
+        picker = call("skills.list", picker=True)
+        assert any(item["name"] == tool and item["enabled"] for item in picker)
+        assert not any(item["name"].startswith("mcp-server-") for item in picker)
+        child = next(iter(owned))
+        for method, payload in [("enable", dict(id=child, enabled=False)), ("delete", dict(id=child)),
+                                ("save", dict(value={"id": child, "name": "冒名", "command": "unused"}))]:
+            with pytest.raises(RuntimeError, match="对应工具"):
+                call("mcp." + method, **payload)
+        call("skills.enable", name=tool, enabled=False)
+        endpoint = {"name": "独立服务", "url": "https://tools.example.test/mcp", "enabled": False}
+        call("mcp.save", value={**endpoint, "headers": {"Authorization": token}})
+        servers = call("mcp.list")
+        assert not any(item["enabled"] for item in servers if item["id"] in owned)
+        assert token not in json.dumps([detail, inventory, servers, picker])
+        config = Path(call("settings.get")["data_dir"]) / "config.json"
+        assert token not in config.read_text(encoding="utf-8")
+        client.close()
+        client = ServiceClient(tmp_path)
+        call = client.call
+        assert not call("skills.get", name=tool)["enabled"]
+        call("skills.enable", name=tool, enabled=True)
+        services = call("mcp.list")
+        assert {item["id"] for item in services if item["enabled"]} >= owned
+        endpoint["id"] = next(item["id"] for item in services if item["name"] == endpoint["name"])
+        with pytest.raises(RuntimeError, match="重新填写"):
+            call("mcp.save", value={**endpoint, "url": "https://other.example.test/mcp"})
+        call("mcp.save", value=endpoint)
+        remote = next(item for item in call("mcp.list") if item["name"] == endpoint["name"])
+        assert remote["protected_fields"] == ["headers"] and not remote.get("headers")
+        call("skills.configure", name=tool, disconnect=True)
+        assert not call("skills.get", name=tool)["configured_fields"]
+        assert not any(item["id"] in owned for item in call("mcp.list"))
+        assert token not in config.read_text(encoding="utf-8")
+    finally:
+        client.close()
+
+
 class ManagementTests(unittest.TestCase):
     def test_external_file_preview_preserves_creation_and_session_boundaries(self):
         c = self.client

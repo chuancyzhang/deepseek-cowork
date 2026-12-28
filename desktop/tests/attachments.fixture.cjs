@@ -85,17 +85,17 @@ app.whenReady().then(async()=>{
   assert.equal(input.attachments.length,3);imagePath=input.attachments[0].path;
   for(const name of ['image-review','summary-writing'])await read(`window.cowork.call('skills.enable',{name:${JSON.stringify(name)},enabled:true})`);
   await read(`window.cowork.call('conversation.preferences',{conversation_id:${JSON.stringify(id)},value:{selected_skill_names:['image-review']}})`);
-  await until("!!document.querySelector('[aria-label=\"选择技能 image-review\"]')");
-  await read("document.querySelector('[aria-label=\"选择技能 image-review\"]').click()");
-  await until("document.querySelector('.composer-submenu strong')?.textContent==='技能'&&!!document.querySelector('.picker-row[aria-pressed=\"true\"]')");
+  await until("!!document.querySelector('[aria-label=\"选择工具 Image Review\"]')");
+  await read("document.querySelector('[aria-label=\"选择工具 Image Review\"]').click()");
+  await until("document.querySelector('.composer-submenu strong')?.textContent==='工具'&&!!document.querySelector('.picker-row[aria-pressed=\"true\"]')");
   assert.equal(await read("document.querySelector('.picker-row[aria-pressed=\"true\"]').textContent"),'Image Review');
   await read("[...document.querySelectorAll('.composer-submenu .picker-row')].find(e=>e.textContent==='Summary Writing').click()");
   await until("document.querySelectorAll('.composer .skill-chip').length===2");
   if(process.env.COWORK_ATTACHMENT_SCREENSHOTS){await fs.mkdir(process.env.COWORK_ATTACHMENT_SCREENSHOTS,{recursive:true});await fs.writeFile(path.join(process.env.COWORK_ATTACHMENT_SCREENSHOTS,'skills-picker.png'),(await window.webContents.capturePage()).toPNG());}
   await read("[...document.querySelectorAll('.composer-submenu .picker-row')].find(e=>e.textContent==='Image Review').click()");
-  await until("document.querySelectorAll('.composer .skill-chip').length===1&&!!document.querySelector('[aria-label=\"选择技能 summary-writing\"]')");
-  await until("document.querySelector('[aria-label=\"移除能力 summary-writing\"]')?.disabled===false");
-  await read("document.querySelector('[aria-label=\"移除能力 summary-writing\"]').click();document.querySelector('textarea[aria-label=\"消息输入\"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+  await until("document.querySelectorAll('.composer .skill-chip').length===1&&!!document.querySelector('[aria-label=\"选择工具 Summary Writing\"]')");
+  await until("document.querySelector('[aria-label=\"移除能力 Summary Writing\"]')?.disabled===false");
+  await read("document.querySelector('[aria-label=\"移除能力 Summary Writing\"]').click();document.querySelector('textarea[aria-label=\"消息输入\"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
   await until("document.querySelectorAll('.composer .skill-chip').length===0");
   assert.equal(await read("document.querySelectorAll('.composer .image-attachment').length"),3,'changing skills preserves attachments');
   await read("document.querySelector('textarea[aria-label=\"消息输入\"]').focus()");

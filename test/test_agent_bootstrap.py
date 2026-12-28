@@ -471,6 +471,21 @@ class TestAgentBootstrap(unittest.TestCase):
             for message in result["generated_messages"]
         ))
 
+    def test_explicit_mcp_bypasses_the_minimal_first_turn(self):
+        ready = []
+        def configure(worker):
+            worker.skill_manager.selected_mcp = lambda ctx: ctx["selected_skill_names"]
+            worker.skill_manager.prepare_selected_mcp = lambda ctx: ready.extend(ctx["selected_skill_names"])
+
+        requests, result, _, _, shell_calls, _ = self.run_worker(
+            [[{"type": "content", "content": "done"}]], context={"selected_skill_names": ["mcp-server-demo"]},
+            on_worker_ready=configure)
+        self.assertNotIn("error", result)
+        self.assertEqual(ready, ["mcp-server-demo"])
+        self.assertEqual(shell_calls, 0)
+        self.assertEqual(requests[0]["messages"][0]["content"], "NORMAL COWORK")
+        self.assertIn("read_file", [tool["function"]["name"] for tool in requests[0]["tools"]])
+
     def test_responses_desktop_text_with_selected_skills_restores_full_context(self):
         args = '{"command":"Get-ChildItem"}'
         first_replay = [

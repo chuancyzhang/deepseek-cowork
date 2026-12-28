@@ -16,7 +16,7 @@ class BootstrapSession:
         self.handoff_requested = False
 
     @classmethod
-    def create(cls, config_manager, run_context, messages, workspace_dir, is_subagent=False):
+    def create(cls, config_manager, run_context, messages, workspace_dir, is_subagent=False, *, selected_mcp=False):
         session = cls()
         try:
             profile = run_context.get("selected_model_profile")
@@ -33,13 +33,14 @@ class BootstrapSession:
             if session.plugin is None:
                 return session
             # Attachments stay in the original user messages through bootstrap and handoff.
-            # Selected skills and a connected (unscoped) knowledge library are
-            # restored after bootstrap; they are not evidence of a dedicated workflow.
+            # An explicitly selected MCP must be callable on the first request.
+            # Other selections and unscoped library context remain available on handoff.
             knowledge = run_context.get("knowledge_context") or {}
             if not messages or any(message.get("role") != "user" for message in messages):
                 session.reason = "existing_conversation"
             elif (
                 is_subagent
+                or selected_mcp
                 or run_context.get("mode") != "execution"
                 or any(run_context.get(key) for key in (
                     "allowed_skill_names", "agent_profile_id", "agent_system_prompt",

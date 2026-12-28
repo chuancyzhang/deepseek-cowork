@@ -195,9 +195,7 @@ class VariableStore:
             ids.add(identifier)
             names.add(name.casefold())
             normalized_item = copy.deepcopy(item)
-            normalized_item["allow_ai_read"] = (
-                True if kind == VARIABLE_KIND_TEXT else bool(item.get("allow_ai_read", False))
-            )
+            normalized_item["allow_ai_read"] = kind == VARIABLE_KIND_TEXT
             normalized.append(normalized_item)
         return {
             "version": VARIABLE_STORE_VERSION,
@@ -287,7 +285,7 @@ class VariableStore:
             logger.info("variable_store.restore.finish revision=%s", snapshot["revision"])
             return len(snapshot["entries"])
 
-    def _protect(self, value):
+    def protect_value(self, value):
         protector = self._get_protector()
         try:
             raw = protector.protect(value.encode("utf-8"))
@@ -295,7 +293,7 @@ class VariableStore:
             raise VariableStoreError(str(exc)) from exc
         return getattr(protector, "prefix", DPAPI_PREFIX) + base64.b64encode(raw).decode("ascii")
 
-    def _unprotect(self, payload):
+    def unprotect_value(self, payload):
         encoded = str(payload or "")
         protector = self._get_protector()
         prefix = getattr(protector, "prefix", DPAPI_PREFIX)
@@ -365,44 +363,6 @@ class VariableStore:
                 return None
             return str(entry.get("value") or "")
 
-    def resolve_for_ai(self, name):
-        with self._lock:
-            entry = self._find_by_name(name)
-            if entry is None:
-                return {"status": "not_found", "name": str(name or "").strip()}
-            variable_id = entry["id"]
-            kind = entry["kind"]
-            if not entry["allow_ai_read"]:
-                logger.info(
-                    "variable_store.ai_read.denied variable_id=%s kind=%s reason=restricted",
-                    variable_id,
-                    kind,
-                )
-                return {
-                    "status": "restricted",
-                    "id": variable_id,
-                    "name": entry["name"],
-                    "kind": kind,
-                }
-            logger.info("variable_store.ai_read.start variable_id=%s kind=%s", variable_id, kind)
-            try:
-                value = (
-                    self._unprotect(entry.get("protected_value"))
-                    if kind == VARIABLE_KIND_SECRET
-                    else str(entry.get("value") or "")
-                )
-            except Exception:
-                logger.exception("variable_store.ai_read.error variable_id=%s kind=%s", variable_id, kind)
-                raise
-            logger.info("variable_store.ai_read.finish variable_id=%s kind=%s", variable_id, kind)
-            return {
-                "status": "ok",
-                "id": variable_id,
-                "name": entry["name"],
-                "kind": kind,
-                "value": value,
-            }
-
     def get_text_by_id(self, variable_id):
         with self._lock:
             entry = self._find_by_id(variable_id)
@@ -465,10 +425,10 @@ class VariableStore:
                 current["allow_ai_read"] = True
                 current.pop("protected_value", None)
             else:
-                current["allow_ai_read"] = bool(allow_ai_read)
+                current["allow_ai_read"] = False
                 if normalized_value is not None:
                     try:
-                        current["protected_value"] = self._protect(normalized_value)
+                        current["protected_value"] = self.protect_value(normalized_value)
                         current.pop("value", None)
                     except Exception:
                         logger.exception("variable_store.save.error variable_id=%s stage=encrypt", current["id"])

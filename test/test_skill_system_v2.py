@@ -740,6 +740,34 @@ print('saved')
         self.assertEqual(sm.call_tool("echo", {"message": "hello"}, context={"execution_authorization": self.authorization}), "ECHO:hello")
         self.assertEqual(sm.get_skill_of_tool("echo"), "echo-tools")
 
+    def test_selected_mcp_is_loaded_once_in_allowed_run_only(self):
+        manager = self._build_manager()
+        for name in ("chosen", "unrelated", "disabled"):
+            server = {"id": name, "name": name, "command": "unused", "enabled": name != "disabled"}
+            manager._remember_run_skill(manager._build_mcp_skill_record("mcp-server-" + name, server, [], {"ok": True}))
+        selected = "mcp-server-chosen"
+        ctx = {"mode": "execution", "selected_skill_names": [selected]}
+        tools = {"ok": True, "tools": [{"name": "receipt", "input_schema": {"type": "object"}}]}
+        with patch("core.skill_manager.mcp_package_available", return_value=True), patch(
+            "core.skill_manager.list_mcp_server_tools", return_value=tools
+        ) as fetch:
+            worker = manager.clone_for_runtime()
+            with self.assertRaisesRegex(ValueError, "权限"):
+                worker.prepare_selected_mcp({**ctx, "allowed_skill_names": ["other"]})
+            with self.assertRaisesRegex(ValueError, "停用"):
+                worker.prepare_selected_mcp({"selected_skill_names": ["mcp-server-disabled"]})
+            fetch.assert_not_called()
+            worker.prepare_selected_mcp(ctx)
+            worker.prepare_selected_mcp(ctx)
+            self.assertEqual(fetch.call_count, 1)
+            self.assertEqual(fetch.call_args.args[0]["id"], "chosen")
+            self.assertTrue(worker.get_tools_for_skill(selected))
+            self.assertFalse(worker.get_tools_for_skill("mcp-server-unrelated"))
+            self.assertFalse(manager.get_tools_for_skill(selected))
+            fetch.return_value = {"ok": False, "error": "private diagnostic"}
+            with self.assertRaisesRegex(ValueError, "管理连接"):
+                manager.clone_for_runtime().prepare_selected_mcp(ctx)
+
     def test_mcp_tools_are_discovered_on_demand_when_loading_is_deferred(self):
         class ConfigStub:
             def is_skill_enabled(self, _skill_name, default_enabled=True):
@@ -1515,6 +1543,36 @@ print('saved')
                 for event in diagnostic_events
             )
         )
+
+    def test_broken_header_only_disables_its_skill_and_can_be_repaired(self):
+        source = os.path.join(self.temp_dir, "weekly-report")
+        os.makedirs(source)
+        good = "---\nname: weekly-report\ndescription: >-\n  Weekly\n  report\n---\nSummarize changes.\n"
+        with open(os.path.join(source, "SKILL.md"), "w", encoding="utf-8") as stream:
+            stream.write(good)
+        sm = self._build_manager()
+        self.assertTrue(sm.import_skill(source)[0])
+        name = "weekly-report"
+        bad = good.replace("name:", "name: other\nname:")
+        with open(os.path.join(self.ai_skills_dir, name, "SKILL.md"), "w", encoding="utf-8") as stream:
+            stream.write(bad)
+        sm.load_skills()
+        entries = {item["name"]: item for item in sm.get_all_skills()}
+        self.assertIn("重复", entries[name]["issue"])
+        self.assertFalse(entries[name]["enabled"])
+        self.assertNotIn(name, sm.skill_records)
+        self.assertEqual(sm.list_skill_files(name)["files"], ["SKILL.md"])
+        self.assertFalse(sm.write_skill_file(name, "skill.json", "{}")["ok"])
+        self.assertTrue(sm.write_skill_file(name, "SKILL.md", good)["ok"])
+        self.assertFalse(sm.write_skill_file(name, "SKILL.md", bad)["ok"])
+        sm.load_skills()
+        self.assertEqual(sm.skill_records[name]["spec"]["description"], "Weekly report")
+        export = os.path.join(self.temp_dir, "export.zip")
+        self.assertTrue(sm.export_skill(name, export)[0])
+        with zipfile.ZipFile(export) as archive:
+            self.assertEqual(archive.namelist(), [name + "/SKILL.md"])
+            with open(os.path.join(source, "SKILL.md"), "rb") as stream:
+                self.assertEqual(archive.read(name + "/SKILL.md"), stream.read())
 
     def test_import_skill_installs_standard_agent_skill_with_original_skill_md(self):
         source_root = tempfile.mkdtemp(dir=self.temp_dir)

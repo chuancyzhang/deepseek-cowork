@@ -1,4 +1,4 @@
-import { Activity, Cpu, BookOpen, Boxes, Folder, KeyRound, MessageSquare, Palette, Plug, Settings2 } from 'lucide-react';
+import { Activity, Cpu, Puzzle, BookOpen, Boxes, Folder, KeyRound, MessageSquare, Palette, Plug, Settings2 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
 type Page = { id: string; label: string; icon: LucideIcon; aliases?: string; fields?: [string,string,string?][] };
@@ -15,11 +15,13 @@ export const sections: {label:string; pages:Page[]}[] = [
   {label:'模型与连接',pages:[
     {id:'engine',label:'执行引擎',icon:Cpu,aliases:'DeepSeek Harness DSH Cowork 插件',fields:[['execution_engine','执行引擎']]},
     {id:'models',label:'模型与服务',icon:Boxes,aliases:'服务商 默认模型',fields:[['api_key','填写 API Key','apikey 密钥'],['account','账号登录']]},
+    {id:'connections',label:'管理连接',icon:Plug,aliases:'工具 API Key MCP 服务 令牌 凭据'},
+    {id:'extensions',label:'扩展管理',icon:Puzzle,aliases:'Cowork 插件 DSH 插件'},
     {id:'im',label:'消息连接',icon:Plug,aliases:'渠道 飞书 企微 企业微信 钉钉 QQ 微信'}
   ]},
   {label:'数据与安全',pages:[
     {id:'storage',label:'文件与存储',icon:Folder,fields:[['default_workspace','默认工作区','工作目录 文件夹'],['chat_workspace_root','独立聊天目录','工作目录'],['history_dir','聊天记录与记忆目录'],['data_dir','应用数据目录']]},
-    {id:'variables',label:'变量与凭据',icon:KeyRound,fields:[['add_variable','添加变量','环境变量 敏感凭据']]},
+    {id:'variables',label:'常用文本',icon:KeyRound,fields:[['add_variable','添加文本','插入变量 凭据']]},
   ]},
   {label:'系统维护',pages:[
     {id:'diagnostics',label:'诊断与日志',icon:Activity},

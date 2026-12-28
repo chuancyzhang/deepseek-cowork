@@ -36,7 +36,7 @@ def inspect_capabilities(query="", limit=12, _context=None):
                         "installed": True, "enabled": enabled, "in_scope": in_scope, "loaded": loaded,
                         "status": problems[0] if problems else "available", "issues": problems,
                         "missing_configuration": config.get("missing_required") or [],
-                        "settings": "能力 → MCP 服务" if record.get("mcp_server") else "能力 → 技能 → 我的能力",
+                        "settings": "侧栏底部的能力 → 管理连接" if record.get("mcp_server") else "侧栏底部的能力 → 工具",
                         "score": rank})
     entries.sort(key=lambda entry: (-entry["score"], entry["name"]))
     return {"ok": True, "capabilities": entries[:max(1, min(50, int(limit)))],

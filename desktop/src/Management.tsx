@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, BookOpen, Boxes, CircleUserRound, Clock3, LayoutGrid, LoaderCircle, Palette, Plug, Puzzle, Sparkles, Star, Users, X } from 'lucide-react';
+import { ArrowLeft, BookOpen, Boxes, CircleUserRound, Clock3, LayoutGrid, LoaderCircle, Link2, Wrench, Star, Users, X } from 'lucide-react';
 import { rpc } from './managementApi';
 import type { Settings } from './types';
 import {useHost, useHostField} from './host/context';
@@ -17,8 +17,7 @@ const PluginManager = lazy(() => import('./plugins/PluginManager'));
 export const managementNames: Record<string, string> = { enterprise: '企业账号', capabilities: '能力', library: '资料库', favorites: '常用任务', team: '团队项目', settings: '设置' };
 const groups: Record<string, [string, string, any][]> = {
   enterprise: [['enterprise', '企业账号', Users]],
-  capabilities: [['skills', '技能', Sparkles], ['mcp', 'MCP 服务', Plug], ['experts', '专家', CircleUserRound],
-    ['apps', '应用', LayoutGrid], ['appearance', '外观', Palette], ['plugins', '插件', Puzzle], ['catalog', '全部能力', Boxes]],
+  capabilities: [['skills', '工具', Wrench], ['experts', '专家', CircleUserRound], ['apps', '应用', LayoutGrid]],
   favorites: [['favorites', '常用任务', Star], ['schedule_history', '运行记录', Clock3]],
   library: [['library', '资料库', BookOpen]], team: [['team', '团队项目', Users]],
 };
@@ -32,7 +31,8 @@ export default function Management({ returnToChat, route, settings, updateSettin
   const host = useHost();
   const tabs = groups[route] || [];
   const [selectedTab, setTab] = useHostField('management:tab:' + route, tabs[0]?.[0] || 'appearance');
-  const tab = tabs.some(([id]) => id === selectedTab) ? selectedTab : tabs[0]?.[0];
+  const tab = tabs.some(([id]) => id === selectedTab) || route === 'capabilities' && ['connections','catalog','mcp'].includes(selectedTab)
+    ? selectedTab : tabs[0]?.[0];
   const [dirty, setDirty] = useState(false);
   const settingsExit = useRef<(() => Promise<boolean>) | null>(null);
   const libraryLeave = useRef<(() => Promise<boolean>) | undefined>(undefined);
@@ -43,7 +43,7 @@ export default function Management({ returnToChat, route, settings, updateSettin
   const leave = useCallback(async () => {
     if (route === 'settings' && settingsExit.current) return settingsExit.current();
     if (route === 'library') return (await libraryLeave.current?.()) ?? true;
-    return !dirty || await confirm('保留未保存的编辑？', '编辑草稿会保留在本机，下次进入可以继续。只有点击保存才会修改配置。', ['继续编辑', '保留草稿并离开']) === 1;
+    return !dirty || await confirm('保留未保存的编辑？', '普通字段和文件草稿会保留。未保存的凭据需重新输入。', ['继续编辑', '保留草稿并离开']) === 1;
   }, [dirty, confirm, route]);
   useEffect(() => { registerLeave(leave); return () => registerLeave(async () => true); }, [leave, registerLeave]);
   async function openTab(id: string) {
@@ -61,12 +61,12 @@ export default function Management({ returnToChat, route, settings, updateSettin
       updateSettings={updateSettings} openConversation={openConversation} {...common}/>
   </Suspense>;
   return <div className={'management-layout ' + (route === 'favorites' ? 'favorites-layout' : route === 'capabilities' ? 'capabilities-layout' : route === 'library' ? 'library-layout' : '')}>
-    {tabs.length > 1 && tab !== 'schedule_history' && <nav className="management-nav" aria-label={managementNames[route]}>{tabs.map(([id, label, Icon]) => <button key={id} aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'selected' : ''} onClick={() => void openTab(id)}><Icon size={17}/><span>{label}</span></button>)}</nav>}
+    {tabs.length > 1 && tab !== 'schedule_history' && <nav className="management-nav" aria-label={managementNames[route]}>{route === 'capabilities' && <strong>能力</strong>}{tabs.map(([id, label, Icon]) => <button key={id} aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'selected' : ''} onClick={() => void openTab(id)}><Icon size={17}/><span>{label}</span></button>)}{route === 'capabilities' && <button className={'connection-link' + (tab === 'connections' ? ' selected' : '')} onClick={()=>void openTab('connections')}><Link2 size={16}/>管理连接</button>}</nav>}
     <div className="management-content"><Suspense fallback={<div className="loading"><LoaderCircle className="spin"/>正在打开…</div>}>
-      {tab === 'schedule_history' ? <RunHistory openConversation={openConversation}/> : ['skills', 'mcp', 'experts', 'favorites'].includes(tab) ? <Capabilities key={tab} kind={tab} {...common} openConversation={openConversation} returnToChat={returnToChat}
+      {tab === 'schedule_history' ? <RunHistory openConversation={openConversation}/> : ['skills', 'mcp', 'experts', 'favorites', 'connections'].includes(tab) ? <Capabilities key={tab} kind={tab === 'mcp' ? 'skills' : tab} initialFilter={tab === 'mcp' ? 'mcp' : ''} openTab={openTab} {...common} openConversation={openConversation} returnToChat={returnToChat}
         openEnterpriseAccount={openEnterpriseAccount} useEnterpriseCapability={useEnterpriseCapability}/>
-        : tab === 'catalog' ? <StudioCatalog open={openTab}/>
-        : tab === 'plugins' || tab === 'apps' || tab === 'appearance' ? <PluginManager kind={tab}/>
+        : tab === 'catalog' ? <StudioCatalog/>
+        : tab === 'apps' ? <PluginManager kind={tab}/>
         : tab === 'library' ? <Library onError={onError} confirm={confirm} registerLeave={registerLibraryLeave} onReference={onReference} projectsKey={JSON.stringify(settings?.projects || [])}/>
         : <Enterprise kind={tab} {...common} openConversation={openConversation}/>}
     </Suspense></div>

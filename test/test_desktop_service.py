@@ -778,6 +778,27 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertEqual(self.client.call("favorites.list"), [updated])
         self.assertEqual(self.client.call("favorites.history")[0]["session_id"], receipt["conversation_id"])
 
+    def test_automation_resolves_only_task_inputs_and_keeps_the_template(self):
+        call = self.client.call
+        prompt = "【当前日期】 【当前项目】对照【填写：编号】和【填写：编号】"
+        task = call("favorites.save", value={"name": "核对项目", "prompt": prompt})
+        with self.assertRaisesRegex(RuntimeError, "编号"):
+            call("favorites.run", id=task["id"], request_id="missing")
+        with self.assertRaisesRegex(RuntimeError, "定时执行"):
+            call("favorites.save", value={"id": task["id"], "revision": task["revision"],
+                 "schedule": {"enabled": True, "schedule_type": "daily", "time_of_day": "09:00"}})
+        values = {"id": task["id"], "revision": task["revision"], "fields": {"编号": "A-【当前项目】"},
+                  "request_id": "same-input"}
+        receipt = call("favorites.run", **values)
+        view = self.client.wait_run(receipt["conversation_id"])
+        self.assertEqual(view["run"]["status"], "completed")
+        content = next(m["content"] for m in view["messages"] if m["role"] == "user")
+        self.assertRegex(content, r"\d{4}-\d{2}-\d{2} 独立聊天对照A-【当前项目】和A-【当前项目】")
+        self.assertEqual(call("favorites.run", **values)["run_id"], receipt["run_id"])
+        with self.assertRaisesRegex(RuntimeError, "已经提交"):
+            call("favorites.run", **{**values, "fields": {"编号": "new"}})
+        self.assertEqual(call("favorites.list")[0]["prompt"], prompt)
+
     def test_automation_uses_real_worker_and_discloses_builtin_guidance_before_first_call(self):
         task = self.client.call("favorites.save", value={"name": "自动分析", "prompt": "AUTOMATION-CHECK 分析销售数据并核对指标口径", "skill_names": ["data-analysis"]})
         result = self.client.call("favorites.run", id=task["id"], request_id="automation-replay")

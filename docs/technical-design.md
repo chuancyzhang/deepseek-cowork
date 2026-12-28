@@ -230,7 +230,7 @@ while not stopped:
 
 - **按需技能披露（防前缀抖动）**：内置技能目录按确定性名称顺序生成摘要；标记为 `prompt_disclosure: full_on_match` 的内置技能在匹配任务时，通过追加式账本消息注入正文（按内容哈希去重，能力停用时追加停用事件而非改写历史消息），避免把所有技能全文塞进系统提示词导致缓存频繁失效。用户未显式勾选的可选技能通过 `tool_search` 按需发现，`references/` 参考文件由模型按路径按需读取。
 - **首轮极简启动与 1M 超长上下文**：
-  - `bootstrap_plugins/session.py` 在 Windows 下对符合条件的官方 DeepSeek 普通新对话采用精简提示词与最小工具集快速完成首轮响应；一旦需要完整工作台能力即无缝移交主循环，保留全部原始输入与附件。
+  - `bootstrap_plugins/session.py` 在 Windows 下对符合条件的官方 DeepSeek 普通新对话采用精简提示词与最小工具集快速完成首轮响应；一旦需要完整工作台能力即无缝移交主循环，保留全部原始输入与附件。显式选择了 MCP 的任务直接使用完整上下文，在本轮独立的技能目录内读取所选服务的工具。企业授权检查先于工具加载。
   - 桌面主对话默认启用 `1M` 上下文目标（可在用量详情切为 `300K` 或关闭）。当工作集接近有效预算时，发起独立整理请求生成摘要检查点（输出额度在截断时可按剩余空间动态上调至 `16,384` tokens，落盘检查点须通过 `4,096` tokens 校验，网络重试与修复共享最多 3 次额度）；早期原始证据仍保存在完整会话历史中，可通过 `history_search` / `history_read` 按会话隔离调阅。
 
 ### 3. 消息账本（RuntimeLedger）与界面投影
@@ -295,7 +295,7 @@ sequenceDiagram
 | `skills/` | `core_builtin` | 满足当前平台与运行上下文的内置工具首轮立即可用 |
 | `ai_skills/` | `optional` | 用户显式选择，或启用后经 `tool_search` 按需发现 |
 | 用户与企业能力目录 | `user_extension` | 按启用状态、会话选择或企业本轮绑定快照注入 |
-| MCP 服务连接 | `mcp` | 握手连接成功后映射为标准工具 Provider，共用同一套审批与日志链路 |
+| MCP 服务连接 | `mcp` | 明确选择的服务在首次请求前加载，未选服务按需发现。工具执行共用审批与日志链路 |
 
 - **执行授权与模式切换**：宿主为每次运行签发授权策略（`请求批准`模式下单次审批精确绑定工具动作与参数摘要；`完全访问`模式下在当前系统用户权限内直接放行）。`parallel_tools` 仅并行调度互不干扰的只读工具。拷问模式（内置 `cowork.grilling`）在运行上下文中维护讨论轮次与问卷确认检查点，确认执行后由同一 Worker 原位解锁执行工具集。
 - **精确文件补丁（`apply_patch`）**：文本发现与读取由 `glob`、`grep`、`text_file_read` 承担；文本新建、局部修改、移动与删除统一走 `apply_patch`（目录级重命名/删除使用 `workspace_rename_path` / `workspace_delete_path`）。`apply_patch` 先全量解析并校验目标路径，局部修改基于原文上下文唯一匹配，严格保留原文件编码、BOM 与换行符风格，并在最终 `os.replace` 提交前核对预检以来的外部并发写冲突（新建文件默认拒绝覆盖同名已有文件）。
@@ -314,6 +314,9 @@ example-skill/
 ```
 
 - **不可变目录快照与隔离依赖**：`SkillCatalogService` 将全量技能编译为不可变快照供 UI 与后台无锁读取；安装、编辑或启停技能触发 `SkillChangeEvent`，正在运行的 Worker 在下一个模型请求边界平滑切换新快照。内置 `documents`（Office/PDF 读写）、`presentations`（可编辑 PPTX）、`data-analysis`（口径核验、统计计算与干净内核 `.ipynb` 顺序执行）与 `visualize`（主题自适应交互卡片）共享随包 Python 环境；第三方技能的额外包由 `DependencyCoordinator` 按技能与依赖哈希在独立环境中合并安装。
+- **桌面工具目录**。管理页面使用 `skills.inventory(tools=True)`，聊天、专家、组合和常用任务使用 `skills.list(picker=True)`。两者共享目录快照。工具附带的 MCP 只出现在该工具详情，独立 MCP 使用自己的开关。前端按来源字段区分提供者，服务标识仅用于绑定。
+- **工具连接**。本机连接随开关在同一配置事务中写入。技能连接字段、MCP 环境变量和请求头、托管服务启动参数经系统凭据保护后写入 `protected_tool_connections`。重设地址或启动命令时不能沿用原有认证。连接内容与常用文本分离，模型不再拥有直接读取变量的工具。企业令牌沿用企业身份和服务绑定。
+- **常用任务填写项**。任务编辑器写入有明确标记的占位符。运行服务在领取任务前校验版本、输入和计划，按单次替换展开内容，复用请求标识时核对原输入。不会对普通消息或用户填入的内容递归替换。
 - **MCP 接入**：独立 MCP 保存各自连接与认证信息；随技能分发的托管 MCP 在 `skill.json` 的 `mcp_server_presets` 中声明（支持 `stdio` 与 `Streamable HTTP`，自动展开 `{{ENV_NAME}}` 变量，设 `runtime: skill_python` 时复用所属技能的隔离 Python 环境）。
 - **统一安装器**：`core/skill_install.py` 统一解析本地文件夹/ZIP、HTTPS Git 仓库（固定真实 commit）与直接 ZIP/Markdown 地址，在临时副本完成解析后交由 `core/skill_package.py` 做路径安全与结构校验并原子发布（同名冲突拒绝覆盖，批量安装部分失败时保留原技能完好，安装成功与“待完成连接配置”状态分开报告）。SkillHub 安装通过 `.skillhub.json` 记录上游来源基线；需要外部身份授权的技能通过受信任 `authorization.provider` 在隔离流程中签发凭据。
 

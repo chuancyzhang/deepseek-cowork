@@ -410,8 +410,42 @@ class ConfigManager:
             if outermost:
                 self._save_pending = False
 
+    def _storage_snapshot(self):
+        """Seal tool credentials in the same atomic write as their enabled state."""
+        result = dict(self.config)
+        skills = dict(self.config.get("skill_configs") or {})
+        private = {name: skills.pop(name) for name in list(skills)
+                   if name not in {"multimedia", "browser-automation"}}
+        if "skill_configs" in self.config:
+            result["skill_configs"] = skills
+        servers = [dict(server) for server in self.config.get("mcp_servers") or []]
+        protected = {}
+        for server in servers:
+            keys = ("env", "headers", "args") if server.get("managed_by_skill") else ("env", "headers")
+            fields = {key: server.pop(key) for key in keys if server.get(key)}
+            if fields:
+                protected[server["id"]] = fields
+        if "mcp_servers" in self.config:
+            result["mcp_servers"] = servers
+        if private or protected:
+            payload = json.dumps({"skills": private, "mcp": protected}, ensure_ascii=False)
+            result["protected_tool_connections"] = self.variable_store.protect_value(payload)
+        return result
+
+    def _open_tool_connections(self, data):
+        if "protected_tool_connections" not in data:
+            return
+        try:
+            decoded = json.loads(self.variable_store.unprotect_value(data.pop("protected_tool_connections")))
+            data.setdefault("skill_configs", {}).update(decoded["skills"])
+            for server in data.get("mcp_servers") or []:
+                server.update(decoded["mcp"].get(server["id"], {}))
+        except Exception as exc:
+            raise ValueError("无法读取本机工具凭据，请检查系统密钥环。原配置已保留。") from exc
+
     def load_config(self):
         self._config_load_error = None
+        migrate_connections = False
         if os.path.exists(self.config_path):
             try:
                 with open(self.config_path, 'r', encoding='utf-8') as f:
@@ -419,20 +453,27 @@ class ConfigManager:
                     if not isinstance(data, dict):
                         raise ValueError("配置文件必须是 JSON 对象")
                     self._loaded_config_keys = set(data.keys())
+                    skills, servers = data.get("skill_configs"), data.get("mcp_servers")
+                    migrate_connections = "protected_tool_connections" not in data and (
+                        isinstance(skills, dict) and bool(skills.keys() - {"browser-automation", "multimedia"})
+                        or isinstance(servers, list) and any(
+                            isinstance(server, dict) and (server.get("headers") or server.get("env")
+                                                         or server.get("managed_by_skill") and server.get("args"))
+                            for server in servers))
+                    self._open_tool_connections(data)
                     self.config.update(data)
             except (OSError, ValueError) as exc:
                 self._config_load_error = exc
                 logging.getLogger(__name__).exception("config_load_failed path=%s; original file retained", self.config_path)
                 return
-        self._apply_migrations()
+        self._apply_migrations(migrate_connections)
         from .connection_retirement import register_explicit_refs, RetirementError
         try:
             register_explicit_refs(self.data_dir, self.config.get("mcp_servers") or [])
         except RetirementError:
             logging.getLogger(__name__).exception("config_mcp_refs_unavailable; listing remains available for repair")
 
-    def _apply_migrations(self):
-        updated = False
+    def _apply_migrations(self, updated=False):
         if should_migrate_legacy_model(self.config.get("model_name")):
             self.config["model_name"] = DEFAULT_DEEPSEEK_MODEL
             updated = True
@@ -1615,7 +1656,7 @@ class ConfigManager:
         temp_path = f"{self.config_path}.{uuid.uuid4().hex}.tmp"
         try:
             with open(temp_path, "w", encoding="utf-8") as handle:
-                json.dump(self.config, handle, indent=4, ensure_ascii=False)
+                json.dump(self._storage_snapshot(), handle, indent=4, ensure_ascii=False)
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temp_path, self.config_path)

@@ -78,18 +78,37 @@ def _parse_frontmatter_value(raw):
 
 
 def parse_skill_md_content(path):
-    content = _safe_read_text(path, limit=1024 * 1024)
-    match = re.match(r"^---\s*\n(.*?)\n---\s*\n?(.*)", content, re.DOTALL)
+    import yaml
+
+    class SkillHeader(yaml.BaseLoader):
+        # YAML 1.1 coercion would change legal names such as "on" and "no".
+        def compose_node(self, parent, index):
+            if self.check_event(yaml.AliasEvent) or len(self.states) > 18:
+                raise ValueError("SKILL.md 文件头不支持别名或过深的嵌套。")
+            return super().compose_node(parent, index)
+
+        def construct_mapping(self, node, deep=False):
+            if len({key.value for key, _ in node.value if isinstance(key, yaml.ScalarNode)}) != len(node.value):
+                raise ValueError("SKILL.md 文件头包含重复或无效字段。")
+            return super().construct_mapping(node, deep)
+
+    with open(path, encoding="utf-8-sig") as handle:
+        content = handle.read()
+    match = re.match(r"^---[ \t]*\n(.*?)\n---[ \t]*(?:\n|$)(.*)", content, re.DOTALL)
     if not match:
         return {}, content
-    meta = {}
-    for line in match.group(1).splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or ":" not in line:
-            continue
-        key, value = line.split(":", 1)
-        meta[key.strip()] = _parse_frontmatter_value(value)
-    return meta, match.group(2) or ""
+    try:
+        meta = yaml.load(match[1], Loader=SkillHeader)
+    except yaml.YAMLError as exc:
+        raise ValueError("请检查 SKILL.md 文件头的 YAML 格式。") from exc
+    if not isinstance(meta, dict):
+        raise ValueError("SKILL.md 文件头应为键值对。")
+    for field in ("name", "description", "display_name", "compatibility", "license"):
+        if field in meta and not isinstance(meta[field], str):
+            raise ValueError(f"SKILL.md 的 {field} 应为文本。")
+    if "metadata" in meta and not isinstance(meta["metadata"], dict):
+        raise ValueError("SKILL.md 的 metadata 应为键值对。")
+    return meta, match[2]
 
 
 def _metadata_from_skill_md(source_path):
@@ -448,6 +467,8 @@ def adapt_staged_skill_directory(target_path, *, skill_name=None, source_path):
             payload = json.load(f)
             if isinstance(payload, dict):
                 existing_json = payload
+    if not os.path.isfile(skill_json_path):
+        generated_json["generated_from_markdown"] = True
     merged_json = dict(generated_json)
     merged_json.update(existing_json)
     merged_json.setdefault("version", 2)

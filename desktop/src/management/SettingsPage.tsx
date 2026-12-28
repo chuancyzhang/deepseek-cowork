@@ -1,3 +1,5 @@
+import {useWorkbench} from '../host/Host';
+import PluginManager from '../plugins/PluginManager';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useHostField } from '../host/context';
 import Preferences, { Jobs } from './Preferences';
@@ -87,7 +89,13 @@ export default function SettingsPage({pageId, selectPage, leave, exitSlot, openE
       interactions.abort();
     };
   },[pending,page,revision,subTab]);
+  const workbench=useWorkbench();
   async function navigate(target:SettingTarget) {
+    if(target.page==='connections') {
+      if(!await workbench.goRoute('capabilities'))return false;
+      workbench.host.set('management:tab:capabilities','connections');
+      return true;
+    }
     const request=++navigation.current;
     if(target.page==='enterprise') return openEnterpriseAccount();
     const samePage=target.page===page;
@@ -116,6 +124,7 @@ export default function SettingsPage({pageId, selectPage, leave, exitSlot, openE
       </div>)}</nav>
       <div ref={content} className="management-content settings-content" tabIndex={-1} aria-label="设置内容">
         {page==='diagnostics'?<Diagnostics tab={subTab || 'jobs'} select={next=>void navigate({page,subTab:next})} {...props}/>
+          :page==='extensions'?<PluginManager/>
           :page==='update'?<Updates/>
           :['preferences','im','storage','memory','engine'].includes(page)?<SystemSettings key={page} kind={page} {...props} openModels={()=>void navigate({page:'models'})}/>
           :<Preferences key={page+revision} kind={page} {...props}/>}

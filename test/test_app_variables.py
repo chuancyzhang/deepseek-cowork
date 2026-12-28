@@ -50,14 +50,13 @@ class TestAppVariables(unittest.TestCase):
             self.assertNotIn("never-write-this", disk_text)
             self.assertEqual(store.get_text_exact("workspace"), "D:/alpha")
             self.assertIsNone(store.get_text_exact("token"))
-            self.assertEqual(store.resolve_for_ai("workspace")["value"], "D:/alpha")
-            self.assertEqual(store.resolve_for_ai("token")["status"], "restricted")
+            self.assertEqual(store.get_text_by_id(text["id"]), "D:/alpha")
             store.upsert("workspace", VARIABLE_KIND_TEXT, "D:/beta", variable_id=text["id"])
             self.assertEqual(store.get_text_exact("workspace"), "D:/beta")
             store.restore_previous()
             self.assertEqual(store.get_text_exact("workspace"), "D:/alpha")
 
-    def test_secret_ai_permission_can_change_without_reentering_value(self):
+    def test_legacy_ai_permission_cannot_expose_a_secret(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             store = VariableStore(temp_dir, protector=_TestProtector())
             secret = store.upsert("地图AK", VARIABLE_KIND_SECRET, "encrypted-ak")
@@ -69,8 +68,9 @@ class TestAppVariables(unittest.TestCase):
                 variable_id=secret["id"],
                 allow_ai_read=True,
             )
-            self.assertTrue(updated["allow_ai_read"])
-            self.assertEqual(store.resolve_for_ai("地图AK")["value"], "encrypted-ak")
+            self.assertFalse(updated["allow_ai_read"])
+            with self.assertRaises(VariableStoreError):
+                store.get_text_by_id(updated["id"])
             with open(store.path, "r", encoding="utf-8") as stream:
                 self.assertNotIn("encrypted-ak", stream.read())
 
@@ -92,11 +92,11 @@ class TestAppVariables(unittest.TestCase):
                 "dpapi-secret",
                 allow_ai_read=True,
             )
-            self.assertEqual(store.resolve_for_ai("real-token")["value"], "dpapi-secret")
+            self.assertIsNone(store.get_text_exact("real-token"))
             with open(store.path, "r", encoding="utf-8") as stream:
                 self.assertNotIn("dpapi-secret", stream.read())
 
-    def test_lookup_is_fixed_and_denied_outside_local_main_context(self):
+    def test_legacy_lookup_absent_even_with_old_permission(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             store = VariableStore(temp_dir, protector=_TestProtector())
             store.upsert("plain", VARIABLE_KIND_TEXT, "visible")
@@ -112,9 +112,6 @@ class TestAppVariables(unittest.TestCase):
                 "run_context": {"mode": RUN_MODE_EXECUTION, "app_variable_access": True},
                 "discovered_tool_names": set(),
             }
-            unavailable = manager.call_tool("lookup_app_variable", {"name": "plain"}, context=local_context)
-            self.assertEqual(unavailable["status"], "unavailable")
-            self.assertFalse(unavailable["executed"])
             local_context["execution_authorization"] = ExecutionAuthorization(
                 "variables-test", "run", False, os.path.join(temp_dir, "artifacts")
             )
@@ -122,42 +119,9 @@ class TestAppVariables(unittest.TestCase):
                 item["function"]["name"]
                 for item in manager.get_tool_definitions(run_context=local_context["run_context"])
             }
-            self.assertIn("lookup_app_variable", initial_names)
-            initial_definitions = manager.get_tool_definitions(run_context=local_context["run_context"])
-            store.upsert("later", VARIABLE_KIND_TEXT, "does-not-change-tool-prefix")
-            self.assertEqual(
-                manager.get_tool_definitions(run_context=local_context["run_context"]),
-                initial_definitions,
-            )
-            self.assertEqual(
-                manager.call_tool("lookup_app_variable", {"name": "plain"}, context=local_context)["value"],
-                "visible",
-            )
-            self.assertEqual(
-                manager.call_tool("lookup_app_variable", {"name": "secret"}, context=local_context)["status"],
-                "restricted",
-            )
-            self.assertEqual(
-                manager.call_tool("lookup_app_variable", {"name": "allowed-secret"}, context=local_context)["value"],
-                "allowed",
-            )
-            self.assertEqual(
-                manager.call_tool("lookup_app_variable", {"name": "missing"}, context=local_context)["status"],
-                "not_found",
-            )
-            denied_names = {
-                item["function"]["name"]
-                for item in manager.get_tool_definitions(
-                    run_context={"mode": RUN_MODE_EXECUTION, "app_variable_access": False}
-                )
-            }
-            self.assertNotIn("lookup_app_variable", denied_names)
-            subagent = manager.call_tool(
-                "lookup_app_variable",
-                {"name": "plain"},
-                context={**local_context, "is_subagent": True},
-            )
-            self.assertEqual(subagent["status"], "denied")
+            self.assertNotIn("lookup_app_variable", initial_names)
+            self.assertNotIn("lookup_app_variable", manager.tools)
+            self.assertFalse(hasattr(manager, "_lookup_app_variable"))
 
 
 if __name__ == "__main__":

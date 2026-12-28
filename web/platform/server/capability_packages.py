@@ -9,6 +9,8 @@ import stat
 from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 import zlib
 
+import yaml
+
 from .security import PlatformError
 
 
@@ -118,24 +120,25 @@ def _skill_definition(files):
     header = _FRONTMATTER.match(raw)
     if not header:
         invalid_package("请在 SKILL.md 文件头填入 name 和 description，并添加技能指引。")
-    metadata = {}
-    block = None
-    for line in header[1].splitlines():
-        if line[:1].isspace() and block:
-            metadata[block] = (metadata[block] + " " + line.strip()).strip()
-            continue
-        block = None
-        key, _, value = line.partition(":")
-        if key not in {"name", "display_name", "description"}:
-            continue
-        if key in metadata:
-            invalid_package("SKILL.md 文件头的名称或说明出现重复字段。")
-        value = value.strip()
-        if value in {"|", "|-", "|+", ">", ">-", ">+"}:
-            block = key
-            metadata[key] = ""
-        else:
-            metadata[key] = value.strip("\"'")
+    class Header(yaml.BaseLoader):
+        def compose_node(self, parent, index):
+            if self.check_event(yaml.AliasEvent) or len(self.states) > 18:
+                invalid_package("请移除 YAML 别名或过深的嵌套。")
+            return super().compose_node(parent, index)
+
+        def construct_mapping(self, node, deep=False):
+            keys = {key.value for key, _ in node.value if isinstance(key, yaml.ScalarNode)}
+            if len(keys) != len(node.value):
+                invalid_package("SKILL.md 文件头出现重复或无效字段。")
+            return super().construct_mapping(node, deep)
+
+    try:
+        metadata = yaml.load(header[1], Loader=Header)
+    except yaml.YAMLError:
+        invalid_package("请检查 SKILL.md 的 YAML 文件头。")
+    if not isinstance(metadata, dict) or not all(isinstance(metadata.get(k), str) and metadata[k].strip()
+                                                 for k in ("name", "description")):
+        invalid_package("请在 SKILL.md 文件头填入 name 和 description。")
     name, instructions = metadata.get("display_name") or metadata.get("name"), header[2].strip()
     if not name or not instructions:
         invalid_package("SKILL.md 缺少 name 或技能指引。")
@@ -158,7 +161,9 @@ def _skill_definition(files):
         else:
             invalid_package("Skill ZIP 仅支持 SKILL.md、兼容的 skill.json 和 references/、scripts/、assets/ 内的文本。")
     return {"kind": "skill", "name": name, "description": metadata.get("description", ""),
-            "config": {"instructions": instructions, "files": assets}}
+            "config": {"instructions": instructions, "files": assets, "agent_skill": {
+                key: metadata[key] for key in ("name", "license", "compatibility", "metadata", "allowed-tools") if key in metadata
+            }}}
 
 
 def read_capability_package(kind, data):

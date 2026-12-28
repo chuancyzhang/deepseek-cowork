@@ -17,7 +17,7 @@ type Skill={name:string;display_name?:string;description?:string;source_kind?:st
 type Theme={id:string;name:string;description?:string};
 const partId=(p:Part)=>p.kind+'-'+p.key;
 
-export default function StudioCatalog({open}:{open:(tab:string)=>Promise<void>}){
+export default function StudioCatalog(){
   const c=useWorkbench();
   useSyncExternalStore(c.registry.subscribe,c.registry.snapshot);
   const binding=useStudioScope();
@@ -37,14 +37,14 @@ export default function StudioCatalog({open}:{open:(tab:string)=>Promise<void>})
   useEffect(()=>{
     let live=true;
     setPending(true);setFailure('');
-    void Promise.all([rpc<Skill[]>('skills.list'),rpc<Expert[]>('experts.list'),
+    void Promise.all([rpc<Skill[]>('skills.list',{picker:true}),rpc<Expert[]>('experts.list'),
       rpc<{themes:Theme[]}>('themes.list'),rpc<ReusableTask[]>('favorites.list')]).then(([skills,experts,themes,tasks])=>{
       if(!live)return;
       const list:Entry[]=[];
       for(const s of skills.filter(s=>s.source_kind!=='core_builtin')){
-        const kind=s.name.startsWith('mcp-server-')?'mcp':'skill';
+        const kind=s.source_kind==='mcp'?'mcp':'skill';
         const part:Part={kind,key:s.name,name:s.display_name||s.name};
-        list.push({id:partId(part),part,name:part.name,kind:kind==='skill'?'技能':'连接器',detail:s.description,reason:s.enabled===false?'已停用':''});
+        list.push({id:partId(part),part,name:part.name,kind:'工具',detail:s.description,reason:s.enabled===false?'已停用':''});
       }
       for(const e of experts){
         const team=readTeam(e.system_prompt);
@@ -56,7 +56,7 @@ export default function StudioCatalog({open}:{open:(tab:string)=>Promise<void>})
         id:'task-'+t.id,name:t.name,kind:'常用任务',detail:t.requires_files?'需要新文件':'可直接使用',
         use:()=>openReusableTask(c.host,t,binding.project)});
       for(const t of themes.themes)list.push({id:'theme-'+t.id,name:t.name,kind:'外观',detail:t.description,
-        use:()=>{c.host.set('appearance:requested',t.id);return open('appearance');}});
+        use:()=>{c.host.set('appearance:requested',t.id);return c.openSettings('appearance');}});
       setItems(list);
     }).catch(e=>{if(live)setFailure(e.message);}).finally(()=>{if(live)setPending(false);});
     return ()=>{live=false;};
@@ -69,13 +69,13 @@ export default function StudioCatalog({open}:{open:(tab:string)=>Promise<void>})
       c.registry.resolve('page',x.target).some(r=>r.plugin.hash===p.hash&&r.extension.id===x.id));
     const app=!p.builtin&&!!page&&p.enabled!==false;
     list.push({id:'plugin-'+p.id,name:p.name,kind:app?'应用':'插件',detail:'v'+p.version+' · '+p.description,
-      use:()=>app?c.goRoute(page!.target):open('plugins')});
+      use:()=>app?c.goRoute(page!.target):c.goRoute('plugins')});
   }
   for(const e of enterprise.catalog?.items||[]){
     const part:Part={kind:e.kind,key:e.selection_key||e.id,name:e.name};
-    list.push({id:partId(part),part,name:e.name,managed:e,kind:'企业'+({skill:'技能',expert:'专家',mcp:'连接器'})[e.kind],
+    list.push({id:partId(part),part,name:e.name,managed:e,kind:'企业'+({skill:'工具',expert:'专家',mcp:'工具'})[e.kind],
       detail:(enterprise.catalog?.platform_name||'企业')+' · v'+e.version+' · '+e.description,
-      reason:!e.selection_key||e.available===false?e.reason||'请先在对应的企业页查看权限和凭据。':''});
+      reason:e.enabled===false?'已停用':!e.selection_key||e.available===false?e.reason||'请先检查企业授权和工具连接。':''});
   }
   const needle=query.trim().toLocaleLowerCase();
   const matches=list.filter(e=>[e.kind,e.name,e.detail].join(' ').toLocaleLowerCase().includes(needle));
@@ -118,10 +118,10 @@ export default function StudioCatalog({open}:{open:(tab:string)=>Promise<void>})
     if(found)setParts(parts.filter(p=>partId(p)!==partId(part)));
     else setParts([...parts.filter(p=>part.kind!=='expert'||p.kind!=='expert'),part]);
   };
-  return <section className="studio-panel" aria-label="全部能力">
-    <PageToolbar title="全部能力"><label className="page-search"><Search size={16}/>
+  return <section className="studio-panel" aria-label="管理组合">
+    <PageToolbar title="管理组合"><label className="page-search"><Search size={16}/>
       <input aria-label="跨类别搜索" value={query} placeholder="搜索用途、名称或团队成员" onChange={e=>setQuery(e.target.value)}/></label></PageToolbar>
-    <small>选用时会带入当前聊天。技能和连接器可以多选，专家或团队保留一位。消息由你发送。</small>
+    <small>选用时会带入当前聊天。工具可以多选，专家或团队保留一位。消息由你发送。</small>
     {(failure||kits.failure||enterprise.failure)&&<div role="alert">{failure||kits.failure||enterprise.failure}
       <button className="text-link" onClick={()=>{retry(n=>n+1);kits.refresh();enterprise.reload();}}>重新读取</button></div>}
     {shared&&<div className="studio-tip">

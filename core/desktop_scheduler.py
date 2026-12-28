@@ -116,9 +116,10 @@ class DesktopScheduler:
             paths = []
             project = self.s.automations.project(favorite) if favorite.get("reusable") else None
             if inputs is not None:
+                self.s.automations._check_revision(favorite, inputs.get("revision"))
+            if inputs is not None and set(inputs) - {"revision", "fields"}:
                 if not favorite.get("reusable"):
                     raise ValueError("请从常用任务中选择已保存的做法。")
-                self.s.automations._check_revision(favorite, inputs.get("revision"))
                 prompt, paths = inputs.get("prompt"), inputs.get("paths")
                 if not isinstance(prompt, str) or not prompt.strip():
                     raise ValueError("请填写这次要做的事。")
@@ -134,6 +135,13 @@ class DesktopScheduler:
                         raise ValueError("所选项目不可用，请重新选择。")
             if favorite.get("requires_files") and not paths and (source == "task" or schedule.get("prompt_mode") != "custom"):
                 raise ValueError("这项做法需要新资料，请在常用任务中选择本次要使用的文件。")
+            from core.task_automation import render_task_prompt
+            context_project = project
+            if "【当前项目】" in prompt and not project and favorite.get("workspace_dir"):
+                context_project = self.s.sidebar.find_project(favorite["workspace_dir"])
+            prompt = render_task_prompt(prompt, (inputs or {}).get("fields"),
+                                        project_name=(context_project or {}).get("name", ""),
+                                        schedule=schedule if source == "schedule" else None)
             snapshot_manager = self.s.automations.manager() if favorite.get("skill_names") else None
             self.s.automations.validate(favorite, snapshot_manager, include_delivery=source == "schedule")
             if manager is not None:

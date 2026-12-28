@@ -148,7 +148,7 @@ def _source(handler):
 
 def trusted_kind(name, handler):
     source = _source(handler)
-    expected_name = {"tool_search": "_tool_search", "lookup_app_variable": "_lookup_app_variable"}.get(name, name)
+    expected_name = {"tool_search": "_tool_search"}.get(name, name)
     if getattr(handler, "__name__", "") != expected_name:
         return "opaque"
     # App-owned document handlers never write the selected source. Preview and
@@ -163,7 +163,7 @@ def trusted_kind(name, handler):
     for skill, names in _CONTROL.items():
         if name in names and source == os.path.normcase(os.path.realpath(os.path.join(_ROOT, "skills", skill, "impl.py"))):
             return "control"
-    if name in {"tool_search", "lookup_app_variable"} and source == os.path.normcase(os.path.realpath(os.path.join(_ROOT, "core", "capabilities", "skill_manager.py"))):
+    if name == "tool_search" and source == os.path.normcase(os.path.realpath(os.path.join(_ROOT, "core", "capabilities", "skill_manager.py"))):
         return "read"
     if name == "team_resource" and source == os.path.normcase(os.path.realpath(os.path.join(_ROOT, "core", "team_resources.py"))):
         return "read"

@@ -240,6 +240,11 @@ async function capabilityEditor(kind, item) {
     ${kind==="mcp"&&!item?'<label>导入 MCP 配置<input id="mcp-file" type="file" accept=".json,application/json"><span class="help">可选择单个服务的 mcpServers JSON，或直接在下方填写。</span></label>':""}
     <label>名称<input required name="name" maxlength="128" value="${esc(item?.name)}"></label>
     <label>说明<input name="description" maxlength="2000" value="${esc(item?.description)}"></label>
+    <label>下发方式<select name="policy">
+      <option value="default">默认启用，成员可关闭</option>
+      <option value="optional" ${item?.config?.policy === "optional" ? "selected" : ""}>成员自行启用</option>
+      <option value="required" ${item?.config?.policy === "required" ? "selected" : ""}>统一启用，成员不可关闭</option>
+    </select></label>
     ${capabilityFields(kind, item, catalog.items, models.items)}
     <div class="actions-row" id="capability-actions"><button class="primary" type="submit">保存草稿</button></div>
     <span id="capability-status" class="muted">${item?.tested ? "已保存的配置已通过检查。" : ""}</span>
@@ -313,6 +318,7 @@ async function capabilityEditor(kind, item) {
     return action(async () => {
       const data = formData(form);
       const payload = {kind, name:data.name, description:data.description, config:capabilityConfig(kind, data, form)};
+      payload.config.policy = data.policy;
       if (item) payload.revision = item.revision;
       updateActions(true);
       try {

@@ -1,5 +1,6 @@
 import {lazy, useCallback, useEffect, useState, useSyncExternalStore} from 'react';
 import {ArrowUpRight, Code2, FileText, LayoutGrid, Paintbrush, Plus, Search} from 'lucide-react';
+import {useHostField} from '../host/context';
 import {useWorkbench} from '../host/Host';
 import {Empty, ErrorState, managementNames, PageToolbar} from '../Management';
 import {rpc} from '../managementApi';
@@ -30,7 +31,8 @@ export default function PluginManager({kind = 'plugins'}: {kind?: string}) {
 }
 
 function PluginSources() {
-  const [source, setSource] = useState('cowork');
+  const [source, setSource] = useHostField('extensions:source','cowork');
+  const c = useWorkbench();
   const [engine, setEngine] = useState<{native_plugins: boolean; values: {execution_engine: string}}>();
   const [failure, setFailure] = useState('');
   const [refresh, setRefresh] = useState(0);
@@ -44,14 +46,17 @@ function PluginSources() {
   }, [refresh]);
   return <>
     {failure && <ErrorState message={failure} retry={() => setRefresh(value => value + 1)}/>}
-    {engine?.native_plugins && <div className="segmented" role="group" aria-label="插件来源">
+    <div className="segmented" role="group" aria-label="插件来源">
       {['cowork', 'dsh'].map(id => <button key={id} aria-pressed={source === id}
         className={source === id ? 'selected' : ''} onClick={() => setSource(id)}>
         {id === 'cowork' ? 'Cowork 插件' : 'DSH 插件'}
       </button>)}
-    </div>}
-    {engine?.native_plugins && source === 'dsh'
-      ? <DshPlugins active={engine.values.execution_engine === 'dsh'}/>
+    </div>
+    {source === 'dsh'
+      ? engine?.native_plugins ? <DshPlugins active={engine.values.execution_engine === 'dsh'}/>
+        : engine ? <Empty title="准备 DeepSeek Harness" detail="安装支持插件的 DSH 后，即可管理原生插件。">
+          <button className="primary" onClick={()=>void c.openSettings('engine')}>打开执行引擎</button>
+        </Empty> : !failure && <p role="status">正在检查执行引擎…</p>
       : <PluginCatalog apps={false}/>}
   </>;
 }
@@ -86,13 +91,13 @@ function PluginCatalog({apps}: {apps: boolean}) {
   return <section className="plugin-manager" aria-label={apps ? '应用' : '界面插件'}>
     <PageToolbar title={title}>
       <div className="page-search"><Search size={16}/><input aria-label={'搜索' + title} placeholder={'搜索' + title + '名称或用途'} value={query} onChange={event => setQuery(event.target.value)}/></div>
-      <button className={apps?'secondary':'primary'} disabled={pending} onClick={() => void perform(() => preview('plugins.preview'))}><Plus size={15}/>添加本地插件</button>
+      <button className={apps?'secondary':'primary'} disabled={pending} onClick={() => void perform(() => preview('plugins.preview'))}><Plus size={15}/>{apps ? '导入应用' : '添加本地插件'}</button>
     </PageToolbar>
     {failure && <ErrorState message={failure} retry={load}/>}
     {busy && <p role="status" className="muted">正在处理…</p>}
     {apps && <AppLibrary query={query}/>}
     {!failure && !busy && !plugins.length && !modes.length && !actions.length && (!apps || !!query && !registry.inventory.apps?.some(app=>matches(app.name))) &&
-      <Empty icon={LayoutGrid} title={query ? '没有匹配的' + title : '还没有应用'} detail={query ? '换个名称试试。' : '添加提供独立页面的本地插件，预览并启用后就能在这里打开。'}/>}
+      <Empty icon={LayoutGrid} title={query ? '没有匹配的' + title : '还没有应用'} detail={query ? '换个名称试试。' : '创建应用，或从本机导入已有应用。'}/>}
     <div className="plugin-list">
       {actions.map(action => <section className="plugin-card" key={action.id}>
         <div className="plugin-icon"><LayoutGrid size={21}/></div>

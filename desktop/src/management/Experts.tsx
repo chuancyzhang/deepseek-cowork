@@ -85,7 +85,7 @@ function ExpertEditor({selected: {mode, item}, select, confirm, onDirty, experts
   const [busy, setBusy] = useState(false), [failure, setFailure] = useState('');
   const [skills, setSkills] = useState<Skill[]>([]), [skillError, setSkillError] = useState('');
   const loadSkills = useCallback(async () => {
-    try {setSkills(await rpc<Skill[]>('skills.list')); setSkillError('');}
+    try {setSkills(await rpc<Skill[]>('skills.list',{picker:true})); setSkillError('');}
     catch (reason) {setSkillError((reason as Error).message);}
   }, []);
   useEffect(() => { void loadSkills(); }, [loadSkills]);
@@ -121,10 +121,10 @@ function ExpertEditor({selected: {mode, item}, select, confirm, onDirty, experts
         <Field label="用途"><input value={v.description} placeholder="什么时候用" onChange={event => change({description: event.target.value})}/></Field>
         {v.team ? <TeamBuilder team={v.team} experts={experts} confirm={confirm} change={team => change({team})}/>
           : <Field label="工作指引" wide><textarea rows={9} required value={v.system_prompt} onChange={event => change({system_prompt: event.target.value})}/></Field>}
-        {unavailable && <p className="wide error-text" role="alert">当前无法使用协作代理。仍可保存分工，请先在技能页检查协作代理，再使用团队。</p>}
+        {unavailable && <p className="wide error-text" role="alert">当前无法使用协作代理。仍可保存分工，请先在工具页检查协作代理，再使用团队。</p>}
         {skillError && <div className="wide"><ErrorState message={skillError} retry={loadSkills}/></div>}
-        <details className="wide"><summary>指定可用技能 · {v.skill_names.length || '按当前对话设置'}{v.skill_names.length > 0 && ' 项'}</summary>
-          <p className="muted">未指定技能时沿用当前对话权限。指定后仅使用勾选的技能和对话中另外选择的能力。</p>
+        <details className="wide"><summary>指定可用工具 · {v.skill_names.length || '按当前对话设置'}{v.skill_names.length > 0 && ' 项'}</summary>
+          <p className="muted">未指定工具时沿用当前对话权限。指定后仅使用勾选的工具和对话中另外选择的能力。</p>
           <div className="skill-picker">{[...skills, ...missing.map(name => ({name, display_name: name, enabled: false}))].map(skill => {
             const checked = v.skill_names.includes(skill.name);
             return <label key={skill.name} className={checked ? 'selected' : ''}>
@@ -171,7 +171,7 @@ function TeamBuilder({team, experts, change, confirm}: {team: Team; experts: Exp
         className={team.order === order ? 'selected' : ''} onClick={() => change({...team, order})}>{order === 'parallel' ? '并行协作' : '依次协作'}</button>)}
     </div></div>
     <section className="wide expert-roles" aria-label="成员分工">
-      <p className="muted">{team.order === 'parallel' ? '各自处理独立任务，最后汇总结果。' : '上一位的结果交给下一位，按列表顺序推进。'}可复制现有专家的指引，团队技能单独选择。</p>
+      <p className="muted">{team.order === 'parallel' ? '各自处理独立任务，最后汇总结果。' : '上一位的结果交给下一位，按列表顺序推进。'}可复制现有专家的指引，团队工具单独选择。</p>
       {roles.map((role, index) => <div className="expert-role" key={index}>
         <div className="expert-member">
           <span>{index + 1}</span>
@@ -241,7 +241,7 @@ function ImportMethod({select, experts, saved, confirm}: Props) {
   const matches = experts.filter(item => !item.builtin && item.name === method?.name && Boolean(team) === Boolean(readTeam(item.system_prompt)));
   const previous = matches.length === 1 ? matches[0] : undefined;
   const priorAccess = previous && ((previous.enabled ? '已启用' : '已停用') + ' · ' +
-    (previous.skill_names.length ? '指定了 ' + previous.skill_names.length + ' 项技能' : '按对话设置使用技能'));
+    (previous.skill_names.length ? '指定了 ' + previous.skill_names.length + ' 项工具' : '按对话设置使用工具'));
   function review(value: string) {
     setFailure('');
     try {setMethod(importMethod(value));}
@@ -268,7 +268,7 @@ function ImportMethod({select, experts, saved, confirm}: Props) {
       };
       await rpc('experts.save', {value});
       setText('');
-      saved(update ? '工作指引已更新。' : '已保存「' + value.name + '」。请在编辑中选择自己的技能并启用。');
+      saved(update ? '工作指引已更新。' : '已保存「' + value.name + '」。请在编辑中选择自己的工具并启用。');
     } catch (reason) {setFailure((reason as Error).message);} finally {setBusy(false);}
   }
   return <div className="expert-page">
@@ -286,7 +286,7 @@ function ImportMethod({select, experts, saved, confirm}: Props) {
         </div>
       </> : <>
         <h3>{method.name}</h3>
-        <p className="muted">{team ? '专家团队 · ' + team.roles.length + ' 位成员' : '专家'} · 新副本默认停用，请自行配置需要的技能。</p>
+        <p className="muted">{team ? '专家团队 · ' + team.roles.length + ' 位成员' : '专家'} · 新副本默认停用，请自行配置需要的工具。</p>
         <div className="form-grid">
           <Field label="收到的工作指引" wide><textarea rows={10} readOnly value={method.instructions}/></Field>
           {previous && <details className="wide"><summary>对照我的工作指引 · {priorAccess}</summary>

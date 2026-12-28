@@ -19,7 +19,7 @@ class Connections:
         "library.kb_remove", "library.wiki_list", "library.wiki_read", "library.scan_upload", "library.upload_batch",
         "library.compose", "library.cover",
         "library.create_file", "library.paste", "library.edit_open", "library.edit_save", "library.create_manual",
-        "enterprise.status", "enterprise.capabilities", "enterprise.capabilityCredential", "enterprise.bind", "enterprise.providers", "enterprise.login", "enterprise.refresh", "enterprise.sync_models", "enterprise.logout",
+        "enterprise.status", "enterprise.capabilities", "enterprise.capabilityEnable", "enterprise.capabilityCredential", "enterprise.bind", "enterprise.providers", "enterprise.login", "enterprise.refresh", "enterprise.sync_models", "enterprise.logout",
         "team.list", "team.detail", "team.collection", "team.object", "team.execute", "team.upload", "team.download", "team.conversation",
         "team.preview", "team.read_result", "team.withdrawal_preview", "team.approve_mcp"})
 
@@ -297,6 +297,11 @@ class Connections:
             if action == "capabilities":
                 from core.enterprise_capabilities import EnterpriseCapabilities
                 return EnterpriseCapabilities(self.enterprise).inventory()
+            if action == "capabilityEnable":
+                from core.enterprise_capabilities import EnterpriseCapabilities
+                result = EnterpriseCapabilities(self.enterprise).set_enabled(p.get("selection_key"), p.get("enabled"))
+                self.s.publish({"event": "enterprise_changed"})
+                return result
             if action == "capabilityCredential":
                 from core.enterprise_capabilities import EnterpriseCapabilities
                 result = EnterpriseCapabilities(self.enterprise).set_credential(p.get("selection_key"), p.get("value"))

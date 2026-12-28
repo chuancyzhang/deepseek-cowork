@@ -34,10 +34,10 @@ class Management:
         "skills.configure", "skills.read", "skills.write", "skills.import", "skills.export", "skills.delete",
         "skills.browser_status", "skills.browser_action",
         "skills.computer_status", "skills.computer_prepare", "skills.computer_control", "skills.computer_settings",
-        "mcp.list", "mcp.parse", "mcp.save", "mcp.delete", "mcp.test", "experts.list", "experts.save", "experts.delete",
+        "mcp.list", "mcp.enable", "mcp.parse", "mcp.save", "mcp.delete", "mcp.test", "experts.list", "experts.save", "experts.delete",
         "favorites.list", "favorites.save", "favorites.delete", "favorites.history", "favorites.run", "favorites.reuse",
         "favorites.from_answer",
-        "variables.list", "variables.save", "variables.delete", "variables.undo",
+        "variables.list", "variables.text", "variables.save", "variables.delete", "variables.undo",
         "themes.list", "themes.resolve", "themes.activate", "themes.appearance", "themes.delete",
         "themes.import", "themes.export", "themes.preview", "themes.commit_preview", "themes.discard_preview", "themes.fonts", "settings.general",
         "settings.delete_model", "settings.channels", "settings.channel_save",
@@ -171,6 +171,8 @@ class Management:
                 items = snapshot.display_skills()
                 for item in items:
                     item["editable"] = bool(manager.is_skill_editable(item["name"]))
+                if p.get("tools"):
+                    return self._tool_inventory(items)
                 return items
             if action == "get":
                 record = next((item for item in snapshot.display_skills() if item["name"] == name), None)
@@ -179,11 +181,19 @@ class Management:
                 fields = manager.get_skill_config_fields(name)
                 values = self.config.get_skill_config(name)
                 # Passwords can be replaced; listing never exposes their values.
-                public = {key: value for key, value in values.items() if not any(field.get("name") == key and field.get("kind") == "secret" for field in fields)}
-                return {**record, "fields": fields, "values": public, "configured_fields": list(values),
+                public = {field["name"]: values[field["name"]] for field in fields
+                          if field["kind"] != "secret" and field["name"] in values}
+                managed = [{"id": server["id"], "name": server["name"], "transport": server["transport"]}
+                           for server in self.config.get_mcp_servers() if server["source_skill"] == name]
+                return {**record, "fields": fields, "values": public, "configured_fields": list(values), "managed": managed,
                         "files": self.checked(manager.list_skill_files(name))}
             if action == "enable":
-                if not p["enabled"] and (manager.skill_records.get(name) or {}).get("source_kind") == "core_builtin":
+                entry = next((item for item in snapshot.display_skills() if item["name"] == name), None)
+                if not entry or type(p.get("enabled")) is not bool:
+                    raise ValueError("请选择有效的工具和开关状态。")
+                if p["enabled"] and not entry["config_status"]["complete"]:
+                    raise ValueError("请先完成连接配置。")
+                if not p["enabled"] and entry.get("source_kind") == "core_builtin":
                     raise ValueError("内置技能默认启用，不能停用。")
                 if name == "multimedia":
                     with self.s.media.lock:
@@ -191,19 +201,48 @@ class Management:
                         self.s.media.reconcile()
                     self.s.publish({"event": "settings_changed"})
                 else:
-                    self.config.set_skill_enabled(name, bool(p["enabled"]), persist_strict=True)
+                    with self.config.batch_save():
+                        self.config.set_skill_enabled(name, p["enabled"])
+                        if p["enabled"]:
+                            self._bind_skill_servers(manager, name, True)
                 self.skill_change("enabled" if p["enabled"] else "disabled", [name])
                 return {"saved": True}
             if action == "configure":
                 if name == "multimedia":
                     raise ValueError("请在多媒体技能的模型配置页保存，保留配置校验与版本检查。")
-                values = {**self.config.get_skill_config(name), **p["values"]}
-                status = manager.get_skill_config_status(name, values)
-                if not status.get("complete"):
-                    raise ValueError("；".join([*("请填写：" + name for name in status.get("missing_required", [])), *status.get("config_errors", [])]))
-                self.config.set_skill_config(name, values)
-                from core.connection_retirement import complete_skill_reconfiguration
-                complete_skill_reconfiguration(self.config, name)
+                fields = manager.get_skill_config_fields(name)
+                previous = self.config.get_skill_config(name)
+                changes = p.get("values", {})
+                if not fields or not isinstance(changes, dict) or changes.keys() - {field["name"] for field in fields}:
+                    raise ValueError("连接字段已变化，请重新打开详情。")
+                disconnect = p.get("disconnect") is True
+                values = {} if disconnect else {**previous, **changes}
+                if not disconnect:
+                    for field in fields:
+                        key = field["name"]
+                        if field["kind"] == "secret" and not str(changes.get(key, "")).strip() and previous.get(key):
+                            values[key] = previous[key]
+                            if any(k.lower().endswith(("url", "endpoint", "host", "address"))
+                                   and previous.get(k, f.get("default", "")) != changes[k]
+                                   for f in fields if (k := f["name"]) in changes):
+                                raise ValueError("更换服务地址时，请重新填写凭据。")
+                    status = manager.get_skill_config_status(name, values)
+                    if not status.get("complete"):
+                        labels = {field["name"]: field["label"] for field in fields}
+                        raise ValueError("；".join([*("请填写" + labels[key] for key in status["missing_required"]),
+                                                    *status["config_errors"]]))
+                entry = next((item for item in snapshot.display_skills() if item["name"] == name), None)
+                if not entry or entry["source_kind"] == "core_builtin":
+                    raise ValueError("内置技能只读。")
+                with self.config.batch_save():
+                    self.config.set_skill_config(name, values)
+                    self._bind_skill_servers(manager, name, entry["enabled"] or p.get("enable") is True, disconnect=disconnect)
+                    if disconnect or p.get("enable") is True:
+                        self.config.set_skill_enabled(name, not disconnect)
+                if not disconnect:
+                    from core.connection_retirement import complete_skill_reconfiguration
+                    complete_skill_reconfiguration(self.config, name)
+                log.info("tool_connection_saved skill=%s disconnect=%s enable=%s", name, disconnect, p.get("enable") is True)
                 self.skill_change("updated", [name])
                 return {"saved": True}
             if action == "read":
@@ -224,6 +263,12 @@ class Management:
             if action == "export":
                 return self.checked(manager.export_skill(name, p["path"]))
             if action == "delete":
+                if not manager.is_skill_editable(name):
+                    raise ValueError("只读技能不能删除。")
+                with self.config.batch_save():
+                    self.config.set_skill_config(name, {})
+                    self._bind_skill_servers(manager, name, False, disconnect=True)
+                    self.config.set_skill_enabled(name, False)
                 result = self.checked(manager.delete_skill(name))
                 if result.get("status") != "deleted":
                     raise ValueError(result.get("message") or "此技能不能删除。")
@@ -253,7 +298,16 @@ class Management:
                 return parsed
             servers = self.config.get_mcp_servers()
             if action == "list":
-                return servers
+                return [self._public_server(server) for server in servers]
+            if action == "enable":
+                server = next((item for item in servers if item["id"] == p.get("id")), None)
+                if not server or type(p.get("enabled")) is not bool:
+                    raise ValueError("连接不存在，请刷新后重试。")
+                if server["managed_by_skill"]:
+                    raise ValueError("请从对应工具管理连接。")
+                server["enabled"] = p["enabled"]
+                with self.config.batch_save():
+                    self.config.set_mcp_servers(servers)
             if action == "test":
                 from core.mcp_client import test_mcp_server_connection
                 target = next((server for server in servers if server["id"] == p.get("id")), None)
@@ -261,18 +315,40 @@ class Management:
                     raise ValueError("连接不存在，请先保存。")
                 return self.s.jobs.submit("测试 " + str(target.get("name") or target["id"]),
                     lambda cancelled, progress: self.checked(test_mcp_server_connection(target, config_manager=self.config,
-                        skill_manager=self.s.state.skill_catalog.snapshot().manager)))
+                        skill_manager=self.s.state.skill_catalog.snapshot().manager,reconfiguration_test=True)))
             if action == "save":
-                from core.config_manager import parse_mcp_servers_json
+                from core.config_manager import parse_mcp_servers_json, normalize_mcp_servers
                 incoming = parse_mcp_servers_json(p["value"])
+                normalized = normalize_mcp_servers(incoming)
+                if not normalized or len(normalized) != len(incoming):
+                    raise ValueError("请检查 MCP 服务配置。")
+                for server, target in zip(incoming, normalized):
+                    server["id"] = target["id"]
+                    current = next((item for item in servers if item["id"] == target["id"]), None)
+                    if target["managed_by_skill"] or current and current["managed_by_skill"]:
+                        raise ValueError("请从对应工具管理连接。")
+                    if not current:
+                        continue
+                    for key in ("env", "headers"):
+                        if current.get(key) and key not in server:
+                            if any(target[k] != current[k] for k in ("transport", "command", "args", "cwd", "url")):
+                                raise ValueError("更改程序、参数或地址时，请重新填写连接认证。")
+                            server[key] = current[key]
+                    server.pop("connection_setup_required", None)
+                    server.pop("connection_ref", None)
+                with self.config.batch_save():
+                    self.config.upsert_mcp_servers(incoming)
                 for server in incoming:
-                    if any(item["id"] == server.get("id") for item in servers):
+                    if server.get("id"):
                         self.config.prepare_mcp_reconfiguration(server["id"])
-                self.config.upsert_mcp_servers(incoming)
             elif action == "delete":
+                if any(item["id"] == p["id"] and item["managed_by_skill"] for item in servers):
+                    raise ValueError("请从对应工具管理连接。")
                 self.config.prepare_mcp_reconfiguration(p["id"])
                 self.config.set_mcp_servers([item for item in servers if item["id"] != p["id"]])
             self.s.state.skill_catalog.reload(reason="desktop_mcp_change")
+            self.s.publish({"event": "skills_changed"})
+            log.info("desktop_mcp_change action=%s", action)
             return {"saved": True}
         if method.startswith("experts."):
             items = self.config.get_agent_profiles()
@@ -314,10 +390,15 @@ class Management:
                 return self.s.automations.run(p["id"], operation_id=p["request_id"], inputs={
                     "revision": p["revision"], "prompt": p["prompt"], "paths": p.get("paths", []),
                     "project_path": p.get("project_path", ""),
+                    **({"fields": p["fields"]} if "fields" in p else {}),
                     **({"model_id": p["model_id"]} if p.get("model_id") else {}),
                 })
-            return self.s.automations.run(p["id"], source=p.get("source") or "task", operation_id=p.get("request_id") or "")
+            inputs = {"revision": p.get("revision"), "fields": p["fields"]} if "fields" in p else None
+            return self.s.automations.run(p["id"], source=p.get("source") or "task",
+                                          operation_id=p.get("request_id") or "", inputs=inputs)
         if method.startswith("variables."):
+            if action == "text":
+                return self.config.get_variable_store().get_text_by_id(p["id"])
             if action == "list":
                 return self.config.list_app_variables(query=str(p.get("query") or ""))
             if action == "save":
@@ -421,6 +502,57 @@ class Management:
             self.s.publish({"event": "settings_changed"})
             return self.s.public_settings()
         raise ValueError("不支持的管理操作。")
+
+    def _bind_skill_servers(self, manager, name, enabled, *, disconnect=False):
+        """Commit owned transports with their tool. An unrelated service may not be replaced."""
+        if not disconnect and not manager.get_skill_mcp_server_presets(name):
+            return
+        servers = [item for item in self.config.get_mcp_servers() if item["source_skill"] != name]
+        if not disconnect:
+            generated = self.checked(manager.build_skill_mcp_server_configs(name, prepare_dependencies=False))
+            for item in generated["servers"]:
+                if any(existing["id"] == item["id"] for existing in servers):
+                    raise ValueError("已有同名 MCP 服务，请先在管理连接中核对。")
+                servers.append({**item, "enabled": enabled})
+        self.config.set_mcp_servers(servers)
+
+    @staticmethod
+    def _public_server(server):
+        public = {k: v for k, v in server.items() if k not in ("env", "headers")}
+        if server.get("managed_by_skill"):
+            public["args"] = []
+        public["protected_fields"] = [key for key in ("env", "headers") if server.get(key)]
+        return public
+
+    def _tool_inventory(self, skills):
+        from core.connection_retirement import mcp_issue
+        from core.skillhub import read_origin
+        tools = []
+        for skill in skills:
+            if skill.get("source_format") in ("mcp", "mcp_server") or skill["name"].startswith("mcp-server-"):
+                continue
+            status = skill["config_status"]
+            if skill.get("editable"):
+                try:
+                    origin = read_origin(skill["path"]) or {}
+                    skill["origin"] = {key: origin.get(key) for key in ("source", "slug", "version", "namespace")}
+                except (ValueError, OSError):
+                    skill["issue"] = "无法读取 SkillHub 来源，请检查安装记录。"
+            if skill["name"] == "multimedia":
+                from core.multimedia import configuration, SKILL_CAPABILITIES
+                bindings = configuration(self.config)["bindings"]
+                status = {"has_config": True, "complete": any(bindings.get(key) for key in SKILL_CAPABILITIES)}
+            tools.append({**skill, "tool_id": "skill:" + skill["name"], "provider": "skill",
+                          "needs_setup": not status["complete"] or bool(skill.get("issue")), "connection": status["has_config"],
+                          "locked": skill.get("source_kind") == "core_builtin"})
+        for server in self.config.get_mcp_servers():
+            if server.get("managed_by_skill") and any(item["name"] == server["source_skill"] for item in tools):
+                continue
+            issue = mcp_issue(server, self.config)
+            tools.append({**self._public_server(server), "tool_id": "mcp:" + server["id"], "provider": "mcp",
+                          "connection": True, "needs_setup": bool(issue), "issue": issue,
+                          "description": "本机程序" if server["transport"] == "stdio" else "远程连接"})
+        return tools
 
     def computer_control(self, p):
         from .computer_use_backend import get_session

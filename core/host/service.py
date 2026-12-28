@@ -359,7 +359,7 @@ class DesktopService:
             self.state.skill_catalog.start_preload()
             return {"accepted": True}
         if method == "skills.list":
-            return self.state.skill_catalog.snapshot().list_skills()
+            return self.state.skill_catalog.snapshot().list_skills(picker=p.get("picker") is True)
         if method == "workbench.result":
             return self.request_agent({**p, "action": "workbench_result"})
         if method == "app.shutdown":

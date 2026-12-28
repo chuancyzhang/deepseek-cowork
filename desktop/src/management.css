@@ -89,6 +89,7 @@ body{font-family:var(--font-family);font-size:calc(14px * var(--font-scale))}
 .form-grid details{font-size:13px}.form-grid details>summary{padding:10px 0;cursor:pointer}.form-grid details[open]>summary{margin-bottom:12px}
 .form-grid label.check-line{display:flex;flex-direction:row;align-items:center;gap:9px;line-height:1.65}.check-line input{width:15px;height:15px;margin:0;accent-color:var(--primary)}
 .input-action{display:flex;gap:10px;align-items:center}.input-action input{flex:1;min-width:0}.input-action button{flex-shrink:0}
+.detail-form .form-actions{scroll-margin-block-end:16px}
 .form-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding-top:18px;margin-top:22px;border-top:1px solid var(--line)}
 .code-input{width:100%;font:13px/1.7 var(--mono-font);white-space:pre;overflow:auto;tab-size:2}.skill-file{min-height:430px;resize:vertical;margin-bottom:20px}
 .skill-picker{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;max-height:300px;overflow:auto;padding:8px;border:1px solid var(--line);border-radius:8px}

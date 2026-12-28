@@ -1700,7 +1700,7 @@ def _run_browser_skill_cli(args, timeout_seconds=120, abort_check=None):
                 "code": "browser_skill_not_ready",
                 "message": (
                     "浏览器自动化尚未就绪。请前往"
-                    "“能力 → 技能 → BrowserSkill（外部浏览器）”完成设置和连接检查。"
+                    "“能力 → 工具 → BrowserSkill（外部浏览器）”完成设置和连接检查。"
                 ),
                 "detail": status.get("health_error") or status.get("state_text"),
             },

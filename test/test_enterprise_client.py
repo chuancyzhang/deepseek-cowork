@@ -419,6 +419,22 @@ def test_enterprise_capability_keys_and_member_bearer_stay_scoped(tmp_path):
     assert manifest["items"] == [{"id": capability_id, "kind": "mcp", "version": 1},
                                  {"id": expert_id, "kind": "expert", "version": 2}]
     assert capabilities.credential(old_identity, server) == "member-only-credential"
+    capabilities.set_enabled(key, False)
+    disabled = capabilities.inventory()["items"]
+    assert not disabled[0]["enabled"] and not disabled[1]["available"]
+    with pytest.raises(EnterpriseError, match="启用"):
+        capabilities.selection([], expert_key)
+    server["policy"] = "required"
+    assert capabilities.inventory()["items"][0]["enabled"]
+    with pytest.raises(EnterpriseError, match="统一启用"):
+        capabilities.set_enabled(key, False)
+    server["policy"] = "default"
+    assert not capabilities.inventory()["items"][0]["enabled"]
+    capabilities.set_enabled(key, True)
+    expert["policy"] = "optional"
+    assert not capabilities.inventory()["items"][1]["enabled"]
+    capabilities.set_enabled(expert_key, True)
+    assert capabilities.inventory()["items"][1]["enabled"]
     server["config"]["url"] = "https://another.example/mcp"
     assert not capabilities.inventory()["items"][0]["credential_configured"]
     state = store.read()
@@ -716,7 +732,8 @@ def test_new_desktop_follows_member_default_until_a_personal_model_is_configured
         _, changed, _ = store.update_authorization(state, {"member": member, "models": state["models"]})
         assert changed
         media = SimpleNamespace(model_usage=lambda p: {"chat_supported": None}, connection_test=lambda p: None)
-        desktop = SimpleNamespace(config=config, media=media)
+        engine = SimpleNamespace(model_options=lambda profile: {})
+        desktop = SimpleNamespace(config=config, media=media, state=SimpleNamespace(engines={"cowork": engine}))
         def selected():
             return DesktopService.chat_model_settings(desktop)["selected_model_id"]
         assert selected() == store.profiles()[0]["id"]

@@ -1,7 +1,7 @@
 import {brandedModel} from './host/enterpriseIdentity';
 import {useEnterpriseAccount} from './host/EnterpriseAccount';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { ArrowLeft, ArrowUp, BookOpen, Check, ChevronDown, ChevronRight, FileText, Folder, Link, LoaderCircle, MessageCircleQuestion, MessageSquare, Paperclip, Play, Plus, Puzzle, Search, ShieldCheck, SlidersHorizontal, Square, UserRound, X } from 'lucide-react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { ArrowLeft, ArrowUp, BookOpen, Check, ChevronDown, ChevronRight, FileText, Folder, Link, LoaderCircle, MessageCircleQuestion, MessageSquare, Paperclip, Play, Plus, Puzzle, Wrench, Search, ShieldCheck, SlidersHorizontal, Square, UserRound, X } from 'lucide-react';
 import type { Attachment, Conversation, Settings, ModePlugin } from './types';
 import type {Drafts} from './drafts';
 import {folderLabel} from './projects';
@@ -41,7 +41,8 @@ type Props = {
   setupModel?: () => void;
   modes?: ModePlugin[]; creation?: boolean; enterCreation?: () => Promise<void>; exitCreation?: () => Promise<void>;
 };
-const categories = [['mode', '模式', SlidersHorizontal], ['experts', '专家', UserRound], ['skills', '技能', Puzzle], ['connectors', '连接器', Link], ['conversations', '对话', MessageSquare], ['variables', '插入变量', FileText]] as const;
+const QuickConnection=lazy(()=>import('./management/ConnectionForm'));
+const categories = [['mode', '模式', SlidersHorizontal], ['experts', '专家', UserRound], ['skills', '工具', Wrench], ['conversations', '对话', MessageSquare], ['variables', '常用文本', FileText]] as const;
 const menuHeights = {
   add: {min: 180, max: 324, preferAbove: 324},
   mention: {min: 208, max: 350, preferAbove: 350},
@@ -49,7 +50,7 @@ const menuHeights = {
   model: {min: 208, max: 420, preferAbove: 300},
 };
 type ComposerMenu = keyof typeof menuHeights;
-const enterpriseKinds: Partial<Record<string, EnterpriseCapabilityKind>> = {skills: 'skill', connectors: 'mcp', experts: 'expert'};
+const enterpriseKinds: Partial<Record<string, EnterpriseCapabilityKind>> = {skills: 'skill', experts: 'expert'};
 const enterpriseSelection = (key: string) => key.startsWith('enterprise.') || key.startsWith('mcp-server-enterprise_');
 function restoreRemovedModelFocus(row: HTMLButtonElement | null) {
   if (!row) return;
@@ -87,6 +88,26 @@ export default function Composer(props: Props) {
     return () => {current = false;};
   }, [menu, generation, syncAttempt]);
   const folders = useRef<HTMLDetailsElement>(null);
+  const [connecting,setConnecting]=useState<{name:string;cid?:string}|null>(null);
+  const [toolChoices,setToolChoices]=useState<{name:string;display_name:string;connectable?:boolean}[]|null>(null);
+  const needsCatalog=skills.length>0 || !active && text.trim().length>=3;
+  useEffect(()=>window.cowork.onEvents(events=>{
+    if(events.some(event=>event.event==='skills_changed'))setToolChoices(null);
+  }),[]);
+  useEffect(()=>{
+    if(!needsCatalog||toolChoices)return;
+    let alive=true;
+    void call<any[]>('skills.list',{picker:true}).then(list=>{
+      if(alive)setToolChoices(list);
+    }).catch(failure=>{if(alive)error(failure.message);});
+    return ()=>{alive=false;};
+  },[conversation?.id,needsCatalog,toolChoices]);
+  const suggestion=useMemo(()=>{
+    if(active||!text.trim()||connecting)return;
+    const draft=text.toLocaleLowerCase();
+    return toolChoices?.find(item=>item.connectable && item.display_name?.length>=3 &&
+      draft.includes(item.display_name.toLocaleLowerCase()));
+  },[toolChoices,text,active,connecting]);
   const previousId = useRef(conversation?.id), hover = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lists = useRef(new Map<string, Promise<any[]>>());
   const prefs = conversation?.meta || {}, refs: any[] = prefs.conversation_refs || [], knowledge: any[] = prefs.knowledge_refs || [];
@@ -157,7 +178,7 @@ export default function Composer(props: Props) {
       document.removeEventListener('keydown', dismissFolders, true);
     };
   }, []);
-  useEffect(() => { if (previousId.current) close(); previousId.current = conversation?.id; }, [conversation?.id]);
+  useEffect(() => { setConnecting(null);if (previousId.current) close(); previousId.current = conversation?.id; }, [conversation?.id]);
   useEffect(() => {
     if (!menu || !enterpriseKind) return;
     return window.cowork.onEvents(events => {if (events.some(event => event.event === 'enterprise_changed')) close();});
@@ -233,9 +254,13 @@ export default function Composer(props: Props) {
     let alive = true; setLoading(true);
     const method = section === 'experts' ? 'experts.list' : section === 'variables' ? 'variables.list' : 'skills.list';
     let request = lists.current.get(method);
-    if (!request) {request = call<any[]>(method); lists.current.set(method, request);}
+    if (!request) {request = call<any[]>(method,method==='skills.list'?{picker:true}:undefined); lists.current.set(method, request);}
     const currentRequest = request;
-    void request.then(value => { if (alive) setItems(value); }).catch(failure => {
+    void request.then(value => {
+      if (!alive)return;
+      setItems(value);
+      if(method==='skills.list')setToolChoices(value);
+    }).catch(failure => {
       if (lists.current.get(method) === currentRequest) lists.current.delete(method);
       if (alive) setFailure(failure.message);
     }).finally(() => { if (alive) setLoading(false); });
@@ -254,7 +279,10 @@ export default function Composer(props: Props) {
       if (pending) setPending({...pending, expert, defaultModel});
       else await applyPreference({conversation_agent: expert, ...(defaultModel ? {selected_model_id: defaultModel} : {})}, true);
     }
-    if (['skills', 'connectors'].includes(section)) {
+    if (section === 'skills') {
+      if(item.connectable&&!skills.includes(item.name)){
+        close();setConnecting({name:item.name,cid:conversation?.id});return;
+      }
       const selected = pending?.skills || skills, next = selected.includes(item.name) ? selected.filter(name => name !== item.name) : [...selected, item.name];
       if (pending) setPending({...pending, skills: next}); else await applyPreference({selected_skill_names: next});
     }
@@ -262,7 +290,23 @@ export default function Composer(props: Props) {
       if (pending) setPending({...pending, references: pending.references.includes(item.id) ? pending.references.filter(id => id !== item.id) : [...pending.references, item.id]});
       else { setBusy(true); try { if (refs.some(ref => ref.session_id === item.id)) await props.preferences({conversation_refs: refs.filter(ref => ref.session_id !== item.id)}); else await reference(item.id); } catch (failure) { setFailure((failure as Error).message); } finally { setBusy(false); } }
     }
-    if (section === 'variables') { setText(text + '${' + item.name + '}'); close(); textarea.current?.focus(); }
+    if (section === 'variables') {
+      const field = textarea.current;
+      if (!field) return;
+      const start = field.selectionStart, end = field.selectionEnd;
+      setBusy(true); setFailure('');
+      try {
+        const value = await call<string>('variables.text', {id: item.id});
+        if (latest.current.conversation?.id !== conversation?.id || field !== textarea.current || !field.isConnected) return;
+        if (latest.current.text !== text || field.value !== text) throw Error('草稿已更新，请重新选择文本。');
+        close(); field.focus(); field.setSelectionRange(start, end);
+        // Chromium keeps insertText in its native undo stack.
+        if (!document.execCommand('insertText', false, value)) {
+          setText(text.slice(0, start) + value + text.slice(end));
+          requestAnimationFrame(() => field.setSelectionRange(start + value.length, start + value.length));
+        }
+      } catch (reason) {setFailure((reason as Error).message);} finally {setBusy(false);}
+    }
   }
   async function applyMention() {
     if (!pending) return;
@@ -293,8 +337,8 @@ export default function Composer(props: Props) {
   }
   const personal = section === 'conversations' ? conversations.filter(item => item.id !== conversation?.id && !item.meta.archived && item.has_messages)
     : section === 'experts' ? [{id: '', name: '默认助手', description: ''}, ...items.filter(item => item.enabled !== false)]
-    : section === 'variables' ? items.filter(item => item.kind === 'text') : items.filter(item => item.enabled !== false && item.source_kind !== 'core_builtin' && item.name.startsWith('mcp-server-') === (section === 'connectors'));
-  const list = [...personal, ...enterpriseItems.filter(item => item.kind === enterpriseKind && item.selection_key).map(item => ({
+    : section === 'variables' ? items.filter(item => item.kind === 'text') : items.filter(item => item.source_kind !== 'core_builtin' && (item.enabled !== false && !item.connectable || menu==='add' && item.connectable));
+  const list = [...personal, ...enterpriseItems.filter(item => (item.kind === enterpriseKind || section === 'skills' && item.kind === 'mcp') && item.selection_key && item.enabled !== false).map(item => ({
     ...(item.kind === 'expert' ? {id: item.selection_key, name: item.name} : {name: item.selection_key, display_name: item.name}),
     description: item.description, enterprise: item,
   }))];
@@ -307,16 +351,19 @@ export default function Composer(props: Props) {
     section && menu === 'add' ? setSection('') : close();
   }}>
     <div className="composer">
+      {suggestion&&<button type="button" className="text-link connection-suggestion" disabled={busy||sending}
+        onClick={()=>{close();setConnecting({name:suggestion.name,cid:conversation?.id});}}>
+        <Link size={14}/>连接{suggestion.display_name}</button>}
       {attachments.some(isImageAttachment) && conversation && <ImageAttachments key={conversation.id}
         cid={conversation.id} files={attachments.filter(isImageAttachment)} onOpen={props.openFile}
         onRemove={path => setAttachments(attachments.filter(item => item.path !== path))}/>}
       {(skills.length > 0 || refs.length > 0 || knowledge.length > 0 || attachments.some(file => !isImageAttachment(file))) && <div className="composer-contexts">
         {refs.map(ref => <div className="context-chip conversation-chip" key={ref.id}><MessageSquare size={13}/><button title={'查看引用快照：' + ref.title} onClick={() => {open('add', 'conversations');}}><span>对话 {ref.title}</span></button><button aria-label={'移除引用 ' + ref.title} onClick={() => void applyPreference({conversation_refs: refs.filter(item => item.id !== ref.id)})}><X size={12}/></button></div>)}
         {skills.map(name => {
-          const connector = name.startsWith('mcp-server-'), category = connector ? 'connectors' : 'skills';
-          const managed = enterpriseSelection(name), label = (managed ? '企业' : '') + (connector ? '连接器' : '技能');
-          const display = managed ? enterpriseItems.find(item => item.selection_key === name)?.name || (enterprise.loading ? '正在读取' : '当前不可用') : name;
-          return <div className="context-chip skill-chip" key={name}>{connector ? <Link size={13}/> : <Puzzle size={13}/>}<button disabled={busy} title={'选择' + label + '：' + display} aria-label={'选择' + label + ' ' + display} aria-haspopup="dialog" aria-expanded={menu === 'add' && section === category} onClick={() => open('add', category)}><span>{label} {display}</span></button><button disabled={busy} aria-label={'移除能力 ' + display} onClick={() => void applyPreference({selected_skill_names: skills.filter(item => item !== name)})}><X size={12}/></button></div>;
+          const category = 'skills';
+          const managed = enterpriseSelection(name), label = (managed ? '企业' : '') + '工具';
+          const display = managed ? enterpriseItems.find(item => item.selection_key === name)?.name || (enterprise.loading ? '正在读取' : '当前不可用') : toolChoices?.find(tool=>tool.name===name)?.display_name||name;
+          return <div className="context-chip skill-chip" key={name}><Wrench size={13}/><button disabled={busy} title={'选择' + label + '：' + display} aria-label={'选择' + label + ' ' + display} aria-haspopup="dialog" aria-expanded={menu === 'add' && section === category} onClick={() => open('add', category)}><span>{label} {display}</span></button><button disabled={busy} aria-label={'移除能力 ' + display} onClick={() => void applyPreference({selected_skill_names: skills.filter(item => item !== name)})}><X size={12}/></button></div>;
         })}
         {knowledge.map((ref, index) => <div className="context-chip knowledge-chip" key={JSON.stringify(ref)}><BookOpen size={13}/><button title={ref.title || ref.name} onClick={() => void props.browseLibrary().catch(failure => error(failure.message))}><span>资料 {ref.title || ref.name}</span></button><button aria-label={'移除资料 ' + (ref.title || ref.name)} onClick={() => void applyPreference({knowledge_refs: knowledge.filter((_, i) => i !== index)})}><X size={12}/></button></div>)}
         {attachments.filter(file => !isImageAttachment(file)).map(file => <DraftAttachmentChip key={file.path} file={file} cid={conversation?.id || ''} draft={{text, attachments}} input={textarea}
@@ -354,7 +401,7 @@ export default function Composer(props: Props) {
     </details> : prefs.team_space_required ? <span title={prefs.workspace_dir}><Folder size={13}/> 项目工作目录</span> : <button title={prefs.workspace_dir || '聊天工作目录'} onClick={async () => {try {const path = await call<string | null>('dialog.workspace'); if (path) {const cid = await props.ensureConversation(); await call('conversation.workspace', {conversation_id: cid, path});}} catch (failure) {error((failure as Error).message);}}}><Folder size={13}/><span>工作目录 · {prefs.workspace_source === 'chat' || !prefs.workspace_dir ? '聊天工作目录' : prefs.workspace_dir.split(/[\\/]/).pop()}</span></button>}<span>Enter 发送 · Shift+Enter 换行</span></div>}
     {menu && <div key={menu} ref={menuPanel} className={'composer-menu ' + menu + '-menu'} role="dialog" aria-label={menu === 'model' ? '选择对话模型' : menu === 'permission' ? '执行权限' : '添加上下文'}>
       {['add','mention'].includes(menu) ? <>
-        <nav className="composer-menu-nav">{categories.filter(([id]) => menu !== 'mention' || ['experts','skills','connectors','conversations'].includes(id)).map(([id,label,Icon]) => <button key={id} className={section === id ? 'selected' : ''} onMouseEnter={() => {clearTimeout(hover.current); if (menu === 'add' && section !== id) hover.current = setTimeout(() => enterSection(id), 100);}} onMouseLeave={() => clearTimeout(hover.current)} onClick={() => enterSection(id)} onKeyDown={event => {if (event.key === 'ArrowRight') {event.preventDefault(); enterSection(id);}}}><Icon size={15}/><span>{label}</span><ChevronRight size={13}/></button>)}{menu === 'add' && <>{settings?.plugin_actions?.map(action=><button key={action.id} onClick={()=>{close();void props.useAction?.(action.id).catch(failure=>error(failure.message));}}><Play size={15}/>{action.label}{!action.configured&&<small>需配置</small>}</button>)}<hr/><button onClick={() => {close(); void props.browseLibrary().catch(failure => error(failure.message));}}><BookOpen size={15}/>浏览资料库</button><button onClick={() => {close(); void props.attach();}}><Paperclip size={15}/>添加文件</button>{active && (text.trim() || attachments.length > 0) && <button disabled={conversation?.run?.status === 'stopping'} onClick={() => {close(); void props.stop();}}><Square size={14}/>停止当前任务</button>}</>}</nav>
+        <nav className="composer-menu-nav">{categories.filter(([id]) => menu !== 'mention' || ['experts','skills','conversations'].includes(id)).map(([id,label,Icon]) => <button key={id} className={section === id ? 'selected' : ''} onMouseEnter={() => {clearTimeout(hover.current); if (menu === 'add' && section !== id) hover.current = setTimeout(() => enterSection(id), 100);}} onMouseLeave={() => clearTimeout(hover.current)} onClick={() => enterSection(id)} onKeyDown={event => {if (event.key === 'ArrowRight') {event.preventDefault(); enterSection(id);}}}><Icon size={15}/><span>{label}</span><ChevronRight size={13}/></button>)}{menu === 'add' && <>{settings?.plugin_actions?.map(action=><button key={action.id} onClick={()=>{close();void props.useAction?.(action.id).catch(failure=>error(failure.message));}}><Play size={15}/>{action.label}{!action.configured&&<small>需配置</small>}</button>)}<hr/><button onClick={() => {close(); void props.browseLibrary().catch(failure => error(failure.message));}}><BookOpen size={15}/>浏览资料库</button><button onClick={() => {close(); void props.attach();}}><Paperclip size={15}/>添加文件</button>{active && (text.trim() || attachments.length > 0) && <button disabled={conversation?.run?.status === 'stopping'} onClick={() => {close(); void props.stop();}}><Square size={14}/>停止当前任务</button>}</>}</nav>
         {section && <section className="composer-submenu"><div className="submenu-heading"><button className="icon-button submenu-back" title="返回" onClick={() => setSection('')}><ArrowLeft size={14}/></button><strong>{categories.find(([id]) => id === section)?.[1]}</strong></div>
           {section === 'mode' ? <div className="picker-list">
             {modes.map(item => <button className="picker-row" disabled={busy || item.scope==='run' && active && !props.creation || props.creation && item.mode==='grilling'} key={item.mode} onClick={async()=>{setBusy(true);try {if(item.mode==='creation'){await props.enterCreation?.();close();}else if(props.creation){await props.exitCreation?.();close();}else await applyPreference({mode:item.mode,grill_execution_confirmed:false},true);}catch(reason){setFailure((reason as Error).message);}finally{setBusy(false);}}}>{item.mode==='grilling'?<MessageCircleQuestion size={16}/>:item.mode==='creation'?<Puzzle size={16}/>:<Play size={16}/>}<span>{item.name}<small>{props.creation&&item.mode==='grilling'?'退出创造后可选择拷问模式':item.description}</small></span>{(props.creation?'creation':prefs.mode||'execution')===item.mode&&<Check size={14}/>}</button>)}
@@ -362,17 +409,19 @@ export default function Composer(props: Props) {
           </div> : <>
             <label className="picker-search"><Search size={14}/><input aria-label="搜索上下文" placeholder="搜索" value={query} onChange={event => setQuery(event.target.value)}/></label>
             {loading ? <div className="picker-empty"><LoaderCircle size={16} className="spin"/>正在读取…</div> : <div className="picker-list">{matching.map(item => {
-              const key = section + ':' + (item.id || item.name), isExpanded = expanded.includes(key), selectable = section !== 'variables';
+              const key = section + ':' + (item.id || item.name), isExpanded = expanded.includes(key), selectable = section !== 'variables'&&!item.connectable;
               const label = item.display_name || item.title || item.name, description = String(item.description || '');
               return <div className={'context-option ' + (selected(item) ? 'checked' : '')} key={key}>
                 <button className="picker-row" aria-pressed={selectable ? selected(item) : undefined} disabled={busy || item.enterprise?.available === false} onClick={() => void select(item)}>
                   {selectable && <span className={'context-check ' + (section === 'experts' ? 'single' : '')}>{selected(item) && <Check size={12}/>}</span>}
-                  <span>{label}{item.enterprise && <small>{enterpriseSource(packageBrandName ?? enterprise.catalog?.platform_name, item.enterprise)}{item.enterprise.available === false && (' · ' + (item.enterprise.reason || '不可用'))}</small>}</span>
+                  <span>{label}{item.connectable&&<small>连接并启用</small>}{item.enterprise && <small>{enterpriseSource(packageBrandName ?? enterprise.catalog?.platform_name, item.enterprise)}{item.enterprise.available === false && (' · ' + (item.enterprise.reason || '不可用'))}</small>}</span>
                 </button>
                 {description && <div className="context-description"><p className={isExpanded ? 'expanded' : ''}>{description}</p><button aria-expanded={isExpanded} aria-label={(isExpanded ? '收起' : '展开') + label + '说明'} onClick={() => setExpanded(previous => isExpanded ? previous.filter(id => id !== key) : [...previous, key])}>{isExpanded ? '收起说明' : '展开说明'}</button></div>}
               </div>;
             })}{enterpriseKind && enterprise.loading && <div className="picker-empty" role="status"><LoaderCircle size={14} className="spin"/>正在读取企业能力…</div>}
             {enterpriseKind && enterprise.failure && <p role="alert" className="error-text">{enterprise.failure} <button className="text-link" onClick={enterprise.reload}>重试</button></p>}
+            {section === 'variables' && <button className="picker-row" onClick={() => {close();void props.route('variables');}}>管理常用文本<ChevronRight size={14}/></button>}
+            {section === 'skills' && <button className="picker-row" onClick={() => {close();void props.route('tools');}}>管理工具与连接<ChevronRight size={14}/></button>}
             {!matching.length && !(enterpriseKind && enterprise.loading) && <p className="picker-empty">{query ? '没有匹配的内容' : '暂无可选内容'}</p>}</div>}
           </>}{failure && <p role="alert" className="error-text">{failure}</p>}
         </section>}
@@ -390,5 +439,11 @@ export default function Composer(props: Props) {
           <p className="muted">{query ? '没有匹配的对话模型' : '尚未配置对话模型'}</p>}
       </div><label className="reasoning-select">推理深度<select disabled={busy} value={prefs.reasoning_effort || ''} onChange={event => void applyPreference({reasoning_effort: event.target.value})}>{['', ...new Set([...(model?.reasoning_efforts || ['none','low','medium','high','xhigh','max']), ...(prefs.reasoning_effort ? [prefs.reasoning_effort] : [])])].map(level => <option key={level} value={level} disabled={Boolean(level && efforts && !efforts.includes(level))}>{({none:'关闭',low:'低',medium:'中',high:'高',xhigh:'更高',max:'最高'} as Record<string,string>)[level] || level || '服务默认'}</option>)}</select></label>{failure && <p className="error-text">{failure}</p>}<button className="picker-row" onClick={() => {close(); void props.route('settings');}}>管理对话模型<ChevronRight size={14}/></button></section>}
     </div>}
+    {connecting&&connecting.cid===conversation?.id&&<Suspense fallback={null}><QuickConnection name={connecting.name} close={()=>setConnecting(null)}
+      saved={async()=>{
+        if(latest.current.conversation?.id!==connecting.cid)return;
+        await props.preferences({selected_skill_names:[...new Set([...latest.current.skills,connecting.name])]},connecting.cid);
+        setConnecting(null);textarea.current?.focus();
+      }}/></Suspense>}
   </div>;
 }

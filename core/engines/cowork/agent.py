@@ -683,8 +683,6 @@ class LLMWorker(ProductWorker):
         self._grill_prompt_reset = False
         self._tool_tasks_recovered = False
         self._last_tool_exposure_signature = None
-        if self.is_subagent:
-            self.run_context["app_variable_access"] = False
         self.started_in_grill_mode = (
             str(self.run_context.get("mode") or "") == RUN_MODE_GRILLING
         )
@@ -818,6 +816,7 @@ class LLMWorker(ProductWorker):
         if runtime is not None:
             runtime.install(self.skill_manager)
         self.skill_manager.browser_run_context = self.run_context
+        self._prepare_selected_mcp()
         self._refresh_tool_definitions()
         payload = event.to_dict() if hasattr(event, "to_dict") else dict(event or {})
         if isinstance(current_messages, list):
@@ -876,7 +875,7 @@ class LLMWorker(ProductWorker):
         for item in tools:
             func = item.get("function") if isinstance(item, dict) else None
             name = func.get("name") if isinstance(func, dict) else ""
-            if self.is_subagent and (name in AGENT_MANAGEMENT_TOOLS or name == "lookup_app_variable"):
+            if self.is_subagent and name in AGENT_MANAGEMENT_TOOLS:
                 continue
             if name and not self.skill_manager.is_tool_allowed(name, self._current_run_mode()):
                 continue
@@ -1657,7 +1656,7 @@ class LLMWorker(ProductWorker):
             "策略 [内置技能目录]: 按运行上下文中的内置技能用途选择能力，无需用户先安装或手动选择。遵循本轮加载的技能说明；目录不代表额外授权。查询能力配置与不可用原因使用 capability-manager；可复用任务和定时计划使用 task-automation；参考材料沉淀为模板 Skill 使用 template-creator，创建、更新或安装 Skill 使用 skill_builder。只有用户明确要求未来执行或周期运行时才安排计划，不把当前任务等待完成自动转为计划。",
             "Imported / agent script skill 规则: 已命中包含 `script_entries` 的 imported/agent skill 时，优先调用 `run_skill_script`，不要用 `glob`、`grep` 或 `bash` 猜测 Skill 目录和脚本路径。",
             "策略 [命令]: 当前清单暴露对应工具时，数据处理、批量文本、计算和 Python 检查优先用 'run_python_code'；项目命令、构建测试、git/npm/npx、管道或现有 CLI 使用 'bash'。Node.js 工具选择必须服从动态运行时判定；不要为内联 Python/JavaScript 额外套一层 shell。",
-            "能力分层: 浏览器自动化、网页搜索、金融数据等可选随包能力位于 `ai_skills/`；文档读取等基础能力内置可用。可选能力在“能力 → 技能”中管理，配置入口以能力状态返回的信息为准；文档与数据分析基础依赖随应用提供。",
+            "能力分层: 浏览器自动化、网页搜索、金融数据等可选随包能力位于 `ai_skills/`；文档读取等基础能力内置可用。可选能力从侧栏底部“能力 → 工具”管理，配置入口以能力状态返回的信息为准；文档与数据分析基础依赖随应用提供。",
             "策略 [文本文件]: 'glob' 只查路径，'grep' 定位内容，'text_file_read' 按需读取有序文本。'apply_patch' 是创建、更新、移动或删除普通文本内容的唯一工具。这些工具不解析或生成 DOCX/PPTX/XLSX/XLS/PDF。",
             "策略 [局部编辑]: 小改动用 'text_file_read' 读取相关段落并提供唯一的原文和上下文。改动涉及多处时读取理解它们所需的范围。工具从当前文件保留编码、BOM 和换行风格，在提交时检测实际冲突。",
             "策略 [补丁格式]: 'apply_patch' 的 patch 必须以 '*** Begin Patch' 开始、以 '*** End Patch' 结束；使用 '*** Add File: path'（内容每行以 + 开头）、'*** Update File: path'、可选 '*** Move to: path'、'@@' 精确上下文 hunk、'*** Delete File: path'，纯追加 hunk 必须以 '*** End of File' 收尾。",
@@ -1813,7 +1812,7 @@ class LLMWorker(ProductWorker):
         else:
             capability_lines.append(
                 "本轮浏览器：外部 BrowserSkill。网页任务使用 browser_skill_cli；"
-                "内置网页自动化已关闭。连接未就绪时提示前往能力 → 技能 → BrowserSkill（外部浏览器），"
+                "内置网页自动化已关闭。连接未就绪时提示前往侧栏底部的能力 → 工具 → BrowserSkill（外部浏览器），"
                 "不得自行切换后端或通过其他工具绕过。技能启停只影响新任务。")
         if available_tool_names:
             tool_lines = []
@@ -1893,7 +1892,7 @@ class LLMWorker(ProductWorker):
                 [
                     "",
                     "# 用户指定能力",
-                    "以下能力由用户通过对话栏的插件入口为当前会话明确指定。除非明显不适用，或受当前运行模式/权限限制，你必须优先参考并使用这些能力。",
+                    "用户在当前对话选择了以下工具。除非明显不适用，或受当前运行模式和权限限制，优先参考并使用这些工具。",
                     *selected_skill_lines,
                     "",
                     "这些用户指定能力的简版说明如下：",
@@ -2900,6 +2899,7 @@ class LLMWorker(ProductWorker):
         self.bootstrap = BootstrapSession.create(
             self.config_manager, self.run_context, current_messages,
             self.workspace_dir, self.is_subagent,
+            selected_mcp=bool(getattr(self.skill_manager, "selected_mcp", lambda _: [])(self.run_context)),
         )
         if self.bootstrap.plugin is not None or self.bootstrap.error_type:
             self._emit_bootstrap_state(self.bootstrap.reason, error_type=self.bootstrap.error_type)

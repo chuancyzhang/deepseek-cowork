@@ -11,6 +11,9 @@ export type EnterpriseCapability = {
   version: number | string;
   selection_key: string;
   available?: boolean;
+  enabled?: boolean;
+  details?: string;
+  policy?: 'optional' | 'default' | 'required';
   reason?: string;
   default_model_id?: string;
   requires_credential?: boolean;

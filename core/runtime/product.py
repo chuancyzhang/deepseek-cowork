@@ -302,8 +302,27 @@ class ProductWorker(EngineWorker):
             self.data_security_run.bind(self._enterprise_capability_runtime.binding)
         self.data_security_run.bind(self._inherited_security)
         self.data_security_run.bind(binding)
+        self._prepare_selected_mcp()
         current_messages = scope_prompt_messages(current_messages, self._enterprise_capability_scope)
         return current_messages
+
+    def _prepare_selected_mcp(self):
+        if not self.run_context.get("selected_skill_names"):
+            return
+        prepare = getattr(self.skill_manager, "prepare_selected_mcp", None)
+        if prepare is None:
+            return
+        endpoints = self.skill_manager.selected_mcp(self.run_context)
+        if not endpoints:
+            return
+        logger = logging.getLogger("core.agent")
+        logger.info("mcp_selection_start run=%s count=%d", self.request_id, len(endpoints))
+        try:
+            prepare(self.run_context)
+        except Exception as exc:
+            logger.warning("mcp_selection_failed run=%s reason=%s", self.request_id, type(exc).__name__)
+            raise
+        logger.info("mcp_selection_ready run=%s count=%d", self.request_id, len(endpoints))
 
     def _bind_product_provider(self, provider):
         from core.data_security import fingerprint

@@ -47,7 +47,7 @@ class DesktopMedia:
     def acquire(self, *, existing=False):
         with self.lock:
             if not existing and not self.enabled:
-                raise ValueError("请在能力 → 技能中启用多媒体。")
+                raise ValueError("请在能力 → 工具中启用多媒体。")
             if self.instance is None:
                 from core.multimedia.runtime import MediaRuntime
                 self.instance = MediaRuntime(self)

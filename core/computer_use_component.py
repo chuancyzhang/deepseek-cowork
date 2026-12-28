@@ -90,7 +90,7 @@ def status():
 
 def executable():
     if not _winapp_ready():
-        raise RuntimeError("电脑操作组件未就绪或校验失败。请在“能力 → 技能 → 电脑操作”中准备或修复组件。")
+        raise RuntimeError("电脑操作组件未就绪或校验失败。请在“能力 → 工具 → 电脑操作”中准备或修复组件。")
     return _directory() / "winapp.exe"
 
 

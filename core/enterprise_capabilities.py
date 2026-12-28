@@ -9,6 +9,10 @@ from urllib.parse import urlsplit
 
 from core.enterprise_client import EnterpriseClient, EnterpriseError, MODEL_PREFIX
 
+_PREFERENCES = """CREATE TABLE IF NOT EXISTS capability_switches (
+    platform TEXT NOT NULL, member TEXT NOT NULL, capability TEXT NOT NULL, enabled INTEGER NOT NULL,
+    PRIMARY KEY (platform, member, capability)
+)"""
 _CREDENTIAL_TABLE = """CREATE TABLE IF NOT EXISTS capability_credentials (
     platform TEXT NOT NULL, member TEXT NOT NULL, capability TEXT NOT NULL,
     endpoint TEXT NOT NULL, secret BLOB NOT NULL,
@@ -97,7 +101,40 @@ class EnterpriseCapabilities:
         rows = result.get("items")
         if not isinstance(rows, list):
             raise EnterpriseError("企业平台返回的能力目录无效，请联系管理员。")
-        return rows
+        with self.client.store.db() as db:
+            db.execute(_PREFERENCES)
+            switches = dict(db.execute("SELECT capability, enabled FROM capability_switches WHERE platform=? AND member=?",
+                                       (binding["platform_id"], binding["member_id"])))
+        result = []
+        for row in rows:
+            policy = row.get("policy", (row.get("config") or {}).get("policy", "default"))
+            if policy not in ("optional", "default", "required"):
+                raise EnterpriseError("企业下发方式无法识别，请更新客户端。")
+            enabled = policy == "required" or bool(switches.get(row["id"], policy == "default"))
+            result.append({**row, "policy": policy, "enabled": enabled})
+        return result
+
+    def set_enabled(self, key, enabled):
+        store = self.client.store
+        binding = identity(store.read())
+        row = next((row for row in self.catalog(binding)
+                    if selection_key(row["kind"], row["id"], binding) == key), None)
+        if row is None or type(enabled) is not bool:
+            raise EnterpriseError("企业授权已变化，请刷新目录。")
+        if row["policy"] == "required":
+            raise EnterpriseError("此项由企业统一启用。")
+        if enabled and row.get("available") is False:
+            raise EnterpriseError("此项暂时不可用，请检查企业授权。")
+        if enabled and row["kind"] == "mcp" and row["config"].get("auth_type") == "bearer" and not self._credential(binding, row):
+            raise EnterpriseError("请先填写企业服务的访问令牌。")
+        self.session(binding)
+        with store.db() as db:
+            current = db.execute("SELECT public FROM connection WHERE id=1").fetchone()
+            if not current or identity(json.loads(current[0])) != binding:
+                raise EnterpriseError("企业账号已改变，请刷新目录。")
+            db.execute("INSERT OR REPLACE INTO capability_switches VALUES (?, ?, ?, ?)",
+                       (binding["platform_id"], binding["member_id"], row["id"], enabled))
+        return {"saved": True}
 
     def check(self, binding, items, *, include_config=False):
         from core.data_security import authorization_check
@@ -134,9 +171,11 @@ class EnterpriseCapabilities:
         def add(row, kinds):
             if not row or row["kind"] not in kinds or row.get("available") is False:
                 raise EnterpriseError("所选企业能力不可用或授权已撤销。输入已保留，请刷新后重新选择。")
+            if row.get("enabled") is False:
+                raise EnterpriseError(f"请先在能力中启用“{row['name']}”。输入已保留。")
             items[row["id"]] = {key: row[key] for key in ("id", "kind", "version")}
             if row["kind"] == "mcp" and row["config"].get("auth_type") == "bearer" and not self._credential(binding, row):
-                raise EnterpriseError(f"请先在企业 MCP 标签页为“{row['name']}”填写访问令牌。")
+                raise EnterpriseError(f"请先在“管理连接”中为“{row['name']}”填写访问令牌。")
             return row
 
         for name in selected:
@@ -158,7 +197,7 @@ class EnterpriseCapabilities:
             raise EnterpriseError("企业 MCP 必须使用 HTTPS 后才能发送访问令牌。")
         value = self._credential(binding, item, decrypt=True)
         if not value:
-            raise EnterpriseError(f"请先在企业 MCP 标签页为“{item['name']}”填写访问令牌。")
+            raise EnterpriseError(f"请先在“管理连接”中为“{item['name']}”填写访问令牌。")
         return value
 
     @staticmethod
@@ -222,12 +261,20 @@ class EnterpriseCapabilities:
         rows = self.catalog(binding)
         model_ids = {model["id"] for model in state.get("models", [])}
         unavailable_mcp = set()
+        disabled = {row["id"] for row in rows if not row["enabled"]}
+        names = {row["id"]: row["name"] for row in rows}
         for row in rows:
             item = {key: row[key] for key in ("id", "kind", "name", "description", "version")}
-            item.update(available=row.get("available", True), selection_key=selection_key(row["kind"], row["id"], binding))
+            item.update(policy=row["policy"], enabled=row["enabled"], available=row.get("available", True), selection_key=selection_key(row["kind"], row["id"], binding))
             if row.get("reason"):
                 item["reason"] = row["reason"]
             config = row.get("config") or {}
+            if row["kind"] == "mcp":
+                item["details"] = "\n".join(filter(None, (config.get("url"), "、".join(config.get("allowed_tools", [])))))
+            else:
+                dependencies = [names[k] for k in config.get("skill_ids", []) + config.get("mcp_ids", []) if k in names]
+                item["details"] = "\n\n".join(filter(None, (config.get("instructions"), "、".join(dependencies),
+                                                           "\n".join(config.get("files", {})))))
             model_id = config.get("default_model_id") if row["kind"] == "expert" else None
             if model_id in model_ids:
                 item["default_model_id"] = f"{MODEL_PREFIX}{binding['platform_id']}:{model_id}"
@@ -241,6 +288,9 @@ class EnterpriseCapabilities:
                     unavailable_mcp.add(item["id"])
             response["items"].append(item)
         for row, item in zip(rows, response["items"]):
+            config = row.get("config") or {}
+            if row["kind"] == "expert" and disabled.intersection(config.get("skill_ids", []) + config.get("mcp_ids", [])):
+                item.update(available=False, reason="请先启用该专家依赖的企业工具。")
             if row["kind"] == "expert" and unavailable_mcp.intersection((row.get("config") or {}).get("mcp_ids", [])):
                 item["available"] = False
                 item.setdefault("reason", "请先为该专家关联的企业 MCP 配置访问令牌。")

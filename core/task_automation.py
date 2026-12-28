@@ -12,9 +12,37 @@ import threading
 import time
 import uuid
 
-from core.favorites_manager import favorite_run_issue, normalize_favorite, schedule_timezone
+from core.favorites_manager import favorite_effective_prompt, favorite_run_issue, normalize_favorite, schedule_timezone
 
 log = logging.getLogger("desktop.automation")
+
+# These markers belong to a saved task only. Never expand chat text, stored snippets or credentials.
+TASK_INPUT = re.compile(r"【(?:填写：(?P<label>[^【】\r\n]{1,48})|(?P<auto>当前日期|当前项目))】")
+
+
+def render_task_prompt(prompt, values=None, *, project_name="", schedule=None):
+    labels = {match["label"] for match in TASK_INPUT.finditer(prompt) if match["label"]}
+    if values is None:
+        values = {}
+    if not isinstance(values, dict) or values.keys() - labels:
+        raise ValueError("填写项已变化，请重新打开任务。")
+    if labels and schedule is not None:
+        raise ValueError("定时执行无法临时填写内容。请单独填写计划内容，或移除手动填写项。")
+    for key in labels:
+        if not isinstance(values.get(key), str) or not values[key].strip():
+            raise ValueError(f"请填写「{key}」。")
+        if len(values[key]) > 2000:
+            raise ValueError(f"「{key}」最多填写 2000 个字符。")
+
+    def replace(match):
+        if match["label"]:
+            return values[match["label"]].strip()
+        if match["auto"] == "当前日期":
+            return datetime.now(schedule_timezone(schedule)).date().isoformat()
+        return project_name or "独立聊天"
+
+    return TASK_INPUT.sub(replace, prompt)
+
 TASK_FIELDS = frozenset({"name", "description", "prompt", "skill_names", "execution_mode", "workspace_dir",
                          "schedule", "reusable", "requires_files", "model_id"})
 SCHEDULE_FIELDS = frozenset({"enabled", "timezone", "schedule_type", "time_of_day", "weekdays", "day_of_month",
@@ -384,6 +412,8 @@ class TaskAutomationService:
                 schedule = normalized.get("schedule") or {}
                 if normalized.get("requires_files") and schedule.get("enabled") and schedule.get("prompt_mode") != "custom":
                     raise ValueError("定时执行无法临时选文件。请单独填写计划内容，注明从哪里获取资料。")
+                if schedule.get("enabled"):
+                    render_task_prompt(favorite_effective_prompt(normalized), schedule=schedule)
                 self.validate(normalized, manager, run_context)
             # Snapshot only the committed method, never the new draft, attachments,
             # workspace or schedule. Repeating an interrupted save is idempotent.

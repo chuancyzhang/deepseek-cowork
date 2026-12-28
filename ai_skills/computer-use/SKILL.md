@@ -10,7 +10,7 @@ allowed-tools: [computer_windows, computer_observe, computer_action]
 
 # 电脑操作
 
-用户指定操作桌面应用时使用。文件、网页或已有专用连接器能完成的任务优先用对应工具。组件未就绪时请用户到“能力 → 技能 → 电脑操作”准备组件。不要自行下载程序或通过脚本绕过技能。
+用户指定操作桌面应用时使用。文件、网页或已有专用连接器能完成的任务优先用对应工具。组件未就绪时请用户到“能力 → 工具 → 电脑操作”准备组件。不要自行下载程序或通过脚本绕过技能。
 
 1. 用 computer_windows 的 query 筛选打开的窗口。用户要求启动应用时，可用 scope=apps 按应用名搜索，仅对唯一核实的未运行应用用 computer_action(action=launch, app_id=..., observation_id=...)。启动后重新查窗口。多项匹配无法区分时询问用户。
 2. 用 computer_observe 读取控件，过多时按 query 或 next_offset 分页。show_diff=true 优先查看变化。每次新观察都会替换旧引用，只用最新返回的 window_id、observation_id 和 element_id。需要其他控件时重新观察。

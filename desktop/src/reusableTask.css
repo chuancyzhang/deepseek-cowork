@@ -66,3 +66,7 @@
 .review-task .task-recipient{font-size:12px}
 .review-task [role=alert]{max-height:120px;overflow:auto}
 .automation-task>small {display:block;margin-top:6px;overflow-wrap:anywhere;line-height:1.6}
+.task-fields-picker,.task-fields-picker>div {display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}
+.task-fields-picker>div {width:100%}
+.task-fields-picker>div input {flex:1;min-width:140px}
+.task-fields-picker button {font-size:calc(13px * var(--font-scale,1))}

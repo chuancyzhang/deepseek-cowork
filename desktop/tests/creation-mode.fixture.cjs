@@ -691,7 +691,10 @@ async function run(){
   await snapshot('creation-workbench');
   await input('保留设计输入');
   await click('退出创造');await until('!document.querySelector(".creation-workbench")');
-  await click('能力');await click('外观');await click('在创造模式中设计主题');
+  await read('document.querySelector(".sidebar-utilities > button").click()');
+  await until('!!document.querySelector(".account-menu button[data-route=settings]")');
+  await read('document.querySelector(".account-menu button[data-route=settings]").click()');
+  await click('进入创造模式');
   await until('!!document.querySelector(".creation-management .theme-tile")');
   await snapshot('creation-themes');
   await tab('预览');

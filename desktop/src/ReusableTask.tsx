@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {Copy, Cpu, FileText, FlaskConical, Folder, History, LoaderCircle, Paperclip, Pencil, WandSparkles, X} from 'lucide-react';
 import Dialog from './Dialog';
+import {TaskInputs, TaskFieldPicker, taskLabels, taskAnswers, type Answers} from './TaskFields';
 import {useFormDraft} from './Management';
 import {operation,rpc} from './managementApi';
 import {useHost,useHostField} from './host/context';
@@ -124,6 +125,8 @@ function TaskForm({review,form,tasks,suggestion,task,close,openConversation}:For
     (review&&settings?'原模型不可用':current?.model_id&&settings?'模型不可用，请在「编辑任务」中重新选择':source.label);
   const [choices, setChoices] = useState(tasks);
   const [paths, setPaths] = useState<string[]>([]);
+  const taskPrompt=useRef<HTMLTextAreaElement>(null);
+  const [answers,setAnswers]=useState<Answers>({});
   const [future, setFuture] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
@@ -162,13 +165,15 @@ function TaskForm({review,form,tasks,suggestion,task,close,openConversation}:For
   const inherited = previous?.schedule;
   const scope = current?.workspace_dir ? settings?.projects.find(p => taskInProject(current,p))?.name || current.workspace_dir
     : project?.name || '独立聊天';
-  const inputs={id:previous?.id,revision:previous?.revision,prompt,paths,sample,requires_files:needsFiles,...route};
+  const labels=taskLabels(prompt),fields=taskAnswers(labels,answers);
+  const runPrompt=prompt.replace(/【填写：([^【】\r\n]{1,48})】/gu,(token:string,label:string)=>fields[label]||token);
+  const inputs={id:previous?.id,revision:previous?.revision,prompt:runPrompt,paths,sample,requires_files:needsFiles,...route};
   const trialKey=JSON.stringify(inputs);
   const reviewed=trial?.key===trialKey ? trial : null;
   const saveCopy=fork||!current;
   const differentModel=duplicate?.model_id&&duplicate.model_id!==route.model_id;
   const ready = !busy && !review?.disabled && !differentModel && !!prompt && (saveCopy ? !!name && (!matches.length || !!duplicate) && (!local||!!targetProject)
-    : updating || !current?.requires_files || paths.length>0);
+    : updating || (Object.values(fields).every(Boolean) && (!current?.requires_files || paths.length>0)));
   const [projectOnly,setProjectOnly]=useState(false);
   const exampleScope=current?JSON.stringify(['run',(current.workspace_dir||projectOnly)?scopeKey:'',current.id]):'';
   const saved=useTaskExamples(exampleScope);
@@ -214,7 +219,7 @@ function TaskForm({review,form,tasks,suggestion,task,close,openConversation}:For
   }
   async function cancel() {
     if (busy) return;
-    if (form.dirty || paths.length || sample || needsFiles!==!!suggestion.requires_files) {
+    if (form.dirty || paths.length || sample || Object.values(answers).some(Boolean) || needsFiles!==!!suggestion.requires_files) {
       if (c && await c.confirm('放弃这次编辑？', '已保存的做法和历史结果会保留。', ['继续编辑','放弃编辑']) !== 1) return;
       form.done(form.saved);
     }
@@ -256,6 +261,7 @@ function TaskForm({review,form,tasks,suggestion,task,close,openConversation}:For
       }
       if(!target)return;
       const input = {id:target.id, revision:target.revision, prompt, paths, model_id:route.model_id,
+        ...(labels.length?{fields}:{}),
         project_path:!target.workspace_dir && project ? project.path : ''};
       const receipt = await rpc<{conversation_id:string; error?:string; status:string}>('favorites.reuse',
         {...input, request_id:requestId('run',input)});
@@ -314,7 +320,9 @@ function TaskForm({review,form,tasks,suggestion,task,close,openConversation}:For
               onClick={()=>void inspect('simplify')}><WandSparkles size={15}/></button>}
             {undoClean&&<button type="button" className="text-link" onClick={()=>{set('prompt',undoClean);setUndoClean('');}}>撤销精简</button>}
           </div>}
-          <textarea id={review?undefined:'task-reuse-instructions'} aria-label={review?'任务内容':undefined} required rows={4} value={value.prompt} placeholder="要做什么，有哪些要求？" onChange={e=>{setUndoClean('');set('prompt',e.target.value);}}/>
+          <textarea ref={taskPrompt} id={review?undefined:'task-reuse-instructions'} aria-label={review?'任务内容':undefined} required rows={4} value={value.prompt} placeholder="要做什么，有哪些要求？" onChange={e=>{setUndoClean('');set('prompt',e.target.value);}}/>
+          <TaskFieldPicker input={taskPrompt} change={prompt=>set('prompt',prompt)}/>
+          {current&&!fork&&!updating&&<TaskInputs labels={labels} values={answers} change={setAnswers}/>}
           {!current&&!review&&<small>只保存做法，不含附件和原回答。</small>}
         </div>
         {clean&&clean.source===prompt&&<div className="trial-history">

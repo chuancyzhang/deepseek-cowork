@@ -128,7 +128,7 @@ def run_context(service, cid, payload, profile):
     context = {**agent, "mode": preferences.get("mode", "execution"),
         "selected_skill_names": skills, "selected_model_id": profile["id"],
         "reasoning_effort": preferences.get("reasoning_effort", profile.get("reasoning_effort", "")),
-        "workspace_mode": "project", "app_variable_access": True,
+        "workspace_mode": "project",
         "desktop_long_context": desktop_policy(service.config),
         "knowledge_context": MultiSourceKnowledgeService().snapshot(preferences.get("knowledge_refs"), cid),
         **({"team_space": binding} if binding else {}),

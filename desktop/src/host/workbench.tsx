@@ -1299,7 +1299,12 @@ export function useWorkbenchController() {
     if (next !== route && !await leaveManagement.current()) return false;
     if (next !== 'chat') pendingReveal.current = null;
     try {
-      if (next === 'plugins') { host.set('management:tab:capabilities', 'plugins'); next = 'capabilities'; }
+      if (next === 'plugins' || next === 'variables') {
+        host.set('management:tab:settings', next === 'plugins' ? 'extensions' : next);
+        if (next === 'plugins') host.set('extensions:source','cowork');
+        next = 'settings';
+      }
+      if (next === 'tools') {host.set('management:tab:capabilities','skills'); next = 'capabilities';}
       if (next === 'multimedia') { host.set('management:tab:capabilities', 'skills'); host.set('management:skill','multimedia'); next = 'capabilities'; }
       await saveDraft(); await saveView();
       setRoute(next);

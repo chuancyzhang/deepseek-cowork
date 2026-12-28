@@ -46,10 +46,22 @@ class SkillCatalogSnapshot:
         # This is separate from the runtime records/tool definitions below.
         self._display_skills = copy.deepcopy(list(manager.get_all_skills(catalog_sources) or []))
 
-    def list_skills(self):
+    def list_skills(self, *, picker=False):
         """Return just the menu fields without copying the full management inventory."""
         fields = ("name", "display_name", "description", "enabled", "source_kind")
-        return copy.deepcopy([{key: skill.get(key) for key in fields} for skill in self._display_skills])
+        result = []
+        for skill in self._display_skills:
+            if picker and skill.get("managed_by_skill"):
+                continue
+            item = {key: skill.get(key) for key in fields}
+            if picker:
+                item["connectable"] = bool(skill.get("config_fields") and not skill.get("platform_unavailable")
+                                           and not (skill.get("config_status") or {}).get("complete"))
+                item["description"] = (skill.get("presentation") or {}).get("summary") or skill.get("user_description") or item["description"]
+                if item["source_kind"] == "mcp":
+                    item["display_name"] = (item["display_name"] or "").removeprefix("MCP / ")
+            result.append(item)
+        return copy.deepcopy(result)
 
     def display_skills(self):
         """Return owned UI data; callers may decorate it without changing a snapshot."""

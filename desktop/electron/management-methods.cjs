@@ -16,6 +16,7 @@ module.exports = [
   "enterprise.bind",
   "enterprise.capabilities",
   "enterprise.capabilityCredential",
+  "enterprise.capabilityEnable",
   "enterprise.login",
   "enterprise.logout",
   "enterprise.providers",
@@ -77,6 +78,7 @@ module.exports = [
   "library.upload",
   "library.uploads",
   "mcp.delete",
+  "mcp.enable",
   "mcp.list",
   "mcp.parse",
   "mcp.save",
@@ -127,6 +129,7 @@ module.exports = [
   "themes.resolve",
   "variables.delete",
   "variables.list",
+  "variables.text",
   "variables.save",
   "variables.undo"
 ];

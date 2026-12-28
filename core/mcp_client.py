@@ -795,9 +795,8 @@ def summarize_mcp_server(server_config):
     transport = normalize_mcp_transport(server_config.get("transport"))
     if transport == TRANSPORT_STDIO:
         command = str(server_config.get("command") or "").strip()
-        args = _stringify_string_list(server_config.get("args"))
-        summary = command
-        if args:
-            summary = f"{summary} {' '.join(args)}".strip()
-        return summary or "未配置命令"
-    return str(server_config.get("url") or "").strip() or "未配置 URL"
+        # Launch arguments can contain credentials. They are not part of discovery.
+        return command or "未配置命令"
+    from urllib.parse import urlsplit
+    address = urlsplit(str(server_config.get("url") or "").strip())
+    return address.hostname or "未配置 URL"

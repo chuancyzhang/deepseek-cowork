@@ -36,8 +36,8 @@ const setup=process.env.COWORK_TEST_SETUP;
 let setupSends=0;
 if(setup==='enterprise')enterpriseLoginStatus={connection_source:'package',connection:{platform_name:'星河科技',platform_url:'https://enterprise.example.test'}};
 const businessCapabilities=[
-  {id:'analysis',kind:'skill',name:'经营数据分析规范',description:'按销售、成本与利润三项指标完成经营分析。',version:2,selection_key:'enterprise.demo.analysis'},
-  {id:'sales',kind:'mcp',name:'经营数据服务',description:'读取销售、成本和费用明细。',version:1,selection_key:'mcp-server-enterprise_demo_sales',requires_credential:true,endpoint_host:'data.example.test'},
+  {id:'analysis',kind:'skill',policy:'optional',enabled:false,name:'经营数据分析规范',description:'按销售、成本与利润三项指标完成经营分析。',version:2,selection_key:'enterprise.demo.analysis'},
+  {id:'sales',kind:'mcp',policy:'required',enabled:true,name:'经营数据服务',description:'读取销售、成本和费用明细。',version:1,selection_key:'mcp-server-enterprise_demo_sales',requires_credential:true,endpoint_host:'data.example.test'},
   {id:'analyst',kind:'expert',name:'经营分析专家',description:'整理核心指标，编写经营分析报告。',version:3,selection_key:'enterprise.demo.analyst'},
 ];
 let historyRows,displayReads=0,submitHistory,holdLatest;
@@ -138,6 +138,13 @@ Backend.prototype.call=async function(method,p={}){
       available:!item.requires_credential||enterpriseCredential,credential_configured:enterpriseCredential})):[]};
     if(deferEnterpriseCatalog){deferEnterpriseCatalog=false;return new Promise(resolve=>{staleEnterpriseCatalog=()=>resolve(catalog);});}
     return catalog;
+  }
+  if(method==='enterprise.capabilityEnable') {
+    const item=businessCapabilities.find(item=>item.selection_key===p.selection_key);
+    assert.equal(item.policy,'optional');
+    item.enabled=p.enabled;
+    window.webContents.send('cowork:events',[{event:'enterprise_changed'}]);
+    return {saved:true};
   }
   if(method==='enterprise.capabilityCredential') {
     assert.equal(p.selection_key,'mcp-server-enterprise_demo_sales');
@@ -724,37 +731,67 @@ async function checkUsagePersistence(report) {
 async function checkEnterpriseCapabilities() {
   command('new-chat');
   await until('document.activeElement===document.querySelector("[aria-label=消息输入]")');
-  await fill('[aria-label="消息输入"]','保留经营分析草稿');
+  await rpc('variables.save',{value:{kind:'text',name:'项目名称',value:'经营分析'}});
+  await fill('[aria-label="消息输入"]','帮我用东方财富妙想查询行情');
+  await until('document.querySelector(".connection-suggestion")?.textContent.includes("东方财富妙想")');
+  await read('document.querySelector(".connection-suggestion").click()');
+  await until('!!document.querySelector("dialog.quick-connection input[type=password]")');
+  await read('document.querySelector("dialog.quick-connection .icon-button").click()');
+  await until('!document.querySelector("dialog.quick-connection")');
+  assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'帮我用东方财富妙想查询行情');
+  await fill('[aria-label="消息输入"]','保留原稿草稿');
+  await read('document.querySelector("[aria-label=消息输入]").setSelectionRange(2,4)');
+  await read('document.querySelector("[aria-label=添加上下文]").click()');
+  await clickText('.composer-menu-nav button','常用文本');
+  await until('document.querySelector(".composer-submenu")?.textContent.includes("项目名称")');
+  await clickText('.composer-submenu .picker-row','项目名称');
+  await until('document.querySelector("[aria-label=消息输入]").value==="保留经营分析草稿"');
+  await read('document.querySelector("[aria-label=添加上下文]").click()');
+  await clickText('.composer-menu-nav button','工具');
+  await until('document.querySelector(".composer-submenu")?.textContent.includes("东方财富妙想")');
+  await read('[...document.querySelectorAll(".composer-menu .picker-row")].find(item=>item.textContent.includes("东方财富妙想")).click()');
+  await until('!!document.querySelector("dialog.quick-connection input[type=password]")');
+  await fill('dialog.quick-connection input[type=password]','qa-only-connection');
+  await snap('quick-connection');
+  await clickText('dialog.quick-connection button','保存并启用');
+  await until('!document.querySelector("dialog.quick-connection")&&document.querySelector(".composer-contexts")?.textContent.includes("东方财富妙想")');
+  assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'保留经营分析草稿');
+  assert.equal(await read('JSON.stringify(localStorage).includes("qa-only-connection")'),false);
+  await read('document.querySelector(".context-chip.skill-chip button:last-child").click()');
+  await until('!document.querySelector(".composer .skill-chip")');
   const openCapabilities=async()=>{
     await clickText('.sidebar-destinations button','能力');
-    await until('!!document.querySelector(".capabilities-layout [role=tablist]")');
+    await until('!!document.querySelector(".capabilities-layout .management-nav")');
   };
-  const scope=key=>clickText('[role=tablist] [role=tab]',key);
   const tab=async value=>{
     await clickText('.capabilities-layout .management-nav button',value);
-    await until('document.querySelector(".capabilities-layout .management-nav [aria-current=page]")?.textContent.trim()==='+JSON.stringify(value)+'&&!!document.querySelector("[role=tablist]")');
+    await until('document.querySelector(".capabilities-layout .management-nav [aria-current=page]")?.textContent.trim()==='+JSON.stringify(value));
+  };
+  const enterpriseOnly=async()=>{
+    await until('!!document.querySelector(".tool-filter select")');
+    await read('(()=>{const s=document.querySelector(".tool-filter select");s.value="enterprise";s.dispatchEvent(new Event("change",{bubbles:true}));})()');
   };
   await openCapabilities();
-  await until('document.querySelector("[role=tab][aria-selected=true]")?.textContent==="个人"');
-  await scope('企业');
-  await until('document.querySelector("[role=tabpanel]")?.textContent.includes("登录后使用企业能力")');
+  await tab('工具');
+  await enterpriseOnly();
+  await until('document.querySelector(".tool-catalog")?.textContent.includes("登录企业账号")');
   enterpriseSignedIn=true;
   window.webContents.send('cowork:events',[{event:'enterprise_changed'}]);
-  await until('document.querySelector("[role=tabpanel]")?.textContent.includes("经营数据分析规范")');
-  assert.match(await read('document.querySelector("[role=tabpanel]").textContent'),/示例企业 · 版本 2 · 可用/);
+  await until('document.querySelector(".tool-catalog")?.textContent.includes("经营数据分析规范")');
   await snap('enterprise-capability-skill-dark-scaled');
-  await tab('MCP 服务');
-  await scope('企业');
-  await until('document.querySelector("[role=tabpanel]")?.textContent.includes("配置凭据")');
-  assert.equal(await read('document.querySelector("[aria-label=\\"在聊天中使用 经营数据服务\\"]").disabled'),true);
+  assert.equal(await read('document.querySelectorAll(".tool-locked").length'),1);
+  await read('document.querySelector("[aria-label=启用经营数据分析规范]").click()');
+  await until('!!document.querySelector("[aria-label=停用经营数据分析规范]")');
+  await read('document.querySelector("[aria-label=查看经营数据服务]").click()');
+  await until('document.querySelector(".enterprise-mcp-credential")?.textContent.includes("配置凭据")');
+  assert.equal(await read('document.querySelector(".page-head .primary").disabled'),true);
   await clickText('.enterprise-mcp-credential button','配置凭据');
   await fill('.enterprise-mcp-credential input','test-credential');
   await clickText('.enterprise-mcp-credential button','保存凭据');
   await until('document.querySelector("[aria-label=\\"在聊天中使用 经营数据服务\\"]")?.disabled===false');
-  assert.equal(await read('document.querySelector("[role=tabpanel]").textContent.includes("test-credential")'),false);
+  assert.equal(await read('document.querySelector(".management-content").textContent.includes("test-credential")'),false);
   await tab('专家');
-  await scope('企业');
-  await until('document.querySelector("[role=tabpanel]")?.textContent.includes("经营分析专家")');
+  await until('document.querySelector(".resource-list")?.textContent.includes("经营分析专家")');
   window.setSize(1280,800);window.webContents.setZoomFactor(1);
   await rpc('settings.theme',{theme:'light'});await until('document.documentElement.dataset.theme==="light"');
   await snap('enterprise-capability-expert');
@@ -762,28 +799,28 @@ async function checkEnterpriseCapabilities() {
   await until('document.querySelector(".composer-toolbar")?.textContent.includes("经营分析专家")');
   assert.equal(await read('document.querySelector("[aria-label=消息输入]").value'),'保留经营分析草稿');
   await read('document.querySelector("[aria-label=添加上下文]").click()');
-  await clickText('.composer-menu-nav button','技能');
+  await clickText('.composer-menu-nav button','工具');
   await until('document.querySelector(".composer-submenu")?.textContent.includes("经营数据分析规范")');
   await read('[...document.querySelectorAll(".composer-menu .picker-row")].find(item=>item.textContent.includes("经营数据分析规范")).click()');
-  await until('document.querySelector(".composer-contexts")?.textContent.includes("企业技能 经营数据分析规范")');
+  await until('document.querySelector(".composer-contexts")?.textContent.includes("企业工具 经营数据分析规范")');
   const chat=await rpc('conversation.get',{conversation_id:(await rpc('app.bootstrap')).last_conversation});
   assert.equal(chat.meta.conversation_agent.id,'enterprise.demo.analyst');
   assert.ok(chat.meta.selected_skill_names.includes('enterprise.demo.analysis'));
   await openCapabilities();
-  await tab('技能');
-  await scope('企业');
-  await until('document.querySelector("[role=tabpanel]")?.textContent.includes("经营数据分析规范")');
+  await tab('工具');
+  await enterpriseOnly();
+  await until('document.querySelector(".tool-catalog")?.textContent.includes("经营数据分析规范")');
   deferEnterpriseCatalog=true;
-  await clickText('[role=tabpanel] button','刷新');
+  await clickText('.tool-catalog footer button','刷新企业目录');
   await wait(()=>staleEnterpriseCatalog);
   enterpriseSignedIn=false;
   window.webContents.send('cowork:events',[{event:'enterprise_changed'}]);
-  await until('document.querySelector("[role=tabpanel]")?.textContent.includes("登录后使用企业能力")');
+  await until('document.querySelector(".tool-catalog")?.textContent.includes("登录企业账号")');
   staleEnterpriseCatalog();
   await delay(100);
-  assert.equal(await read('document.querySelector("[role=tabpanel]").textContent.includes("经营数据分析规范")'),false);
-  await scope('个人');
-  await until('document.querySelector("[role=tabpanel]")?.textContent.includes("BrowserSkill")');
+  assert.equal(await read('document.querySelector(".tool-catalog").textContent.includes("经营数据分析规范")'),false);
+  await clickText('.tool-catalog .tool-clear','企业下发 ×');
+  await until('document.querySelector(".tool-catalog")?.textContent.includes("BrowserSkill")');
 }
 
 async function openAccountMenu(route) {
@@ -1489,7 +1526,7 @@ async function checkSettings() {
   window.setSize(1390,900);
   await until('document.querySelector(".appearance-design") && document.querySelector(".settings-nav").offsetWidth>0');
   assert.deepEqual(await read('[...document.querySelectorAll(".settings-nav button")].map(el=>el.textContent.trim())'),
-    ['外观与阅读','回答偏好','长期记忆','执行引擎','模型与服务','消息连接','文件与存储','变量与凭据','诊断与日志','更新与关于']);
+    ['外观与阅读','回答偏好','长期记忆','执行引擎','模型与服务','管理连接','扩展管理','消息连接','文件与存储','常用文本','诊断与日志','更新与关于']);
   await snap('settings-overview');
   await checkModelListScroll();
   for(const width of [799,800]) {
@@ -1546,12 +1583,12 @@ async function checkSettings() {
   await until('!!document.querySelector("[data-setting-anchor=default_workspace] input")');
   assert.equal(await read('document.activeElement?.getAttribute("aria-label")'),'搜索设置项');
 
-  // Re-enter both variable kinds through the normal editor and its leave dialog.
+  // The editor preserves text across navigation and failed saves.
   async function openVariable() {
-    await search('添加变量');
+    await search('添加文本');
     await until('document.activeElement?.dataset.settingAnchor==="add_variable"');
     await read('document.activeElement.click()');
-    await until('document.querySelector(".settings-content h2")?.textContent==="编辑变量"');
+    await until('document.querySelector(".settings-content h2")?.textContent==="添加文本"');
   }
   async function leaveVariable() {
     await search('字号缩放');
@@ -1559,21 +1596,14 @@ async function checkSettings() {
     await clickText('dialog[open] button','离开');
     await until('!!document.querySelector(".appearance-page")');
   }
-  const variableContent='.settings-content .form-grid label:nth-child(3) input';
-  const variableKind=kind=>read('(()=>{const s=document.querySelector(".settings-content .form-grid select");s.value='+JSON.stringify(kind)+';s.dispatchEvent(new Event("change",{bubbles:true}));})()');
+  const variableContent='.settings-content .form-grid textarea';
   await openVariable();
   await fill('.settings-content .form-grid input','test-variable');
   await fill(variableContent,'正文草稿');
   await leaveVariable();
   await openVariable();
   assert.equal(await read('document.querySelector('+JSON.stringify(variableContent)+').value'),'正文草稿');
-  await variableKind('secret');
-  await fill(variableContent,'private-fixture');
-  assert.ok(!await read('localStorage.getItem("form:variable:new").includes("private-fixture")'));
-  await variableKind('text');
-  assert.equal(await read('document.querySelector('+JSON.stringify(variableContent)+').value'),'');
-  await variableKind('secret');
-  await fill(variableContent,'private-fixture');
+  assert.equal(await read('document.querySelector(".settings-content .form-grid select")===null'),true);
   let finishSave;
   settingsProbe=async method=>{
     if(method==='variables.save') {
@@ -1584,12 +1614,12 @@ async function checkSettings() {
   await clickText('.settings-content form button','保存');
   await wait(()=>Boolean(finishSave));
   await clickText('.settings-nav button','外观与阅读');
-  await until('document.querySelector(".settings-content [role=status]")?.textContent.includes("变量正在保存")');
+  await until('document.querySelector(".settings-content [role=status]")?.textContent.includes("文本正在保存")');
   finishSave();settingsProbe=null;
   await until('document.querySelector(".settings-content [role=alert]")?.textContent.includes("测试保存失败")');
   await leaveVariable();
   await openVariable();
-  assert.equal(await read('document.querySelector('+JSON.stringify(variableContent)+').value'),'');
+  assert.equal(await read('document.querySelector('+JSON.stringify(variableContent)+').value'),'正文草稿');
   await leaveVariable();
   const selectScale=value=>read('(()=>{const s=document.querySelector("[aria-label=字号缩放]");s.value='+JSON.stringify(value)+';s.dispatchEvent(new Event("change",{bubbles:true}));})()');
   await rpc('settings.theme',{theme:'dark'});
@@ -1706,6 +1736,25 @@ async function checkSidebarRuns(){
   await clickText('.sidebar-destinations button','常用任务');
   await until('document.querySelectorAll(".automation-row").length===2');
   await snap('tasks-with-history','.management-layout',0);
+  await clickText('.management-content button','新建');
+  await fill('.detail-form input[required]','股票分析');
+  await fill('.detail-form textarea','分析');
+  await read('document.querySelector(".detail-form textarea").setSelectionRange(2,2)');
+  for(const field of ['股票名称','时间范围']){
+    await clickText('.task-fields-picker button','插入填写项');
+    await fill('[aria-label=填写项名称]',field);
+    await clickText('.task-fields-picker button','插入');
+  }
+  await clickText('.detail-form .form-actions button','保存');
+  await until('document.querySelectorAll(".automation-row").length===3 && [...document.querySelectorAll(".automation-row button:enabled")].some(b=>b.textContent.trim()==="填写并运行")');
+  await clickText('.automation-row button:enabled','填写并运行');
+  await until('document.querySelectorAll("dialog.reusable-task input").length===2');
+  assert.equal(await read('document.querySelector("dialog.reusable-task .primary").disabled'),true);
+  await fill('dialog.reusable-task label:first-child input','贵州茅台');
+  await fill('dialog.reusable-task label:last-child input','最近 30 天');
+  assert.equal(await read('document.querySelector("dialog.reusable-task .primary").disabled'),false);
+  await snap('task-inputs');
+  await clickText('dialog.reusable-task button','取消');
   await clickText('.management-nav button','运行记录');
   await until('document.querySelectorAll(".run-record").length===4');
   await snap('schedule-history');
@@ -1734,7 +1783,7 @@ async function checkSidebarRuns(){
   assert.ok(await read('document.querySelector(".management-content").scrollWidth<=document.querySelector(".management-content").clientWidth+1'));
   await snap('schedule-history-narrow-dark');
   await read('document.querySelector("[aria-label=返回常用任务]").click()');
-  await until('document.querySelectorAll(".automation-row").length===2');
+  await until('document.querySelectorAll(".automation-row").length===3');
   historyRows.push(...Array.from({length:18},(_,i)=>({...historyRows[0],id:'older-'+i,started_at:stamp-3600-i*300})));
   await read('Array.from(document.querySelectorAll(".automation-row")).find(row=>row.textContent.includes("TeleAgent")).querySelector(".automation-actions .text-link").click()');
   await until('document.querySelector(".run-history") && !document.querySelector(".run-history").textContent.includes("每日工作早报") && document.querySelectorAll(".run-record").length>10');
@@ -2374,8 +2423,8 @@ async function run(){
   await openAccountMenu('settings');await until('!!document.querySelector(".management-nav")');
   assert.equal(await read('document.querySelector(".management-nav").textContent.includes("实验")'),false);
   await read('[...document.querySelectorAll(".sidebar-destinations button")].find(e=>e.textContent==="能力").click()');
-  await until('[...document.querySelectorAll(".resource-title")].some(e=>e.textContent.includes("BrowserSkill"))');
-  await read('[...document.querySelectorAll(".resource-title")].find(e=>e.textContent.includes("BrowserSkill")).click()');
+  await until('[...document.querySelectorAll(".tool-open")].some(e=>e.textContent.includes("BrowserSkill"))');
+  await read('[...document.querySelectorAll(".tool-open")].find(e=>e.textContent.includes("BrowserSkill")).click()');
   await until('document.body.textContent.includes("准备或修复组件")&&!document.querySelector(".settings-section input[type=checkbox]").disabled');
   assert.equal((await rpc('skills.browser_status')).enabled,false);
   await read('document.querySelector(".settings-section input[type=checkbox]").click()');

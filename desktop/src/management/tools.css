@@ -1,0 +1,97 @@
+.management-layout.capabilities-layout>.management-nav {
+  align-items:center; gap:4px 16px; padding:0 clamp(18px,4cqi,58px); min-height:60px;
+}
+.capabilities-layout>.management-nav>strong {
+  font-size:calc(20px * var(--font-scale)); padding-right:24px; margin-right:6px; border-right:1px solid var(--line);
+}
+.management-layout.capabilities-layout>.management-nav>button {
+  position:relative; margin:0; padding:18px 9px; color:var(--muted); font-size:calc(15px * var(--font-scale));
+}
+.management-layout.capabilities-layout>.management-nav>button.selected {color:var(--text);background:transparent}
+.capabilities-layout>.management-nav>button.selected::after {
+  content:""; position:absolute; inset:auto 4px 0; height:3px; background:currentColor; border-radius:4px;
+}
+.management-layout.capabilities-layout>.management-nav>.connection-link {
+  margin-left:auto; font-size:calc(13px * var(--font-scale));
+}
+.capabilities-layout>.management-content {padding-top:26px}
+.tool-catalog .management-toolbar {margin-bottom:16px}
+.tools-add {position:relative}
+.tools-add>.primary {min-height:38px;padding-inline:20px}
+.tool-options {
+  position:absolute; top:calc(100% + 6px); right:0; z-index:12; display:grid; min-width:188px; padding:6px;
+  background:var(--bg); border:1px solid var(--line); border-radius:12px; box-shadow:0 6px 24px #0001;
+}
+.tool-options>button {justify-content:flex-start; padding:10px; gap:10px}
+.tool-options svg {height:16px;width:16px}
+.tool-options hr {border:0;border-top:1px solid var(--line);margin:4px}
+.tool-filters,.tool-actions,.tool-filter {display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.tool-filters {justify-content:space-between; margin-bottom:22px; gap:10px}
+.tool-filters .segmented {margin:0}
+.tool-filters button,.tool-filter,.tool-catalog footer button,.tool-clear {font-size:calc(13px * var(--font-scale));color:var(--muted);padding:7px 10px;white-space:nowrap}
+.tool-filter {position:relative;border-radius:7px}
+.tool-filter.active,.tool-filter:hover,.tool-actions button[aria-pressed=true],.tool-clear {color:var(--text);background:var(--hover)}
+.tool-filter:focus-within {outline:2px solid var(--primary)}
+.tool-filter select {opacity:0;position:absolute;inset:0;height:100%;width:100%;cursor:pointer}
+.tool-clear {margin-bottom:14px}
+.tool-group {margin-bottom:26px}
+.tool-group>h3 {font-size:calc(15px * var(--font-scale));margin:0 0 12px;font-weight:600}
+.tool-cards {display:grid;gap:14px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.tool-tile {min-width:0;position:relative;border:1px solid var(--line);border-radius:15px;background:var(--management-panel,var(--bg));box-shadow:0 2px 5px #00000005}
+.tool-tile:hover,.tool-tile:focus-within {border-color:color-mix(in srgb,var(--muted) 45%,var(--line));box-shadow:0 3px 12px #00000008}
+.tool-tile button.tool-open {
+  display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;text-align:left;
+  gap:15px;min-width:0;width:100%;height:100%;border-radius:inherit;padding:19px;background:transparent;
+}
+.tool-copy {display:grid;gap:5px;min-width:0;max-width:100%}
+.tool-copy strong {display:flex;align-items:center;gap:5px;line-height:1.4;font-weight:600;font-size:calc(15px * var(--font-scale));min-width:0}
+.tool-copy strong span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tool-copy strong svg {color:var(--muted);flex:none}
+.tool-copy small {display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;color:var(--muted);font-size:calc(13px * var(--font-scale));line-height:1.55}
+.tool-icon {
+  --ink:#64748b; flex:none;display:grid;place-items:center;width:40px;height:40px;border-radius:12px;
+  background:linear-gradient(145deg,color-mix(in srgb,var(--ink),white 18%),var(--ink));color:white;
+  box-shadow:inset 0 0 0 1px #0000000a,0 2px 4px #0001
+}
+.tool-icon.orange {--ink:#eb5e24}
+.tool-icon.jade {--ink:#03966e}
+.tool-icon.violet {--ink:#8454d7}
+.tool-icon.blue {--ink:#2869dd}
+.tool-icon.sky {--ink:#008ac6}
+.tool-control {position:absolute;display:flex;align-items:center;gap:7px;top:19px;right:18px;min-height:30px}
+.tool-control .tool-locked,.tool-control .tool-alert {color:var(--muted);padding:5px}
+.tool-control .tool-alert {color:var(--primary)}
+button.toggle.tool-switch {width:36px;height:21px;flex:none;padding:2px;background:color-mix(in srgb,var(--muted) 30%,var(--line))}
+button.toggle.tool-switch.on {background:var(--primary)}
+button.toggle.tool-switch>span {width:17px;height:17px}
+.tool-rows {grid-template-columns:1fr;gap:0}
+.tool-rows .tool-tile {border:0;border-bottom:1px solid var(--line);border-radius:0;box-shadow:none;background:transparent}
+.tool-rows .tool-tile button.tool-open {flex-direction:row;align-items:center;padding:15px 100px 15px 6px}
+.tool-rows .tool-control {top:50%;transform:translateY(-50%);right:8px}
+.tool-catalog footer {display:flex;justify-content:center}
+.quick-connection {width:min(480px,92vw);max-height:88vh;overflow:auto;padding:22px;border-radius:16px;border:1px solid var(--line);color:var(--text);background:var(--bg)}
+.quick-connection .settings-section {padding:0;border:0;margin:16px 0 0}
+.quick-connection .section-heading {display:flex;justify-content:space-between;align-items:center}
+.quick-connection h3 {margin:0}
+.tool-connection {max-width:680px;display:grid;gap:16px}
+.tool-connection .form-grid {grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr))}
+.tool-connection summary,.tool-files summary {cursor:pointer;font-size:14px}
+.tool-connection details .form-grid {margin-top:14px}
+.tool-files summary {font-weight:550;padding-block:10px}
+.tool-files .section-heading {margin:12px 0;flex-wrap:wrap;gap:10px}
+.tool-files select {max-width:100%}
+.tool-files .skill-file {display:block;width:100%;min-height:320px;margin:14px 0}
+.enterprise-info {white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+@container capabilities (max-width:730px) {
+  .tool-cards:not(.tool-rows) {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container capabilities (max-width:450px) {
+  .tool-cards:not(.tool-rows) {grid-template-columns:1fr}
+  .tool-catalog .management-toolbar>.page-search {flex-basis:140px}
+  .tool-filters {gap:6px}
+}
+@container capability-page (max-width:640px) {
+  .capabilities-layout>.management-nav>strong {display:none}
+  .management-layout.capabilities-layout>.management-nav {gap:2px;padding-inline:10px}
+  .management-layout.capabilities-layout>.management-nav>button {padding-inline:7px;gap:5px;font-size:13px}
+}

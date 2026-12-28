@@ -21,8 +21,8 @@ allowed-tools: [browser_skill_cli]
 Prefer an available task-specific tool or connector when it can complete the requested work.
 Use `browser_skill_cli` to invoke Tencent BrowserSkill's `bsk` CLI. The plugin requires
 the application-managed CLI and the BrowserSkill Chrome/Edge extension. If the tool
-reports `browser_skill_not_ready`, direct the user to **能力 → 技能 → BrowserSkill（外部浏览器）**.
-This backend is selected when the user enables BrowserSkill（外部浏览器） in 能力 → 技能.
+reports `browser_skill_not_ready`, direct the user to **能力 → 工具 → BrowserSkill（外部浏览器）**.
+This backend is selected when the user enables BrowserSkill（外部浏览器） in 能力 → 工具.
 Without that skill, new runs use the built-in browser. Each run pins its backend;
 changing the skill affects only new runs. Connection failure never changes backend.
 Do not invoke another backend through shell tools to bypass this selection.

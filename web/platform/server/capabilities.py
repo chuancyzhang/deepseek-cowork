@@ -125,10 +125,25 @@ class Capabilities:
         config = payload.get("config")
         if not isinstance(config, dict):
             invalid("能力配置应是 JSON 对象。")
+        config = dict(config)
+        policy = config.pop("policy", (original.draft_config if original else {}).get("policy", "default"))
+        if policy not in ("optional", "default", "required"):
+            invalid("请选择有效的下发方式。")
         if kind == "skill":
-            config_keys(config, {"instructions", "files"})
+            config_keys(config, {"instructions", "files", "agent_skill"})
+            header = config.get("agent_skill", (original.draft_config if original else {}).get("agent_skill", {}))
+            if not isinstance(header, dict):
+                invalid("Agent Skill 元数据无效。")
+            config_keys(header, {"name", "license", "compatibility", "metadata", "allowed-tools"})
+            if any(not isinstance(value, str) for key, value in header.items() if key != "metadata"):
+                invalid("请检查 Agent Skill 名称、许可、兼容性和工具列表。")
+            meta = header.get("metadata", {})
+            if not isinstance(meta, dict) or any(not isinstance(value, str) for value in meta.values()):
+                invalid("Agent Skill 的 metadata 应为文本键值对。")
             config = {"instructions": string(config.get("instructions", ""), "Skill 指引", 128 * 1024),
                       "files": normalize_files(config.get("files", {}))}
+            if header:
+                config["agent_skill"] = header
         elif kind == "mcp":
             config_keys(config, {"url", "transport", "auth_type", "credential_variable", "allowed_tools"})
             url = string(config.get("url", ""), "MCP 服务地址", 2048).strip()
@@ -153,6 +168,8 @@ class Capabilities:
                       "default_model_id": model_id,
                       "skill_ids": string_list(config.get("skill_ids", []), "Skill", identifiers=True),
                       "mcp_ids": string_list(config.get("mcp_ids", []), "MCP", identifiers=True)}
+        if policy != "default":
+            config["policy"] = policy
         return kind, name, desc, config
 
     def mcp_address(self, url, *, require_https=False):
@@ -432,7 +449,7 @@ class Capabilities:
     @staticmethod
     def release_view(row, release):
         return {"id": row.id, "kind": row.kind, "name": release.name, "description": release.description,
-                "version": release.version, "config": release.config}
+                "version": release.version, "config": release.config, "policy": release.config.get("policy", "default")}
 
 
 def capability_router(service, principal, read_json):

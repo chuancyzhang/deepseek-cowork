@@ -74,7 +74,13 @@ class EnterpriseCapabilityRuntime:
         resources = config.get("files", {})
         references = []
         has_scripts = False
-        instructions = f"---\nname: {key}\n---\n{config['instructions']}\n"
+        # Keep the package identity in its document. Access checks and tool routing
+        # use the scoped selection key in skill.json and the runtime registry.
+        header = dict(config.get("agent_skill") or {})
+        header.setdefault("name", key)
+        header["description"] = item["description"] or item["name"]
+        frontmatter = "\n".join(f"{field}: {json.dumps(value, ensure_ascii=False)}" for field, value in header.items())
+        instructions = f"---\n{frontmatter}\n---\n{config['instructions']}\n"
         (root / "SKILL.md").write_text(instructions, encoding="utf-8")
         for name, content in sorted(resources.items()):
             parts = resource_parts(name)

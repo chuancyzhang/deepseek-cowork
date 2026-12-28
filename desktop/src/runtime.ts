@@ -224,6 +224,46 @@ const messageRun = (message: Message) => message.meta?.turn_id || message.meta?.
 const guidanceTime = (message: Message) => message.meta?.ui_submitted_at || message.created_at;
 const isGuidance = (message: Message) => message.role === 'user' && (message.meta?.same_turn_guidance || message.meta?.kind === 'user_guidance');
 
+type StreamPiece = {part:number; time:number; content:string; thinking:string; calls:any[]};
+
+/** A single source can span several model requests. Text after a tool belongs to a new stage. */
+function streamPieces(stream: RuntimeEvent[], guidance: Message[]) {
+  const pieces: StreamPiece[] = [];
+  let text = '', thoughts = '', valid = true, part = 0;
+  let bodyTime: number | undefined;
+  for (const event of stream) {
+    const time = event.created_at!;
+    let content = '', thinking = '';
+    if (event.type === 'content_snapshot') {
+      const snapshot = event.content || '';
+      if (!snapshot.startsWith(text)) {
+        // A replacement invalidates earlier cuts and the time of the discarded draft.
+        valid = false; bodyTime = undefined; text = '';
+      }
+      content = snapshot.slice(text.length);
+    } else if (event.type === 'content') content = event.delta || '';
+    else if (event.type === 'thinking') thinking = event.delta || '';
+    const call = event.type === 'tool_call' && event.data;
+    if (!content && !thinking && !call) continue;
+    if (content) bodyTime ??= time;
+    text += content;
+    thoughts += thinking;
+    if (!valid) continue;
+    while (part < guidance.length && guidanceTime(guidance[part]) <= time) part++;
+    let piece = pieces.at(-1);
+    // A clock reversal must not reorder chunks of the same saved answer.
+    if (piece && time < piece.time) {valid = false; continue;}
+    if (!piece || piece.part !== part || (piece.calls.length && !call)) {
+      piece = {part, time, content:'', thinking:'', calls:[]};
+      pieces.push(piece);
+    }
+    piece.content += content;
+    piece.thinking += thinking;
+    if (call) piece.calls.push(call);
+  }
+  return {pieces, text, thoughts, valid, bodyTime};
+}
+
 /** Presentation only: receipt time divides streamed stages; provider history stays intact. */
 export function interleaveGuidance(messages: Message[], events: RuntimeEvent[]): Message[] {
   const runs = new Set(messages.filter(isGuidance).map(messageRun).filter(Boolean));
@@ -238,7 +278,6 @@ export function interleaveGuidance(messages: Message[], events: RuntimeEvent[]):
       .sort((a, b) => guidanceTime(a) - guidanceTime(b));
     // Qt histories already contain explicit display anchors around guidance.
     if (!guidance.length || entries.some(message => message.meta?.ui_visible_fragment)) continue;
-    const bucket = (time: number) => guidance.filter(message => guidanceTime(message) <= time).length;
     const sourceEvents = new Map<string, RuntimeEvent[]>(), toolTimes = new Map<string, number>();
     for (const event of events) {
       if (event.run_id !== run || !validMessageTime(event.created_at)) continue;
@@ -257,38 +296,32 @@ export function interleaveGuidance(messages: Message[], events: RuntimeEvent[]):
       if (!stream.length || message.role !== 'assistant') {
         ordered.push({message, time:first ?? Infinity, order}); continue;
       }
-      const pieces = new Map<number, {content:string; thinking:string; calls:any[]; time:number}>();
-      let text = '', thoughts = '', valid = true;
-      for (const event of stream) {
-        const part = bucket(event.created_at!);
-        const piece = pieces.get(part) || {content:'', thinking:'', calls:[], time:event.created_at!};
-        if (event.type === 'content_snapshot') {
-          if (!(event.content || '').startsWith(text)) {valid = false; break;}
-          piece.content += (event.content || '').slice(text.length); text = event.content || '';
-        } else if (event.type === 'content') {piece.content += event.delta || ''; text += event.delta || '';}
-        else if (event.type === 'thinking') {piece.thinking += event.delta || ''; thoughts += event.delta || '';}
-        else if (event.type === 'tool_call' && event.data) piece.calls.push(event.data);
-        pieces.set(part, piece);
+      const {pieces, text, thoughts, valid, bodyTime} = streamPieces(stream, guidance);
+      const savedText = messageText(message.content);
+      // DSH keeps reasoning in the journal only. Never replace conflicting saved content.
+      if (!valid || !pieces.length || text !== savedText || (message.reasoning_content && thoughts !== message.reasoning_content) ||
+          message.tool_calls?.some(call => !pieces.some(piece => piece.calls.some(item => item.id === call.id)))) {
+        // An unsplit answer is anchored by its verified body, never by an earlier thought or call.
+        const time = savedText ? (text === savedText ? bodyTime : message.created_at) : first;
+        ordered.push({message, time:time ?? Infinity, order}); continue;
       }
-      // Incomplete event pages or corrected snapshots cannot replace saved text.
-      if (!valid || text !== messageText(message.content) || thoughts !== (message.reasoning_content || '') ||
-          (message.tool_calls || []).some(call => ![...pieces.values()].some(piece => piece.calls.some(item => item.id === call.id)))) {
-        ordered.push({message, time:first ?? Infinity, order}); continue;
-      }
-      const last = [...pieces.keys()].at(-1);
-      for (const [part, piece] of pieces) {
+      const last = pieces.at(-1);
+      for (const [index, piece] of pieces.entries()) {
+        const part = piece.part;
         const beforeGuidance = part < guidance.length;
+        const id = beforeGuidance ? `${message.id}:before:${guidance[part].id}` : message.id;
         ordered.push({time:piece.time, order, message:{...message,
-          id:beforeGuidance ? `${message.id}:before:${guidance[part].id}` : message.id,
+          id:pieces[index+1]?.part === part ? `${id}:stage:${index}` : id,
+          created_at:pieces.length > 1 ? piece.time : message.created_at,
           content:piece.content, reasoning_content:piece.thinking,
-          turn_files:part === last ? message.turn_files : undefined,
-          file_history_error:part === last ? message.file_history_error : undefined,
+          turn_files:piece === last ? message.turn_files : undefined,
+          file_history_error:piece === last ? message.file_history_error : undefined,
           tool_calls:piece.calls.map(call => message.tool_calls?.find(item => item.id === call.id) || call),
-          live:message.live && !beforeGuidance,
+          live:message.live && piece === last && !beforeGuidance,
           meta:{...message.meta, ui_source_message_id:message.meta?.ui_source_message_id || message.id,
-            ...(pieces.size > 1 ? {ui_split_reasoning:true} : {}),
-            ...(beforeGuidance ? {ui_reply_kind:'stage'} : {}),
-            ...(part !== last ? {desktop_attachments:[], user_added_files:[]} : {})}}});
+            ...(pieces.length > 1 ? {ui_split_reasoning:true} : {}),
+            ...(beforeGuidance || piece !== last ? {ui_reply_kind:'stage'} : {}),
+            ...(piece !== last ? {desktop_attachments:[], user_added_files:[]} : {})}}});
       }
     }
     const sorted = ordered.sort((a, b) => a.time - b.time || a.order - b.order).map(item => item.message);
@@ -340,15 +373,21 @@ export class EventSelection {
 }
 
 export type MessageGroup = {id: string; messages: Message[]; assistant: boolean; questions?: QuestionRecord[]};
-/** Presentation groups preserve every message and guidance boundary in ledger order. */
+/** Preserve guidance boundaries. A tool result updates the row that started the call. */
 export function messageGroups(messages: Message[], questions: QuestionRecord[] = []): MessageGroup[] {
   const groups: MessageGroup[] = [];
+  const calls = new Map<string, MessageGroup>();
   for (const message of messages) {
     const assistant = ['assistant', 'tool'].includes(message.role), previous = groups.at(-1);
-    const turn = message.meta?.turn_id || message.meta?.ui_turn_id;
-    const priorTurn = previous?.messages[0].meta?.turn_id || previous?.messages[0].meta?.ui_turn_id;
-    if (assistant && previous?.assistant && (!turn || !priorTurn || turn === priorTurn)) previous.messages.push(message);
+    const turn = messageRun(message), priorTurn = previous && messageRun(previous.messages[0]);
+    if (!turn || turn !== priorTurn || (!assistant && !isGuidance(message))) calls.clear();
+    const owner = message.role === 'tool' && message.tool_call_id && calls.get(message.tool_call_id);
+    if (owner) owner.messages.push(message);
+    else if (assistant && previous?.assistant && (!turn || !priorTurn || turn === priorTurn)) previous.messages.push(message);
     else groups.push({id: message.id, assistant, messages: [message]});
+    if (turn && message.role === 'assistant') {
+      for (const call of message.tool_calls || []) if (call.id) calls.set(call.id, groups.at(-1)!);
+    }
   }
   for (const question of questions) {
     const candidates = groups.filter(group => group.assistant && group.messages.some(message => messageRun(message) === question.runId));

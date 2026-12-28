@@ -425,6 +425,90 @@ test('guidance divides live and saved output at receipt time without altering pr
   assert.equal(partial.find(m=>m.id==='a').content,saved[2].content);
 });
 
+test('DSH keeps guidance before the answer and tools in the process during streaming, commit and reload',()=>{
+  const meta={turn_id:'r'}, guide={...meta,same_turn_guidance:true};
+  const users=[{id:'u',role:'user',content:'分析网页',created_at:100,meta},
+    {id:'g1',role:'user',content:'已打开',created_at:109,meta:guide},
+    {id:'g2',role:'user',content:'已交还',created_at:121,meta:{...guide,ui_submitted_at:121.5}}];
+  const answer={id:'a',role:'assistant',content:'最终答复',created_at:666,meta:{...meta,engine_id:'dsh'},turn_files:[{id:'file'}]};
+  const saved=[...users,answer], original=structuredClone(saved);
+  const event=(type,created_at,extra={})=>({type,created_at,source_message_id:'a',run_id:'r',...extra});
+  const events=[event('turn_started',100),event('thinking',111,{delta:'检查页面'}),
+    event('thinking',121.6,{delta:'核对请求'}),event('tool_call',125,{data:{id:'call',name:'read'}}),
+    event('tool_result',130,{data:{id:'call',name:'read',result:'读取完成'}}),
+    event('content',659,{delta:'最终'}),event('content',661,{delta:'答复'})];
+  const projection=new MessageProjection();
+  const live=projection.project(users,events,'r');
+  const complete=[...events,event('final',666)];
+  const committed=projection.project(saved,complete);
+  const history=complete.map(e=>({...e,persisted_position:e.type==='tool_result'?null:3}));
+  const reopened=displayMessages(saved,history);
+  for(const messages of [committed,reopened,live]){
+    assert.deepEqual(messages.filter(m=>m.role!=='tool' && m.content).map(m=>m.id),['u','g1','g2','a']);
+    assert.deepEqual(messages.filter(m=>m.reasoning_content).map(m=>m.reasoning_content),['检查页面','核对请求']);
+    assert.equal(messages.findIndex(m=>m.reasoning_content==='检查页面')+1,messages.indexOf(users[2]));
+    assert.equal(new Set(messages.map(m=>m.id)).size,messages.length);
+    const last=messageGroups(messages).at(-1);
+    const parts=replyParts(last.messages);
+    assert.equal(parts.answer?.id,'a');
+    assert.equal(parts.answer.content,answer.content);
+    assert.equal(parts.results.get('call').content,'读取完成');
+    assert.deepEqual(messages.flatMap(m=>m.tool_calls||[]).map(call=>call.id),['call']);
+    assert.equal(messages.filter(m=>m.live).length,messages===live?1:0);
+    if(messages!==live) assert.deepEqual(messages.flatMap(m=>m.turn_files||[]),answer.turn_files);
+  }
+  assert.deepEqual(saved,original);
+});
+
+test('a saved answer with inconsistent reasoning or incomplete events never takes the first thought time',()=>{
+  const meta={turn_id:'r'};
+  const guidance={id:'g',role:'user',content:'补充',created_at:103,meta:{...meta,kind:'user_guidance'}};
+  const answer={id:'a',role:'assistant',content:'完整正文',reasoning_content:'已存思考',created_at:109,meta};
+  const event=(type,created_at,extra)=>({type,created_at,run_id:'r',source_message_id:'a',...extra});
+  const thought=event('thinking',101,{delta:'不同的思考'});
+  for(const body of [[],[event('content',105,{delta:'部分'})],
+    [event('content_snapshot',106,{content:answer.content})],
+    [event('content',102,{delta:'草稿'}),event('content_snapshot',107,{content:answer.content})]]){
+    assert.deepEqual(displayMessages([guidance,answer],[thought,...body]),[guidance,answer]);
+  }
+  // A known body start still takes precedence over the later save time.
+  assert.deepEqual(displayMessages([guidance,answer],[thought,event('content',102,{delta:answer.content})]),[answer,guidance]);
+});
+
+test('interleaved DSH text is split only at actual guidance and tool boundaries',()=>{
+  const meta={turn_id:'r'};
+  const guidance={id:'g',role:'user',content:'补充',created_at:103,meta:{...meta,same_turn_guidance:true}};
+  const answer={id:'a',role:'assistant',content:'第一步。第二步。结论。',meta:{...meta,engine_id:'dsh'}};
+  const event=(type,created_at,extra)=>({type,created_at,run_id:'r',source_message_id:'a',...extra});
+  const events=[event('thinking',100,{delta:'开始'}),event('content',101,{delta:'第一步。'}),
+    event('content_snapshot',104,{content:'第一步。第二步。'}),event('tool_call',105,{data:{id:'c'}}),
+    event('tool_result',106,{data:{id:'c',result:'已完成'}}),event('content',107,{delta:'结论。'})];
+  const next={id:'next',role:'user',content:'下一轮',meta:{turn_id:'s'}};
+  const messages=displayMessages([guidance,answer,next],events);
+  assert.deepEqual(messages.map(m=>m.content),['第一步。','补充','第二步。','已完成','结论。','下一轮']);
+  assert.equal(replyParts(messageGroups(messages)[2].messages).answer.id,'a');
+  assert.equal(messages.filter(m=>m.role==='assistant').map(m=>m.content).join(''),answer.content);
+  assert.equal(messages.at(-1),next);
+});
+
+test('a result arriving across guidance updates its own tool row without starting a second process',()=>{
+  const meta={turn_id:'r'}, call={id:'call',name:'read'};
+  const guidance={id:'g',role:'user',content:'补充',created_at:103,meta:{...meta,same_turn_guidance:true}};
+  const answer={id:'a',role:'assistant',content:'结论',meta:{...meta,engine_id:'dsh'}};
+  const event=(type,created_at,extra)=>({type,created_at,run_id:'r',source_message_id:'a',...extra});
+  const events=[event('tool_call',101,{data:call}),event('tool_result',104,{data:{...call,result:'完成'}}),
+    event('content',105,{delta:'结论'})];
+  const messages=displayMessages([guidance,answer],events);
+  const other={id:'other',role:'tool',tool_call_id:'call',content:'另一轮',meta:{turn_id:'s'}};
+  const groups=messageGroups([...messages,other]);
+  assert.deepEqual(messages.map(m=>m.role),['assistant','user','tool','assistant']);
+  assert.equal(replyParts(groups[0].messages).results.get('call')?.content,'完成');
+  assert.equal(groups[1].messages[0],guidance);
+  assert.equal(replyParts(groups[2].messages).hasProcess,false);
+  assert.equal(replyParts(groups[2].messages).answer?.id,answer.id);
+  assert.deepEqual(groups[3].messages,[other]);
+});
+
 test('question receipts follow their tool stage across guidance and keep accepted answers on replay',()=>{
   const request={request_id:'q',kind:'choice',metadata:{tool_call_id:'call'},message:'确认方式'};
   const response={request_id:'q',status:'completed',text:'manual',selected_options:['manual']};

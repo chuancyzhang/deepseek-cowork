@@ -1,61 +1,83 @@
 # DeepSeek Cowork 文档
 
-文档适用版本：**5.4.8** · [本版说明](releases/5.4.8.md) · [发布记录](releases/index.md) · [项目首页](../README_CN.md)
+文档适用版本：**5.5.0** · [本版说明](releases/5.5.0.md) · [发布记录](releases/index.md) · [项目首页](../README_CN.md)
 
-第一次使用，可以跟着[入门示例](user-guide.md#开始第一项任务)把两份方案整理成一张 Excel 对比表。拿到企业安装包后，先按[员工指南登录](enterprise/employee-guide.md#登录企业)，再回到示例继续。
+第一次使用，跟着[用户手册的第一项任务](user-guide.md#开始第一项任务)，把两份方案整理成一张 Excel 对比表。拿到企业安装包后，先按[员工指南](enterprise/employee-guide.md#登录企业)登录，再回到示例。
 
-**本版新增**　[让侧边聊天复核主任务](user-guide.md#让两边的-ai-配合) · [在桌面应用里查询和填表](user-guide.md#电脑操作)
+**从 5.4.8 升级**　默认仍用 Cowork。想用 DeepSeek Harness（DSH），可以在[原对话里切换引擎](user-guide.md#切换执行引擎)。找不到原来的技能、MCP 或插件入口，先查[旧版功能对照](user-guide.md#管理技能连接器与专家)。
 
-**5.4.9（未发布）**　[切换执行引擎、导入插件和更新 DSH](releases/unreleased.md)
-
-**升级已有环境**　[个人客户端](user-guide.md#检查安装更新与失败恢复) · [企业客户端](enterprise/employee-guide.md#更新企业客户端) · [企业后台](enterprise/deployment.md#从旧版本升级) · [查找旧版功能](user-guide.md#从旧版升级的功能变更说明)
+| 我现在要做什么 | 从这里开始 |
+| --- | --- |
+| 交付一份文件、跟进几项并行工作 | [完成一项工作](#完成一项工作) · [跨项目查看运行任务](user-guide.md#跨项目查看运行任务) |
+| 连接自己的工具、导入 DSH 插件 | [选择工具或扩展](#选择工具或扩展) |
+| 下次换资料再做，或把做法交给同事 | [复用成果](#把这次的成果留给下次用) · [创造模式](creation-mode.md) · [团队空间](team-projects.md) |
+| 加入团队、分发企业工具或部署后台 | [企业版分工与指南](#使用和管理企业版) |
+| 升级或处理异常 | [升级与排查](#升级与排查) · [常见问题](user-guide.md#常见问题速查) |
+| 从源码启动、开发插件或打包 | [开发与发布](#开发与发布) |
 
 ## 完成一项工作
 
-[用户手册](user-guide.md)按操作顺序介绍桌面端。以方案选型为例，先定好参考范围，再比较、复核和交付。手头已有进展，可以直接从相应步骤开始。
+以方案选型为例，从收集报价到交付对比表，操作都在[用户手册](user-guide.md)里。可以从手头的进度接着做。
 
-| 现在要做什么 | 操作入口 |
+| 步骤 | 在工作台里怎么做 |
 | --- | --- |
-| 1. 连接模型，选好工作目录 | [认识工作台](user-guide.md#认识工作台) · [模型与服务](user-guide.md#配置模型与服务) · [项目与对话](user-guide.md#组织项目与对话) · [外观与阅读](user-guide.md#个性化与设置) |
-| 2. 收集两份方案和报价 | [添加文件](user-guide.md#添加文件资料能力与变量) · [从资料库摘录](user-guide.md#使用资料库) · [用 AI 整理](user-guide.md#用-ai-整理资料) · [引用团队资料](user-guide.md#阅读和引用团队资料) |
-| 3. 查缺失的价格或记录号 | 网页用[浏览器自动化](user-guide.md#浏览器自动化)，本机客户端用[电脑操作](user-guide.md#电脑操作)。先[选择执行授权](user-guide.md#选择执行授权)，必要时[接管并核实结果](user-guide.md#接管电脑与核实结果) |
-| 4. 补充比较口径，检查遗漏 | [补充或停止](user-guide.md#补充停止与编辑) · [查看进度和子任务](user-guide.md#查看执行过程与子任务) · [用侧边聊天复核](user-guide.md#侧边聊天) · [切换聊天与保留输入](user-guide.md#切换聊天与保留输入) |
-| 5. 核对表格，交付结果 | [分析数据](user-guide.md#分析数据) · [编辑并保存](user-guide.md#编辑并保存) · [制作文档和演示](user-guide.md#制作文档和演示) · [图片与视频](user-guide.md#使用多媒体) |
+| 1. 选好工作目录 | [连接模型](user-guide.md#配置模型与服务)，决定用[独立聊天还是项目](user-guide.md#组织项目与对话)。经常查同一批文件时可[关联多个文件夹](user-guide.md#选择或创建项目) |
+| 2. 收集两份方案和报价 | [添加文件](user-guide.md#添加文件资料工具与常用文本)，从[资料库](user-guide.md#使用资料库)摘录或[引用团队资料](user-guide.md#阅读和引用团队资料)。文档较多时可先[用 AI 整理](user-guide.md#用-ai-整理资料) |
+| 3. 查缺失的报价或记录号 | 选好[执行授权](user-guide.md#选择执行授权)。网站用[浏览器自动化](user-guide.md#浏览器自动化)，桌面客户端用[电脑操作](user-guide.md#电脑操作)，需要时[接管并核实结果](user-guide.md#接管电脑与核实结果) |
+| 4. 核对比较口径 | 在原聊天[补充要求](user-guide.md#补充停止与编辑)，或请[侧边聊天复核](user-guide.md#让两边的-ai-配合)。多个项目同时运行时，点[铃铛](user-guide.md#跨项目查看运行任务)回到需要处理的那一项 |
+| 5. 交付对比表和结论 | 在[工作区](user-guide.md#使用工作区与文件)核对[数据分析结果](user-guide.md#分析数据)，[编辑并保存](user-guide.md#编辑并保存)。还可以把结论[做成文档或演示](user-guide.md#制作文档和演示)，按需[配图或制作视频](user-guide.md#使用多媒体) |
 
-遇到问题，先看[常见问题速查](user-guide.md#常见问题速查)。启动失败、后台操作未完成或需要导出记录时，见[诊断与日志](user-guide.md#导出记录与查看日志)。
+## 选择工具或扩展
+
+例如，查询报价需要接入业务系统，复核报价需要一套审阅方法。根据手头已有的资源找入口。
+
+| 手头有什么 | 去哪里用 |
+| --- | --- |
+| 服务账号、API Key 或一项待启用的工具 | 在「能力 → 工具」[开启和连接工具](user-guide.md#开启和连接工具)。写好问题后也可以在聊天里完成连接 |
+| 一套工作方法或一个 MCP 服务地址 | 从「工具 → 添加」[导入技能或浏览 SkillHub](user-guide.md#导入和修改技能)，也可[接入 MCP 服务](user-guide.md#mcp-服务) |
+| 固定的审阅标准、分工和工具组合 | [配置专家或专家团队](user-guide.md#专家记忆与经验)。公司已分配的工具和专家见[企业能力](enterprise/employee-guide.md#在聊天中使用企业能力) |
+| Cowork 界面或模式插件 | 从「设置 → [扩展管理](user-guide.md#管理扩展)」预览和启用。只想换配色或字号时，直接用[外观与阅读](user-guide.md#个性化与设置) |
+| DSH 原生插件 | [准备执行引擎](user-guide.md#切换执行引擎) → [导入和管理插件](user-guide.md#导入和管理-dsh-插件) → 在普通个人聊天中使用 |
 
 ## 把这次的成果留给下次用
 
-只交付这一次的选型结果，可以从[回答菜单生成文件](user-guide.md#审阅工具草稿)。下次还要比较另一批方案，按希望复用的内容选择。
+只交付本次结果，可以从[回答菜单生成文件](user-guide.md#审阅工具草稿)。要反复比较不同方案，可按下次要换的内容选择。
 
 | 想留下什么 | 下一步 |
 | --- | --- |
-| 同一套比较步骤 | [存为常用任务](user-guide.md#从一次满意的回答开始) → [换材料对比试用](user-guide.md#试用和修改常用任务) → 按需[设置定时计划](user-guide.md#保存常用任务与定时计划)和[消息投递](user-guide.md#连接消息渠道) |
-| 多项任务共用的核对方法 | [制作技能草稿](user-guide.md#审阅工具草稿) → [组合工具与专家](user-guide.md#使用工具专家与应用) |
-| 每周都要查看的对比表 | [把表格做成看板](user-guide.md#用表格试出一张合适的看板)，放在[项目或独立聊天的首页](user-guide.md#让首页适合手头的工作) |
-| 跨项目使用的选型工具 | [进入创造模式](user-guide.md#创造模式界面主题与插件) → [保存工作台应用](user-guide.md#把完整工作台存到我的应用) → [关联个人项目](user-guide.md#在项目中使用应用) |
-| 给同事的结论或工作方法 | 在[团队项目](enterprise/employee-guide.md#共同完成任务)内[分享一条个人对话的回答](user-guide.md#分享一条回答或请-ai-参与讨论)，也可以[发布做法](user-guide.md#把做法交给同事)或[分享工作台应用](user-guide.md#分享和接收工作台应用) |
+| 常用的项目编号、说明或签名 | 保存为[常用文本](user-guide.md#数据安全与凭据)，需要时插入输入框 |
+| 同样的比较步骤，每次换材料和条件 | [存为常用任务](user-guide.md#从一次满意的回答开始) → [插入填写项](user-guide.md#设置任务填写项) → [对比试用](user-guide.md#试用和修改常用任务) |
+| 每周自动整理并发出结果 | [指定计划内容和资料来源](user-guide.md#保存常用任务与定时计划)，再[连接消息渠道](user-guide.md#连接消息渠道) |
+| 每天打开项目要看的对比表 | [把表格做成看板](user-guide.md#用表格试出一张合适的看板)，放到[项目首页](user-guide.md#让首页适合手头的工作) |
+| 多个项目都能用的选型工具 | [进入创造模式](user-guide.md#创造模式界面主题与插件) → [保存工作台应用](user-guide.md#把完整工作台存到我的应用) → [关联个人项目](user-guide.md#在项目中使用应用) |
+| 给同事的结论或工作方法 | 在团队项目里[分享一条回答](user-guide.md#分享一条回答或请-ai-参与讨论)、[发布做法](user-guide.md#把做法交给同事)或[分享工作台应用](user-guide.md#分享和接收工作台应用) |
 
-两篇专题讲解如何取舍。读[创造模式](creation-mode.md)，看一份访谈纪要怎样变成排期应用。读[团队空间](team-projects.md)，看一场读书会如何保留共同决定，让每位同事独立起草。
+两篇专题从具体例子讲选择。[创造模式](creation-mode.md)从一份访谈纪要讲到排期应用。[团队空间](team-projects.md)用一场读书会说明怎样让每个人独立起草，又能把共同决定留给下一位同事。
 
 ## 使用和管理企业版
 
-[企业版介绍](enterprise/README.md)串起服务器上线、资源分配、客户端分发和员工登录。按自己负责的环节进入。
+首次部署按[企业版指南](enterprise/README.md)的顺序，由运维人员搭建后台、管理员分配资源、员工登录验证。已有环境可直接看[如何给采购部下发报价复核专家](enterprise/README.md#分发工具和专家)。
 
 | 角色 | 指南与常用入口 |
 | --- | --- |
-| 员工 | [员工指南](enterprise/employee-guide.md) · [企业模型](enterprise/employee-guide.md#使用企业模型) · [企业能力](enterprise/employee-guide.md#在聊天中使用企业能力) · [数据保护](enterprise/employee-guide.md#查看企业数据安全) · [审计范围](enterprise/employee-guide.md#了解聊天审计范围) |
+| 运维人员 | [Linux 部署指南](enterprise/deployment.md) · [启动与验收](enterprise/deployment.md#4-启动与健康检查验收) · [备份与回滚](enterprise/deployment.md#日常运维) |
+| 企业管理员 | [管理员指南](enterprise/admin-guide.md) · [成员与模型](enterprise/admin-guide.md#初始化与成员管理) · [下发工具与专家](enterprise/admin-guide.md#企业能力与聊天审计) · [数据安全](enterprise/admin-guide.md#配置数据安全) · [合规审计](enterprise/admin-guide.md#查询合规审计与导出-excel) · [客户端分发](enterprise/admin-guide.md#客户端分发) |
+| 员工 | [员工指南](enterprise/employee-guide.md) · [使用企业模型](enterprise/employee-guide.md#使用企业模型) · [在聊天里选用企业工具](enterprise/employee-guide.md#在聊天中使用企业能力) · [加入团队项目](enterprise/employee-guide.md#共同完成任务) · [了解审计范围](enterprise/employee-guide.md#了解聊天审计范围) |
 | 项目管理者 | [成员与权限](enterprise/employee-guide.md#管理成员与权限) · [管理 WeKnora 知识库](user-guide.md#管理-weknora-文档知识库) · [关联知识库](enterprise/employee-guide.md#关联-weknora-知识库) · [资料与回收站](user-guide.md#管理团队资料) |
-| 企业管理员 | [管理员指南](enterprise/admin-guide.md) · [成员与模型](enterprise/admin-guide.md#初始化与成员管理) · [数据安全](enterprise/admin-guide.md#配置数据安全) · [合规审计](enterprise/admin-guide.md#查询合规审计与导出-excel) · [客户端分发](enterprise/admin-guide.md#客户端分发) |
-| 运维人员 | [Linux 部署指南](enterprise/deployment.md) · [启动与验收](enterprise/deployment.md#4-启动与健康检查验收) · [迁移范围](enterprise/deployment.md#迁移范围与保留内容) · [备份与回滚](enterprise/deployment.md#日常运维) |
+
+## 升级与排查
+
+- **更新客户端**。按安装包来源选择[个人版更新与恢复](user-guide.md#检查安装更新与失败恢复)或[企业版更新](enterprise/employee-guide.md#更新企业客户端)。企业后台的升级顺序和数据保留范围见[部署指南](enterprise/deployment.md#从旧版本升级)。
+- **只更新引擎或恢复插件**。见[更新 DSH 与恢复配置](user-guide.md#更新-dsh-与恢复配置)。想换回 Cowork，直接[切换执行引擎](user-guide.md#切换执行引擎)。
+- **消息或任务异常**。先查[常见问题](user-guide.md#常见问题速查)。要确认哪一步出了问题，可看[单次任务详情](user-guide.md#任务标签子任务与多对话跟进)或[后台操作与诊断日志](user-guide.md#导出记录与查看日志)。
 
 ## 开发与发布
 
-[技术文档](technical-design.md)从桌面操作追到宿主、服务和持久化记录。调试时可对照同一项操作的用户说明。
+[技术文档](technical-design.md)按操作追踪宿主、引擎、服务与持久化记录。开发扩展前，可先对照[桌面端的入口](#选择工具或扩展)确定扩展类型。
 
 | 工作 | 阅读路径 |
 | --- | --- |
 | 运行和调试 | [从源码运行](../README_CN.md#从源码运行) · [系统架构](technical-design.md#系统全景与架构不变量) · [启动与恢复](technical-design.md#1-数据目录启动时序与宿主恢复) · [消息账本](technical-design.md#3-消息账本runtimeledger与界面投影) |
-| 确认协作范围 | [主聊天与侧边聊天](technical-design.md#侧边聊天与任务监督) · [团队项目与访问边界](technical-design.md#3-团队项目与访问边界) |
+| 理解引擎和协作范围 | [执行引擎与原生插件](technical-design.md#执行引擎与原生插件) · [上下文与缓存](technical-design.md#上下文与缓存) · [主聊天与侧边聊天](technical-design.md#侧边聊天与任务监督) · [团队项目](technical-design.md#3-团队项目与访问边界) |
 | 扩展工具和界面 | [Skill 与 MCP](technical-design.md#skill-与-mcp-开发) · [电脑操作](technical-design.md#电脑操作) · [应用运行机制](technical-design.md#创造模式与应用运行) · [UI SDK](../desktop/sdk/README.md) · [实时预览](../desktop/sdk/live-preview.md) · [Python 后台](../desktop/sdk/README.md#应用后台) |
 | 验证和打包 | [开发与测试](technical-design.md#3-开发与测试验证) · [构建与发布](technical-design.md#构建与发布) · [未发布变更](releases/unreleased.md) · [发布记录](releases/index.md) |

@@ -6,17 +6,18 @@ DeepSeek Cowork is a local Windows desktop agent workspace that brings conversat
 
 This is an independent personal project, unaffiliated with DeepSeek.
 
-Documented version: **5.4.8** · [Version notes](docs/releases/5.4.8.md) · [Release history](docs/releases/index.md)
+Documented version: **5.5.0** · [Version notes](docs/releases/5.5.0.md) · [Release history](docs/releases/index.md)
 
 ## Key capabilities
 
-- **Conversations and multitasking**. Start a standalone chat or connect one or more local folders to a project. Read earlier messages, add instructions, or [switch chats](docs/user-guide.md#切换聊天与保留输入) while a task runs. Use a [side chat](docs/user-guide.md#让两边的-ai-配合) to ask the main chat a question or review the current task as it progresses. Follow parallel tools and subtasks in separate tabs and receive sidebar and Windows notifications when work finishes or needs approval.
+- **Two execution engines**. Cowork is the default. On Windows x64, [switch to DeepSeek Harness (DSH)](docs/user-guide.md#切换执行引擎) in the same conversation to use [native DSH plugins](docs/user-guide.md#导入和管理-dsh-插件). The change takes effect on the next turn. Running and queued tasks keep their original engine.
+- **Conversations and multitasking**. Start a standalone chat or connect several local folders to a project. Click the sidebar bell to [see running tasks across projects](docs/user-guide.md#跨项目查看运行任务) and return to any chat to add instructions. Use a [side chat](docs/user-guide.md#让两边的-ai-配合) to review the main task and follow parallel tools and subtasks as they run.
 - **File reading, editing, and change tracking**: preview Word and PPT files natively offline without launching Office software (or switch to Print Layout when checking page breaks) alongside PDF reading and AI layout checks, edit spreadsheets, code, HTML, and Markdown in place, inspect wide Excel sheets in region-reading mode, and review either per-turn file changes or live Git working-tree diffs.
 - **Data analysis, charts, and media**: run data analysis and Jupyter notebooks with bundled Python libraries, render Mermaid diagrams, interactive Visualize views, and sandboxed HTML/JavaScript previews, and configure dedicated models for image and video generation or video understanding.
-- **Knowledge libraries and extensions**. Browse local and WeKnora documents by folder or cover, take notes beside the source, and [draft a summary across files](docs/user-guide.md#用-ai-整理资料). Connect Tencent Docs and Lexiang, install Skills from SkillHub or local packages, connect MCP servers, switch experts, and automate the built-in browser or Chrome / Edge.
+- **Knowledge libraries and extensions**. Browse local and WeKnora documents by folder or cover, take notes beside the source, and [draft a summary across files](docs/user-guide.md#用-ai-整理资料). Connect Tencent Docs and Lexiang, [install Skills or add MCP servers](docs/README.md#选择工具或扩展), and choose tools or experts from chat. Automate the built-in browser, Chrome, or Edge.
 - **[Computer use](docs/user-guide.md#电脑操作)**. Find and launch apps, fill several fields in the background, and verify results. Preview a window or take control from chat. The skill and system input are off by default. Tested on Windows. Apple Silicon Mac support awaits hardware validation.
-- **Schedules and messaging**. Schedule recurring tasks and review results in Run History. Send tasks and receive results through Feishu, DingTalk, WeCom, QQ, or WeChat.
-- **Enterprise collaboration**. In a [team project](docs/enterprise/employee-guide.md#共同完成任务), draft privately with shared materials, invite `@Cowork` into a group discussion, and share selected results or workflows. The [enterprise console](docs/enterprise/README.md) manages department access, models, Skills, MCP services, experts, branding, session lifetimes, WeKnora integration through LDAP, and chat request audits.
+- **Schedules and messaging**. Add [fields to fill in at run time](docs/user-guide.md#设置任务填写项) to reusable tasks. Give [scheduled runs](docs/user-guide.md#保存常用任务与定时计划) their own instructions and review results in Run History. Send tasks and receive results through Feishu, DingTalk, WeCom, QQ, or WeChat.
+- **Enterprise collaboration**. In a [team project](docs/enterprise/employee-guide.md#共同完成任务), draft privately with shared materials, invite `@Cowork` into a group discussion, and share selected results or workflows. The [enterprise console](docs/enterprise/README.md) manages department access, models, [activation policies for Skills, MCP services and experts](docs/enterprise/admin-guide.md#企业能力与聊天审计), branding, session lifetimes, WeKnora integration through LDAP, and chat request audits.
 - **From a reply to a workspace of your own**. Turn a reply into a file, reusable task, or Skill. In [Creation Mode](docs/user-guide.md#创造模式界面主题与插件), describe an app, try the preview, and save it when it works for you. Use it on its own or across projects, with an optional Python backend.
 
 ## Get started
@@ -26,7 +27,7 @@ Documented version: **5.4.8** · [Version notes](docs/releases/5.4.8.md) · [Rel
 3. Start a new chat. Pick a project below the composer when working on existing local folders (single or multi-folder), attach your reference files, and describe what you want produced.
 4. Follow the execution timeline, add follow-up instructions if needed, and click any generated file to inspect, edit, and save it in the right-hand workspace.
 
-Try the [first task](docs/user-guide.md#开始第一项任务) in the Chinese user guide to compare two proposals in Excel. To check a price, use [browser automation](docs/user-guide.md#浏览器自动化) for a website or [computer use](docs/user-guide.md#电脑操作) for a desktop app.
+Try the [first task](docs/user-guide.md#开始第一项任务) in the Chinese user guide to compare two proposals in Excel. Continue with [price checks, review, and delivery](docs/README.md#完成一项工作). If you are upgrading, see [where familiar tools and settings moved](docs/user-guide.md#管理技能连接器与专家).
 
 ## Run from source
 
@@ -68,7 +69,7 @@ Packaging outputs the runnable directory, `cowork-desktop-vVERSION-windows-x64.z
 
 The [documentation hub](docs/README.md) organizes the Chinese guides by task and role.
 
-- [User guide and troubleshooting](docs/user-guide.md) · [Reuse and share your work](docs/README.md#把这次的成果留给下次用) · [Updates and recovery](docs/user-guide.md#检查安装更新与失败恢复)
+- [User guide](docs/user-guide.md) · [Reuse and share your work](docs/README.md#把这次的成果留给下次用) · [Updates and troubleshooting](docs/README.md#升级与排查)
 - [Employee guide](docs/enterprise/employee-guide.md) · [Administrator guide](docs/enterprise/admin-guide.md) · [Linux deployment](docs/enterprise/deployment.md)
 - [Technical guide](docs/technical-design.md) · [UI SDK](desktop/sdk/README.md) · [Development, testing, and releases](docs/README.md#开发与发布)
 

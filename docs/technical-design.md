@@ -1,20 +1,19 @@
 # DeepSeek Cowork 技术文档
 
-文档适用版本：**5.4.8** · [文档首页](README.md) · [本版说明](releases/5.4.8.md) · [用户手册](user-guide.md) · [企业部署指南](enterprise/deployment.md)
-
-双引擎架构和 DSH 插件接入对应 [5.4.9（未发布）](releases/unreleased.md)。
+文档适用版本：**5.5.0** · [文档首页](README.md) · [本版说明](releases/5.5.0.md) · [用户手册](user-guide.md) · [企业部署指南](enterprise/deployment.md)
 
 本文面向开发者和扩展维护者。可以从一次任务在桌面端的入口出发，沿着宿主、Python 服务和持久化记录定位实现。
 
 | 要查的问题 | 阅读入口 |
 | --- | --- |
 | 哪个进程持有哪些状态 | [系统全景与架构不变量](#系统全景与架构不变量) · [平台适配](#平台适配边界) |
-| 如何切换引擎、加载插件与更新 DSH | [执行引擎与原生插件](#执行引擎与原生插件) |
+| 如何切换引擎、加载插件与更新 DSH | [执行引擎与原生插件](#执行引擎与原生插件) · [切换步骤](user-guide.md#切换执行引擎) · [插件管理](user-guide.md#导入和管理-dsh-插件) · [版本恢复](user-guide.md#更新-dsh-与恢复配置) |
 | 消息如何提交、执行和恢复 | [启动时序](#1-数据目录启动时序与宿主恢复) · [聊天输入与工作区恢复](#聊天输入与工作区恢复) · [上下文与缓存](#上下文与缓存) · [消息账本](#3-消息账本runtimeledger与界面投影) |
 | 两条聊天怎么配合，哪些操作需要用户确认 | [侧边聊天与任务监督](#侧边聊天与任务监督) · [执行授权](#1-工具注册表执行授权与原子文件工具) · [电脑操作](#电脑操作) |
 | 如何扩展工作台并保留原有会话 | [创造模式与应用运行](#创造模式与应用运行) · [UI SDK](../desktop/sdk/README.md) · [实时预览](../desktop/sdk/live-preview.md) |
 | 如何接入工具、审阅草稿和交付文件 | [Skill 与 MCP 开发](#skill-与-mcp-开发) · [回答草稿](#3-长期记忆自主经验与回答草稿) · [工作区与编辑器](#工作区编辑器与交付物引擎) |
-| 定时计划如何选模型，企业如何分配授权 | [自动化调度与企业协同平台](#自动化调度与企业协同平台) · [管理员指南](enterprise/admin-guide.md) |
+| 任务如何展开填写项、选择模型和定时执行 | [常用任务调度](#1-常用任务调度消息网关与资料库) · [任务填写项](user-guide.md#设置任务填写项) |
+| 企业如何分配和下发工具 | [部门授权与合规审计](#2-企业管理中心部门授权与合规审计) · [管理员发布](enterprise/admin-guide.md#企业能力与聊天审计) · [员工启用](enterprise/employee-guide.md#在聊天中使用企业能力) |
 | 团队项目如何隔离个人与共享对话 | [团队项目与访问边界](#3-团队项目与访问边界) · [成员与权限](enterprise/employee-guide.md#管理成员与权限) · [数据库迁移](enterprise/deployment.md#迁移范围与保留内容) |
 | 如何在本地验证并生成发行包 | [构建与发布](#构建与发布) · [开发与测试](#3-开发与测试验证) · [发布记录](releases/index.md) |
 
@@ -64,6 +63,7 @@ flowchart TB
 | **宿主与前端界面** | `main.py`、`scripts/run_desktop.py` | 开发环境启动与进程装配入口 |
 | | `desktop/electron/main.cjs`、`desktop/electron/browser.cjs` | 原生窗口、单实例锁、受控协议（`cowork-local:` / `cowork-plugin:` / `cowork-editor:`）与内置网页视图 |
 | | `desktop/src/host/`、`desktop/src/plugins/` | 稳定状态持有、草稿与表单恢复协调、UI SDK 2 宿主实现与内置工作台插件 |
+| | `desktop/src/RunningTasks.tsx`、`desktop/src/TaskWorkspace.tsx` | 跨项目任务列表、按运行标识定位调用记录与子任务 |
 | | `desktop/src/Workspace.tsx`、`web/editors/` | 统一工作区标签、文件/任务/子任务分栏，以及随包分发的离线富文本/表格编辑器 |
 | | `core/desktop_creation.py`、`core/desktop_studio.py`、`core/desktop_app_backend.py` | 设计会话、规则试算与按版本授权的应用后台 |
 | | `core/desktop_reviews.py`、`core/desktop_scheduler.py` | 回答草稿审阅、常用任务保存与执行 |
@@ -94,7 +94,7 @@ flowchart TB
 架构围绕**“界面可安全替换、任务生命周期独立”**设计，避免为换框架而重写成熟 Python 业务逻辑：
 
 - **三层状态归属**：
-  1. **Python 运行核心**：唯一持有会话历史、模型协议、工具执行与数据库事务事实（不依赖 Qt，纯原生线程、队列与事件驱动；PyInstaller 仅打包独立后端服务 `cowork-service`）。
+  1. **Python 运行核心**统一接收任务、校验权限并持久化对话与运行事件。默认的 Cowork 引擎在 Python 服务内执行，DSH 使用独立的 Node 进程。原生会话由 DSH 管理，桌面端恢复时以 Cowork 保存的记录为准。
   2. **Electron + React 稳定宿主**：按稳定会话/文件 ID 持有未发送输入、编辑器草稿、表单恢复副本与运行订阅，切换页面或重载插件不清空用户正在编辑的内容。
   3. **UI SDK 2 界面插件**：仅组合展示与交互扩展点，不直接接触 SQLite、认证凭据或模型网络请求，也不维护第二套发送队列。
 - **五条不可破坏的不变量**：**消息可靠、过程连续、会话隔离、失败可恢复、用户可控制**。替换或恢复界面不重启后台任务，恢复内置界面不回滚用户数据，界面布局状态绝不混入发给模型的上下文。
@@ -126,7 +126,7 @@ flowchart TB
 | **外部程序动态库隔离** | `core/process_utils.py`；POSIX 冻结态启动外部程序（如系统 LibreOffice）前恢复干净的动态库搜索路径，防止 PyInstaller 内置库污染外部进程 |
 | **随包运行时与字体** | `core/runtime_manifest.py` 固定各平台运行时下载地址与 SHA-256（tar 解压保留内部符号链接与执行位并拒绝路径越界）；`core/system_fonts.py` 与 `desktop/src/theme.ts` 负责跨平台字体枚举与回退映射 |
 
-非 Windows 环境下默认直接使用完整 Agent（不启用 Windows PowerShell 极简启动，不注册退役组件或未启用能力），模型协议与历史存储格式与 Windows 完全一致。企业客户端分发当前仅面向 Windows x64。
+非 Windows 环境下默认直接使用完整 Agent（不启用 Windows PowerShell 极简启动，不注册退役组件或未启用能力），模型协议与历史存储格式与 Windows 完全一致。[DSH 运行包](#执行引擎与原生插件)与企业客户端分发当前仅面向 Windows x64。
 
 ---
 
@@ -166,6 +166,8 @@ flowchart TB
 
 ### 执行引擎与原生插件
 
+对照[切换执行引擎](user-guide.md#切换执行引擎)排查问题时，先区分三项状态。设置页记录后续任务的默认引擎，任务接收记录固定本轮使用的引擎及运行包，DSH 的 `active.json` 指向当前安装版本及上一个可恢复的版本或配置。
+
 Cowork 负责配置、工作区、消息接收、运行记录、交互和持久化。执行引擎负责模型循环和原生工具协议。桌面请求在接收时通过 [EngineRegistry](../core/engines/__init__.py) 固定引擎和运行包版本，记录中不含连接密钥。其他流式请求在首次领取运行时选择。重放读取原记录，执行失败不会换引擎重发。
 
 | 边界 | 实现与校验 |
@@ -198,7 +200,7 @@ node --test desktop/tests/diagnostic-streams.test.mjs
 
 ### 2. Agent Loop 与多协议适配
 
-每次顶层会话同一时刻最多维持一个活动运行（不同会话及子任务可并行），状态机覆盖 `queued → running → stopping → completed / failed / interrupted`。核心执行循环如下：
+每条顶层会话同一时刻最多有一个活动任务，不同会话及子任务可并行。状态包括 `queued`、`running`、`stopping` 和终态 `completed / failed / interrupted`。下例概括 Cowork 引擎的执行循环。DSH 通过[原生会话](#执行引擎与原生插件)运行，事件汇入同一份[消息账本](#3-消息账本runtimeledger与界面投影)。
 
 ```python
 while not stopped:
@@ -216,11 +218,12 @@ while not stopped:
 ```
 
 - **协议归一与无损回放**：`Provider Adapter` 将 OpenAI Chat Completions、OpenAI / DeepSeek Responses 与 Anthropic Messages 统一转换为内部正文、`reasoning_content`、工具调用、用量与运行事件；工具聚合完毕后执行并通过 `tool_call_id` 严格配对。Responses 协议的原生 Items 保存在 assistant 消息元数据中供下一轮按原协议回放；官方 DeepSeek Responses 根据服务地址与协议自动识别推理、函数调用与服务端搜索特性。
+- **Messages 图片与缓存**。`core/llm/providers.py` 为支持图片输入的模型构建带图片的工具结果，按服务返回的缓存读取、写入和普通输入统计用量。DSH 另由[用量转换模块](../core/engines/dsh/metrics.py)汇总。前端[用量详情](user-guide.md#查看用量与上下文)区分上报数据与文本估算。
 - **取消优先与有界网络重试**：用户点击停止时立即触发目标运行的取消令牌（绕过正文流积压，先取消活跃工具进程树再关闭模型流），并将已完成部分持久化。模型与网络瞬时错误最多进行 5 次可见重试，绝不因重连而重复执行已生效的工具调用。
 
 ### 上下文与缓存
 
-模型请求上下文严格划分为三段，最大化服务端 KV Cache 命中率，同时绝不为缓存牺牲工具可见性准确性或会话隔离：
+Cowork 引擎按下表组织模型请求，优先保证工具可见性和会话隔离，再复用稳定前缀。DSH 自行管理上下文上限和原生工具定义。切换引擎时只交接允许的可见历史，两个引擎的请求前缀分别构造。
 
 | 分段 | 包含内容与生命周期 |
 | --- | --- |
@@ -228,6 +231,7 @@ while not stopped:
 | **动态运行上下文** | 当前日期、工作目录、所选模型、运行模式、显式勾选的能力及标签页提交摘要 |
 | **有序消息序列** | 用户消息、模型回复、工具调用与返回、以及按需追加披露的资料与技能指导 |
 
+- **工作区焦点**。`core/workbench_context.py` 在发送时用当前会话的实际资源核对选中的文件、网页和终端。标签标识、路径和未保存标记等信息随本次提问追加，工具仍需读文件或观察页面。未保存的编辑、窗口布局与其他会话的标签不进入快照。操作见[使用工作区与文件](user-guide.md#使用工作区与文件)。
 - **按需技能披露（防前缀抖动）**：内置技能目录按确定性名称顺序生成摘要；标记为 `prompt_disclosure: full_on_match` 的内置技能在匹配任务时，通过追加式账本消息注入正文（按内容哈希去重，能力停用时追加停用事件而非改写历史消息），避免把所有技能全文塞进系统提示词导致缓存频繁失效。用户未显式勾选的可选技能通过 `tool_search` 按需发现，`references/` 参考文件由模型按路径按需读取。
 - **首轮极简启动与 1M 超长上下文**：
   - `bootstrap_plugins/session.py` 在 Windows 下对符合条件的官方 DeepSeek 普通新对话采用精简提示词与最小工具集快速完成首轮响应；一旦需要完整工作台能力即无缝移交主循环，保留全部原始输入与附件。显式选择了 MCP 的任务直接使用完整上下文，在本轮独立的技能目录内读取所选服务的工具。企业授权检查先于工具加载。
@@ -262,6 +266,7 @@ sequenceDiagram
 
 - **崩溃恢复与读取一致性**：历史读取、全文搜索与记录导出在开始时锁定当前账本游标，等待 SQLite 整理器追平该游标后再查询；已覆盖的封闭 WAL 段在事务提交后自动回收。进程异常重启时仅重放完整账本记录并将会话标为 `interrupted`，**绝不自动重跑可能已产生外部副作用的工具**（末尾半条损坏记录留存诊断后截断，中间记录损坏显式报错不静默跳过）。
 - **运行中补充（Steer）** 的消息在首次保存时绑定 `turn_id`、`request_id` 和接收时间。含补充消息的轮次保留完整运行事件供[桌面端回放](../desktop/src/runtime.ts)。DSH 同一轮内的多个请求共用一个助手消息 ID，思考和工具调用记录在运行事件里。客户端按补充时间和工具调用后的新输出拆分展示，同轮工具结果更新原调用。事件不足以还原分段时保留已存正文，按可核对的正文开始时间或消息保存时间排列。展示分段不写回模型历史。长对话分页加载时，执行过程与用时按轮次归位。
+- **跨项目运行任务**。[运行任务列表](../desktop/src/RunningTasks.tsx)按会话订阅待回答请求，核对运行 ID 后才显示「等你回答」。打开详情时校验目标聊天、侧聊归属和活动任务。停止操作绑定原会话和运行 ID，避免切换聊天后误停其他任务。查看列表不会激活后台聊天。操作见[跨项目查看运行任务](user-guide.md#跨项目查看运行任务)。
 
 #### 侧边聊天与任务监督
 
@@ -284,7 +289,7 @@ sequenceDiagram
 
 ## Skill 与 MCP 开发
 
-**核心分工：Tool 是统一执行面，Skill 是工作流指导与经验资产包，MCP 是外部工具接入协议，专家（Expert）是在同一运行循环上绑定的角色提示词与能力子集。**
+桌面端把 Skill 和 MCP 服务放在[「能力 → 工具」](user-guide.md#使用工具专家与应用)。Tool 执行具体动作，Skill 提供步骤和资源，MCP 接入外部工具，专家组合角色指引和可用工具。若要扩展界面或加载引擎原生插件，分别见 [UI SDK](../desktop/sdk/README.md) 和 [DSH 插件机制](#执行引擎与原生插件)。
 
 ### 1. 工具注册表、执行授权与原子文件工具
 
@@ -316,7 +321,6 @@ example-skill/
 - **不可变目录快照与隔离依赖**：`SkillCatalogService` 将全量技能编译为不可变快照供 UI 与后台无锁读取；安装、编辑或启停技能触发 `SkillChangeEvent`，正在运行的 Worker 在下一个模型请求边界平滑切换新快照。内置 `documents`（Office/PDF 读写）、`presentations`（可编辑 PPTX）、`data-analysis`（口径核验、统计计算与干净内核 `.ipynb` 顺序执行）与 `visualize`（主题自适应交互卡片）共享随包 Python 环境；第三方技能的额外包由 `DependencyCoordinator` 按技能与依赖哈希在独立环境中合并安装。
 - **桌面工具目录**。管理页面使用 `skills.inventory(tools=True)`，聊天、专家、组合和常用任务使用 `skills.list(picker=True)`。两者共享目录快照。工具附带的 MCP 只出现在该工具详情，独立 MCP 使用自己的开关。前端按来源字段区分提供者，服务标识仅用于绑定。
 - **工具连接**。本机连接随开关在同一配置事务中写入。技能连接字段、MCP 环境变量和请求头、托管服务启动参数经系统凭据保护后写入 `protected_tool_connections`。重设地址或启动命令时不能沿用原有认证。连接内容与常用文本分离，模型不再拥有直接读取变量的工具。企业令牌沿用企业身份和服务绑定。
-- **常用任务填写项**。任务编辑器写入有明确标记的占位符。运行服务在领取任务前校验版本、输入和计划，按单次替换展开内容，复用请求标识时核对原输入。不会对普通消息或用户填入的内容递归替换。
 - **MCP 接入**：独立 MCP 保存各自连接与认证信息；随技能分发的托管 MCP 在 `skill.json` 的 `mcp_server_presets` 中声明（支持 `stdio` 与 `Streamable HTTP`，自动展开 `{{ENV_NAME}}` 变量，设 `runtime: skill_python` 时复用所属技能的隔离 Python 环境）。
 - **统一安装器**：`core/skill_install.py` 统一解析本地文件夹/ZIP、HTTPS Git 仓库（固定真实 commit）与直接 ZIP/Markdown 地址，在临时副本完成解析后交由 `core/skill_package.py` 做路径安全与结构校验并原子发布（同名冲突拒绝覆盖，批量安装部分失败时保留原技能完好，安装成功与“待完成连接配置”状态分开报告）。SkillHub 安装通过 `.skillhub.json` 记录上游来源基线；需要外部身份授权的技能通过受信任 `authorization.provider` 在隔离流程中签发凭据。
 
@@ -400,6 +404,7 @@ Windows 上运行 `.venv/Scripts/python.exe -B scripts/smoke_computer_use.py` �
 
 ### 1. 常用任务调度、消息网关与资料库
 
+- **[任务填写项](user-guide.md#设置任务填写项)**。`desktop/src/TaskFields.tsx` 为同名填写项生成一个输入框。`core/task_automation.py` 在领取前校验任务版本、输入和计划，单次展开填写项、当前日期与当前项目。复用请求标识时核对原输入。普通消息和填写值中的标记不会被递归替换。定时计划使用的说明不能含手动填写项。
 - **任务模型与计划模型**。从回答保存的任务记录来源模型 `model_id`。`core/desktop_studio.py` 试用时核对模型，`core/desktop_scheduler.py` 正式启动前校验可用性。定时执行时 `schedule.model_id` 优先，否则沿用任务模型。计划说明和模型分别配置。参见[常用任务的选模规则](user-guide.md#任务和定时计划用哪个模型)。
 - **持久防重调度（`TaskAutomationService`）**：`task-automation` 的 7 个工具、`favorites.*` 桌面 RPC 与后台 `DesktopScheduler` 共用同一服务实例，通过 `revision` 拦截并发编辑冲突。定时点到达时，先原子写入 `task_id + scheduled_at` 领取记录，再创建独立会话走标准提交流程（应用重启后核对真实状态，绝不重放结果未明的外部任务）。新计划保存标准 IANA 时区（随包携带 `tzdata`，正确处理夏令时跳过、重复时刻单次执行与月末天数对齐，旧计划兼容保留 `local`）。任务完成后，消息渠道通知进入独立的持久化投递队列分段发送，任务终态与投递终态分开记录。
 - **跨进程 IM 渠道与子任务**：`core/im_gateway_registry.py` 通过 `ProviderSpec` 统一注册飞书、钉钉、企业微信、QQ 与微信渠道，由 `core/daemon.py` 经认证本地接口转发至同一 `RuntimeCoordinator`；`SessionAgentManager` 为子任务维护独立上下文与收件队列，父会话只接收精炼汇总，子会话保留完整工具轨迹。
@@ -415,6 +420,7 @@ Windows 上运行 `.venv/Scripts/python.exe -B scripts/smoke_computer_use.py` �
 - **本机授权与续期**。`core/enterprise_client.py` 使用系统凭据保护接口加密本机副本，绑定企业、员工、登录代次、服务地址、模型配置和数据安全策略。登录到期与模型授权到期取较早者。连接中断保留有效授权，明确拒绝、退出或变更身份会使旧授权不可用。`core/desktop_connections.py` 在后台按服务端比例续期。要求在线校验时每次直连前重新确认授权。
 - **请求路径**。`core/llm/enterprise.py` 在 HTTP 传输层区分直连和转发。直连保留 SDK 生成的请求正文及工具顺序，向指定模型服务发送供应商认证头，不附加企业平台令牌或内部网关字段。两种方式沿用本机脱敏和审计队列。企业能力与团队项目的实时检查保持生效。普通聊天在企业中心失联时可以沿用仍有效且允许失联使用的直连授权。
 - **授权范围**。`web/platform/server/departments.py` 计算多级部门继承。员工可用的资源包括全员开放、个人直接授权、所在部门和全部上级部门授权的资源。管理员可在多个全员模型中[指定一个默认模型](enterprise/admin-guide.md#选择全员模型和默认模型)。
+- **[下发方式](enterprise/admin-guide.md#企业能力与聊天审计)**。`web/platform/server/capabilities.py` 在能力版本配置中保存 `policy`，缺省按 `default` 处理。桌面端只处理已授权的条目，按企业、成员和能力标识读取本机选择。`optional` 和 `default` 分别在没有个人选择时关闭或开启。`required` 始终开启，客户端拒绝切换。三者都要检查关联工具和所需凭据。沿用数据库结构版本 14，升级步骤见[部署指南](enterprise/deployment.md#从旧版本升级)。
 - **能力分发**。管理员上传的 Skill / 专家 ZIP 由 `web/platform/server/capability_packages.py` 在内存中完成无解压安全校验（拒绝路径穿越、符号链接、加密包、私钥凭据及超过 `4 MiB` 的内容，专家包支持随附 1–8 个关联 Skill 草稿）。发送消息时，`core/enterprise_capabilities.py` 锁定本轮已发布能力版本并由 `core/enterprise_capability_runtime.py` 注入运行环境。企业 Streamable HTTP MCP 的员工个人 Bearer 令牌仅加密保存在桌面本机。
 - **企业数据安全**。`web/platform/server/data_security.py` 管理策略，`core/data_security.py` 按当前企业身份和策略处理受保护的请求。企业模型以及使用企业能力或团队项目的自配模型任务适用[企业脱敏规则](enterprise/admin-guide.md#配置数据安全)。普通个人聊天使用自配模型时不执行企业脱敏。聊天审计单独配置。
 - **脱敏最新请求审计**由 `core/enterprise_chat_audit.py` 采集实际请求的副本。客户端和服务端各自剥离凭据、密钥文本与内嵌文件或媒体二进制数据，再按紧凑 UTF-8 JSON 计量。单条正文上限为 `32 MiB`，超限仅保留元数据。客户端将加密副本写入 SQLite 待传队列，最多缓存 64 个会话，按退避策略重试并校验企业身份代次。**队列只重传审计副本，绝不重放模型推理请求**。服务端 `web/platform/server/chat_audit.py` 按“成员 + 会话”保留最新一条记录 **30 天**，平台管理操作记录独立保留 **90 天**。
@@ -466,7 +472,7 @@ $env:COWORK_PYTHON = (Resolve-Path .venv/Scripts/python.exe).Path
 npm --prefix desktop run package:win
 ```
 
-Windows 打包脚本在独立目录运行 scripts.package_dsh，从依赖锁全新安装并启动探测。运行包只收录模块、桥接清单和依赖锁。原生会话、配置及凭据目录与构建输入隔离。安装后用冻结服务验证离线首次启用和宿主工具调用。
+Windows 打包脚本在独立目录运行 `scripts/package_dsh.py`，按依赖锁全新安装并启动探测。运行包只收录模块、桥接清单和依赖锁。原生会话、配置及凭据目录与构建输入隔离。安装后用冻结服务验证离线首次启用和宿主工具调用。
 
 [发行包测试](../test/test_dsh_native.py) 通过真实桌面服务创建工作台，使用本机模拟模型顺序执行 Cowork → DSH → Cowork。逐轮检查重复提交、上一轮可见消息、所选文件、未保存草稿隔离、用量与请求快照。两个引擎还各执行一次定时任务和手动常用任务，校验选中技能、调度历史和重复提交回执。
 
@@ -526,6 +532,8 @@ $env:COWORK_QA_ROOT = $taskRoot
 | 验证领域 | 测试入口 |
 | --- | --- |
 | **文档版本、链接、配图与源码路径** | `scripts/check_docs.py`、`test/test_documentation.py` |
+| **执行引擎、会话交接与插件** | `test/test_execution_engines.py`、`test/test_dsh_native.py`，运行条件见[引擎与插件](#执行引擎与原生插件) |
+| **工具连接、常用文本和任务填写项** | `test/test_desktop_management.py`、`test/test_app_variables.py`、`desktop/tests/expert-method.test.mjs`、`desktop/tests/navigation.test.mjs` |
 | **回答草稿、创造模式与应用后台** | `test/test_desktop_reviews.py`、`test/test_desktop_studio.py`、`test/test_desktop_app_backend.py` |
 | **会话运行、账本与子任务可靠性** | `test/test_desktop_service.py`、`test/test_desktop_reconnect.py`、`test/test_runtime_tasks.py`、`test/test_runtime_ledger.py`、`test/test_subagent_reliable_runtime.py` |
 | **草稿恢复、宿主状态与 UI 插件** | `test/test_desktop_upgrade.py`、`desktop/tests/drafts.test.mjs`、`desktop/tests/runtime.test.mjs`、`desktop/tests/host.test.mjs`、`desktop/tests/plugins.test.mjs`、`desktop/tests/plugin-page.test.mjs` |
@@ -538,11 +546,11 @@ $env:COWORK_QA_ROOT = $taskRoot
 | **团队项目、资料版本与知识库** | `test/test_team_space_client.py`、`test/test_team_spaces.py`、`test/test_knowledge_library.py` |
 | **跨平台底层适配** | `test/test_cross_platform.py`、`test/test_platform_integration.py` |
 
-完成文档或版本号更新后，执行以下命令校验全仓链接、标题锚点、图片引用与空白格式：
+完成文档或版本号更新后，检查现行文档版本、仓库内的链接和标题、图片引用及空白格式。打包测试使用最小样例核对更新清单中的版本和[发布说明](releases/index.md)全文。
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -B scripts/check_docs.py --skip-protected-diff
-.\.venv\Scripts\python.exe -X utf8 -B -m pytest -q -p no:cacheprovider test/test_documentation.py
+.\.venv\Scripts\python.exe -X utf8 -B -m pytest -q -p no:cacheprovider test/test_documentation.py test/test_package_release.py
 git diff --check
 ```
 

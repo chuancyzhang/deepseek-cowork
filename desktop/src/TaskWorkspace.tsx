@@ -8,6 +8,7 @@ import {reviewId} from './reviews';
 import { messageGroups, formatDuration, toolErrorText } from './runtime';
 import {ToolOutputDetail} from './ToolOutput';
 import {parallelToolRows,toolStatuses} from './parallelTools';
+import {handleComposerEnter} from './composerKeys';
 
 const call = <T = any,>(method: string, params?: any) => window.cowork.call<T>(method, params);
 export type TaskView = { section: 'calls' | 'agents' | 'context'; callId?: string; runId?: string; agentId?: string; scroll?: Record<string, number>; open?: Record<string, boolean>; drafts?: Record<string, {text: string; messageId?: string; submitted?: string}> };
@@ -185,7 +186,9 @@ export default function TaskWorkspace({ openReview, openFile = () => {}, cid, co
       </div>}
     </div>
     {actionError && <div className="inline-error" role="alert">{actionError}</div>}
-    {value.agentId && !value.callId && selectedAgent && !childReadOnly && <div className="child-composer"><textarea aria-label="补充子代理" placeholder="补充要求…" value={draft.text} onChange={event => updateDraft({...draft, text: event.target.value})} onKeyDown={event=>{if(event.key==='Enter' && !event.shiftKey && !event.nativeEvent.isComposing){event.preventDefault();if(!busy && (draft.text.trim() || draft.messageId))void agentAction('agent.send');}}}/><div>
+    {value.agentId && !value.callId && selectedAgent && !childReadOnly && <div className="child-composer"><textarea aria-label="补充子代理" placeholder="补充要求…" value={draft.text} onChange={event => updateDraft({...draft, text: event.target.value})} onKeyDown={event=>handleComposerEnter(event, () => {
+      if (!busy && (draft.text.trim() || draft.messageId)) void agentAction('agent.send');
+    })}/><div>
       <span>{child?.inbox?.some((item:any)=>['pending','queued','claimed'].includes(item.status || item.state)) ? '补充已保存，等待处理' : ''}</span>
       {selectedAgent.status==='interrupted' && <button className="secondary" disabled={busy} onClick={()=>void agentAction('agent.resume')}><Play size={13}/>继续</button>}
       {childRunning && (draft.text.trim() || draft.messageId) && <button className="icon-button" title="停止子代理" disabled={busy || selectedAgent.status==='stopping'} onClick={()=>void agentAction('agent.stop')}><Square size={14}/></button>}

@@ -2256,7 +2256,20 @@ async function checkFirstUse(){
     await snap('setup-personal','.model-setup');
     await clickText('.model-setup button','稍后配置');
     await fill('.composer textarea','对比这两份方案');
-    await read('document.querySelector(".send-button").click()');
+    const enter = options => read('document.querySelector(".composer textarea").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true,...'+JSON.stringify(options)+'}))');
+    assert.equal(await enter({isComposing:true}),true);
+    assert.equal(await enter({shiftKey:true}),false);
+    assert.equal(await read('document.querySelector(".composer textarea").value'),'对比这两份方案');
+    await enter({ctrlKey:true});
+    assert.equal(await read('document.querySelector(".composer textarea").value'),'对比这两份方案\n');
+    assert.equal(await read('document.querySelector(".composer textarea").selectionStart'),8);
+    assert.equal(await read('!!document.querySelector(".model-setup")'),false);
+    await read('document.execCommand("undo")');
+    assert.equal(await read('document.querySelector(".composer textarea").value'),'对比这两份方案');
+    await enter({ctrlKey:true});
+    await window.webContents.insertText('列出差异');
+    assert.equal(await read('document.querySelector(".composer textarea").value'),'对比这两份方案\n列出差异');
+    await enter({});
     await until('!!document.querySelector("#setup-api-key")');
     await fill('#setup-api-key','invalid');
     await clickText('.model-setup button','验证并连接');
@@ -2270,7 +2283,7 @@ async function checkFirstUse(){
     await clickText('.model-setup button','验证并连接');
   }
   await until('!document.querySelector(".model-setup")');
-  if(setup==='personal')assert.equal(await read('document.querySelector(".composer textarea").value'),'对比这两份方案');
+  if(setup==='personal')assert.equal(await read('document.querySelector(".composer textarea").value'),'对比这两份方案\n列出差异');
   assert.equal(setupSends,0);
   assert.deepEqual(errors,[]);
   console.log('SETUP_OK '+JSON.stringify({setup,scale:screen.getPrimaryDisplay().scaleFactor,zoom:window.webContents.getZoomFactor(),size:window.getSize()}));

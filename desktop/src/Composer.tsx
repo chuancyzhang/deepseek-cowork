@@ -4,6 +4,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, 
 import { ArrowLeft, ArrowUp, BookOpen, Check, ChevronDown, ChevronRight, FileText, Folder, Link, LoaderCircle, MessageCircleQuestion, MessageSquare, Paperclip, Play, Plus, Puzzle, Wrench, Search, ShieldCheck, SlidersHorizontal, Square, UserRound, X } from 'lucide-react';
 import type { Attachment, Conversation, Settings, ModePlugin } from './types';
 import type {Drafts} from './drafts';
+import {handleComposerEnter} from './composerKeys';
 import {folderLabel} from './projects';
 import { isLongPaste, receiveAttachments, receivePastedText } from './attachments';
 import DraftAttachmentChip from './DraftAttachmentChip';
@@ -19,7 +20,7 @@ export function CompactComposer({value,change,active,stopping,busy,disabled,subm
   const primaryStop=active&&!canSend;
   return <div className="side-composer">{children}
     {value.attachments.map(a=><button className="context-chip" key={a.path} title={'移除 '+a.name} onClick={()=>change({...value,attachments:value.attachments.filter(item=>item.path!==a.path)})}>{a.name}<X size={12}/></button>)}
-    <textarea autoFocus aria-label="侧边聊天消息" placeholder="输入问题…" value={value.text} onChange={e=>change({...value,text:e.target.value})} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();if(canSend)submit()}}}/>
+    <textarea autoFocus aria-label="侧边聊天消息" placeholder="输入问题…" value={value.text} onChange={e=>change({...value,text:e.target.value})} onKeyDown={e=>handleComposerEnter(e,canSend?submit:undefined)}/>
     <div><button className="icon-button" title="添加附件" disabled={busy} onClick={attach}><Paperclip size={16}/></button>
       {active&&canSend&&<button className="text-link" onClick={stop}>停止当前回答</button>}
       <button className="send-button" title={primaryStop?(stopping?'正在停止':'停止当前回答'):active?'补充消息':'发送'}
@@ -373,7 +374,7 @@ export default function Composer(props: Props) {
         if (menu && menu !== 'mention') close();
         setText(event.target.value);
         if (event.target.value[event.target.selectionStart - 1] === '@') { setMentionStart(event.target.selectionStart - 1); setPending({skills: [...skills], expert: prefs.conversation_agent || {}, references: refs.map(ref => ref.session_id)}); open('mention', 'experts'); }
-      }} onKeyDown={event => {if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !menu) {event.preventDefault(); sendMessage();}}} onPaste={event => {
+      }} onKeyDown={event => handleComposerEnter(event, menu ? undefined : sendMessage)} onPaste={event => {
         const files = [...event.clipboardData.files];
         if (files.length) {event.preventDefault(); void importFiles(files).catch(failure => error(failure.message)); return;}
         const value = event.clipboardData.getData('text/plain');
@@ -398,7 +399,7 @@ export default function Composer(props: Props) {
     {!props.home && <div className="composer-footer">{roots.length > 1 ? <details ref={folders} className="composer-folders" key={conversation?.id}>
       <summary><Folder size={13}/>工作目录 · {folderLabel(prefs.workspace_dir, roots)} +{roots.length - 1}</summary>
       <div>{roots.map(path => <div key={path}>{path}{path === prefs.workspace_dir && <small> · 主文件夹</small>}</div>)}</div>
-    </details> : prefs.team_space_required ? <span title={prefs.workspace_dir}><Folder size={13}/> 项目工作目录</span> : <button title={prefs.workspace_dir || '聊天工作目录'} onClick={async () => {try {const path = await call<string | null>('dialog.workspace'); if (path) {const cid = await props.ensureConversation(); await call('conversation.workspace', {conversation_id: cid, path});}} catch (failure) {error((failure as Error).message);}}}><Folder size={13}/><span>工作目录 · {prefs.workspace_source === 'chat' || !prefs.workspace_dir ? '聊天工作目录' : prefs.workspace_dir.split(/[\\/]/).pop()}</span></button>}<span>Enter 发送 · Shift+Enter 换行</span></div>}
+    </details> : prefs.team_space_required ? <span title={prefs.workspace_dir}><Folder size={13}/> 项目工作目录</span> : <button title={prefs.workspace_dir || '聊天工作目录'} onClick={async () => {try {const path = await call<string | null>('dialog.workspace'); if (path) {const cid = await props.ensureConversation(); await call('conversation.workspace', {conversation_id: cid, path});}} catch (failure) {error((failure as Error).message);}}}><Folder size={13}/><span>工作目录 · {prefs.workspace_source === 'chat' || !prefs.workspace_dir ? '聊天工作目录' : prefs.workspace_dir.split(/[\\/]/).pop()}</span></button>}<span>Enter 发送 · Ctrl+Enter 换行</span></div>}
     {menu && <div key={menu} ref={menuPanel} className={'composer-menu ' + menu + '-menu'} role="dialog" aria-label={menu === 'model' ? '选择对话模型' : menu === 'permission' ? '执行权限' : '添加上下文'}>
       {['add','mention'].includes(menu) ? <>
         <nav className="composer-menu-nav">{categories.filter(([id]) => menu !== 'mention' || ['experts','skills','conversations'].includes(id)).map(([id,label,Icon]) => <button key={id} className={section === id ? 'selected' : ''} onMouseEnter={() => {clearTimeout(hover.current); if (menu === 'add' && section !== id) hover.current = setTimeout(() => enterSection(id), 100);}} onMouseLeave={() => clearTimeout(hover.current)} onClick={() => enterSection(id)} onKeyDown={event => {if (event.key === 'ArrowRight') {event.preventDefault(); enterSection(id);}}}><Icon size={15}/><span>{label}</span><ChevronRight size={13}/></button>)}{menu === 'add' && <>{settings?.plugin_actions?.map(action=><button key={action.id} onClick={()=>{close();void props.useAction?.(action.id).catch(failure=>error(failure.message));}}><Play size={15}/>{action.label}{!action.configured&&<small>需配置</small>}</button>)}<hr/><button onClick={() => {close(); void props.browseLibrary().catch(failure => error(failure.message));}}><BookOpen size={15}/>浏览资料库</button><button onClick={() => {close(); void props.attach();}}><Paperclip size={15}/>添加文件</button>{active && (text.trim() || attachments.length > 0) && <button disabled={conversation?.run?.status === 'stopping'} onClick={() => {close(); void props.stop();}}><Square size={14}/>停止当前任务</button>}</>}</nav>

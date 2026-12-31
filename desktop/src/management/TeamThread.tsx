@@ -10,6 +10,7 @@ import {FilePicker} from './TeamFiles';
 import TeamPreview from './TeamPreview';
 import TeamEditor,{type Detail} from './TeamEditor';
 import {ErrorState} from '../Management';
+import {handleComposerEnter} from '../composerKeys';
 
 type Entry={assets?:TeamFile[];id:string;sequence:number;author_name:string;author_id:string;body:string;reply_to?:string;created_at:number};
 type Draft={files?:TeamFile[];body:string;operation:string};
@@ -132,7 +133,7 @@ export default function TeamThread({team,thread,back}:{team:Detail;thread:TeamCh
       {canWrite&&!readFailure?<div className="team-input">
         {!!files.length&&references(files,true)}
         <textarea ref={input} aria-label="共享消息" rows={2} value={draft.body} maxLength={60000} placeholder="发送消息，输入 @Cowork 邀请 AI 参与"
-          onChange={e=>change(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send();}}}/>
+          onChange={e=>change(e.target.value)} onKeyDown={e=>handleComposerEnter(e,send)}/>
         <div><button title="引用项目资料" onClick={()=>pick(true)}><Paperclip size={16}/></button>
           <button onClick={()=>{if(!mention(draft.body))change('@Cowork '+draft.body);input.current?.focus();}}><AtSign size={15}/>Cowork</button>
           {mention(draft.body)&&<select value={modelId||''} aria-label="本次模型" onChange={e=>choose(e.target.value)}>

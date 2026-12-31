@@ -14,7 +14,7 @@ import {AppStartup} from './plugins/AppNavigation';
 
 const call = <T = any,>(method: string, params?: unknown) => window.cowork.call<T>(method, params);
 const menuNames = [['file','文件'],['edit','编辑'],['view','视图'],['help','帮助']] as const;
-const shortcuts = [['新建聊天','Ctrl+N'],['新建项目','Ctrl+O'],['搜索聊天与项目','Ctrl+K'],['显示 / 隐藏侧边栏','Ctrl+Shift+S'],['设置','Ctrl+,'],['保存当前文稿','Ctrl+S']];
+const shortcuts = [['新建聊天','Ctrl+N'],['新建项目','Ctrl+O'],['搜索聊天与项目','Ctrl+K'],['显示 / 隐藏侧边栏','Ctrl+Shift+S'],['设置','Ctrl+,'],['保存当前文稿','Ctrl+S'],['发送消息','Enter'],['消息内换行','Ctrl+Enter']];
 
 import {BrandLabel} from './branding';
 export default function AppNavigation() {

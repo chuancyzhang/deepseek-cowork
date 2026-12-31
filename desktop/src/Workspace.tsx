@@ -1,7 +1,7 @@
 import TeamPreview from './management/TeamPreview';
 import type {TeamFile} from './types';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, Blocks, BookOpen, Check, ChevronDown, ChevronRight, FileDiff, FileText, Folder, Globe, ListChecks, Maximize2, MessageSquare, Minimize2, Pin, PinOff, Plus, Pencil, LoaderCircle, RefreshCw, Search, Star, Terminal, Users, X } from 'lucide-react';
+import { ArrowLeft, Blocks, BookOpen, Check, ChevronRight, FileDiff, FileText, Folder, Globe, Layers, ListChecks, Maximize2, MessageSquare, Minimize2, PanelLeftClose, PanelRightClose, Pin, PinOff, Plus, Pencil, LoaderCircle, RefreshCw, Search, Star, Terminal, Users, X } from 'lucide-react';
 import type { Conversation, FileSession, Run, TurnFile } from './types';
 import {isActive} from './runtime';
 import {useDraft} from './host/draftState';
@@ -20,10 +20,20 @@ import {newSideTab,showSideTab,updateSideTabs,type SideTab} from './sideChats';
 
 const call = <T = any,>(method: string, params?: any) => window.cowork.call<T>(method, params);
 export type WorkbenchTab = { conversation_id?:string; id: string; kind: string; title: string; cwd: string; url?: string; owner: string; control_revision: number; status: string };
+type NavigatorPanel = 'tabs' | 'files';
 export type WorkspaceView = {
+  // Only the docked panel persists. Floating panels belong to the mounted workspace.
+  navigatorMode: NavigatorPanel | 'closed' | 'floating';
+  navigatorSide: 'left' | 'right';
   creationPlan?: import('./plugins/creation/designPlan').DesignPlan;
-  sideTabs?:SideTab[]; sideDetail?:{id:string;title?:string;section:"calls"|"agents";callId?:string;runId?:string}; sideReviews?:{cid:string;id:string}[]; selected: string; newOpen: boolean; filesOpen: boolean; filesPinned: boolean; tasksOpen: boolean; tasksPinned: boolean; fileQuery: string; task: TaskView; agentsOpen?: boolean; agents?: TaskView; width?: number; changesOpen?: boolean; fileHistory?: {files: TurnFile[]; selected: string}; libraryOpen?: boolean; teamFile?:TeamFile; reviewOpen?: string[]; reviewClosed?: string[]; reviewEdits?: Record<string, ReviewEdit>; browserPresentedRun?: string; browserPresentationSuppressed?: boolean };
-export const emptyWorkspace = (): WorkspaceView => ({ selected: 'new', newOpen: false, filesOpen: false, filesPinned: false, tasksOpen: false, tasksPinned: false, fileQuery: '', task: { section: 'calls' } });
+  sideTabs?:SideTab[]; sideDetail?:{id:string;title?:string;section:"calls"|"agents";callId?:string;runId?:string}; sideReviews?:{cid:string;id:string}[]; selected: string; newOpen: boolean; tasksOpen: boolean; tasksPinned: boolean; fileQuery: string; task: TaskView; agentsOpen?: boolean; agents?: TaskView; width?: number; changesOpen?: boolean; fileHistory?: {files: TurnFile[]; selected: string}; libraryOpen?: boolean; teamFile?:TeamFile; reviewOpen?: string[]; reviewClosed?: string[]; reviewEdits?: Record<string, ReviewEdit>; browserPresentedRun?: string; browserPresentationSuppressed?: boolean };
+export const emptyWorkspace = (): WorkspaceView => ({ selected: 'new', newOpen: false, navigatorMode: 'tabs', navigatorSide: 'left', tasksOpen: false, tasksPinned: false, fileQuery: '', task: { section: 'calls' } });
+export function restoreWorkspace(saved: Partial<WorkspaceView> & {filesOpen?:boolean;filesPinned?:boolean} = {}): WorkspaceView {
+  const {filesOpen, filesPinned, ...view} = saved;
+  const defaults = emptyWorkspace();
+  if (filesOpen && filesPinned) defaults.navigatorMode = 'files';
+  return {...defaults, ...view};
+}
 type Props = {
   sideControls:SideControls;
   conversation: Conversation; value: WorkspaceView; change: (value: Partial<WorkspaceView>) => void;
@@ -71,8 +81,65 @@ export default function Workspace(props: Props) {
   const reviews = conversation.reviews || [];
   const [address, setAddress] = useHostField('workspace:'+cid+':address',''), [busy, setBusy] = useState(false), [loadError, setLoadError] = useState('');
   const root = useRef<HTMLElement>(null), alive = useRef(true);
-  const [tabsOpen, setTabsOpen] = useState(false), [tabQuery, setTabQuery] = useState('');
-  const tabPicker = useRef<HTMLDivElement>(null), tabTrigger = useRef<HTMLButtonElement>(null);
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  function toggleFolder(path: string, expanded: boolean) {
+    setExpandedFolders(previous => ({...previous, [path]: expanded}));
+  }
+  const [tabQuery, setTabQuery] = useState('');
+  const [flyout, setFlyout] = useState<NavigatorPanel | null>(null);
+  const [narrow, setNarrow] = useState(false);
+  const {navigatorMode, navigatorSide} = value;
+  const pinned = !narrow && navigatorMode !== 'floating';
+  const panel = !pinned ? flyout : navigatorMode === 'closed' ? null : navigatorMode;
+  const tabsOpen = panel === 'tabs', filesOpen = panel === 'files';
+  const floating = Boolean(panel && !pinned);
+  const fileTrigger = useRef<HTMLButtonElement>(null), tabTrigger = useRef<HTMLButtonElement>(null);
+  const navigatorSearch = useRef<HTMLInputElement>(null);
+  const navigatorList = useRef<HTMLDivElement>(null);
+  function togglePanel(target: NavigatorPanel) {
+    const next = panel === target ? null : target;
+    if (pinned) change({navigatorMode: next || 'closed'});
+    else setFlyout(next);
+    if (next === 'files') void props.refreshFiles(cid, multi ? undefined : props.fileTree.folder);
+    if (next) requestAnimationFrame(() => navigatorSearch.current?.focus());
+  }
+  function togglePin() {
+    if (!panel) return;
+    setFlyout(pinned ? panel : null);
+    change({navigatorMode: pinned ? 'floating' : panel});
+  }
+  function focusTrigger() {
+    (filesOpen ? fileTrigger : tabTrigger).current?.focus();
+  }
+  useLayoutEffect(() => {
+    const workspace = root.current!;
+    // A narrow split temporarily uses a flyout without changing the saved layout.
+    const measure = () => setNarrow(workspace.clientWidth < 390);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(workspace);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => { setTabQuery(''); }, [tabsOpen, value.selected]);
+  useEffect(() => { if (pinned) setFlyout(null); }, [pinned]);
+  useEffect(() => {
+    if (!floating) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!(event.target as Element).closest('[data-workspace-flyout], [data-workspace-toggle]')) setFlyout(null);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented) { setFlyout(null); focusTrigger(); }
+    };
+    const blur = () => setFlyout(null);
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('keydown', escape);
+    window.addEventListener('blur', blur);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('keydown', escape);
+      window.removeEventListener('blur', blur);
+    };
+  }, [floating, filesOpen]);
   const current = useRef(props); current.current = props;
   const refresh = useCallback(async () => {
     try { const result = await call('workbench.list', { conversation_id: cid,include_side_chats:true }); if (alive.current) { setTabs(result.tabs); setLoadError(''); } }
@@ -84,16 +151,6 @@ export default function Workspace(props: Props) {
     const unsubscribe = window.cowork.onEvents(events => { if (events.some(event => event.event === 'service_reconnected' || event.event === 'workbench_changed' && (event.conversation_id === cid || event.owner_conversation_id === cid) || event.event==='conversation_list_changed')) void refresh(); });
     return () => { alive.current = false; unsubscribe(); };
   }, [cid, refresh]);
-  useEffect(() => {
-    const dismiss = (event: PointerEvent | KeyboardEvent) => {
-      const p = current.current;
-      if (event instanceof KeyboardEvent && event.key !== 'Escape') return;
-      if (event instanceof PointerEvent && (event.target as HTMLElement).closest('[data-workspace-flyout], [data-workspace-toggle]')) return;
-      p.change({ ...(!p.value.filesPinned ? { filesOpen: false } : {}), tasksOpen: false });
-    };
-    document.addEventListener('pointerdown', dismiss); document.addEventListener('keydown', dismiss);
-    return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', dismiss); };
-  }, []);
   const selectedTab = tabs.find(tab => 'workbench:' + tab.id === value.selected);
   const showTasks = value.selected === 'tasks' && value.tasksPinned;
   const showAgents = value.selected === 'agents' && value.agentsOpen;
@@ -109,19 +166,7 @@ export default function Workspace(props: Props) {
   const openReviews = reviews.filter(item => value.reviewOpen?.includes(item.id) ||
     (!item.from_answer && !value.reviewClosed?.includes(item.id)));
   const selectedReview = openReviews.find(item=>'review:'+item.id===value.selected)?.id || '';
-  const floating = value.filesOpen && !value.filesPinned;
   const fileSelected = editors.some(editor=>'file:'+editor.file.path===value.selected);
-  useEffect(() => {setTabsOpen(false);setTabQuery('');},[cid]);
-  useEffect(() => {
-    if (!tabsOpen) return;
-    const dismiss = (event: PointerEvent) => {
-      if (!tabPicker.current?.contains(event.target as Node) && !tabTrigger.current?.contains(event.target as Node)) setTabsOpen(false);
-    };
-    const blur = () => setTabsOpen(false);
-    document.addEventListener('pointerdown',dismiss);window.addEventListener('blur',blur);
-    tabPicker.current?.querySelector('input')?.focus();
-    return () => {document.removeEventListener('pointerdown',dismiss);window.removeEventListener('blur',blur);};
-  },[tabsOpen]);
   useLayoutEffect(() => {
     const list=root.current?.querySelector<HTMLElement>('.workspace-tabs');
     if (!list) return;
@@ -134,7 +179,7 @@ export default function Workspace(props: Props) {
     };
     reveal();const observer=new ResizeObserver(reveal);observer.observe(list);
     return()=>observer.disconnect();
-  },[value.selected,expanded,editors.length,tabs.length,value.tasksPinned,value.agentsOpen,value.newOpen]);
+  },[value.selected,expanded,tabsOpen,pinned,editors.length,tabs.length,value.tasksPinned,value.agentsOpen,value.newOpen]);
   async function openNative(kind: 'web' | 'terminal', profile='') {
     setBusy(true);
     try {
@@ -190,51 +235,142 @@ export default function Workspace(props: Props) {
     ...tabs.map(tab=>({id:'workbench:'+tab.id,name:tab.title,detail:tab.kind==='web'?tab.url:tab.cwd,icon:tab.kind==='web'?<Globe size={14}/>:<Terminal size={14}/>,select:()=>{change({selected:'workbench:'+tab.id});void call('workbench.activate',{conversation_id:tab.conversation_id||cid,tab_id:tab.id}).catch(failure=>error(failure.message));},close:()=>void closeNative(tab)})),
   ];
   const fallbackTab = contentTabs[0];
+  const previousTab = useRef(value.selected);
   useEffect(() => {
+    if (value.selected !== 'conversation') previousTab.current = value.selected;
+    else if (!expanded) {
+      const previous = contentTabs.find(tab => tab.id === previousTab.current);
+      // The conversation overlays the workspace. Restoring its tab needs no new file open or activation.
+      if (previous) change({selected: previous.id});
+      else if (fallbackTab && !value.newOpen) fallbackTab.select();
+      else change({selected:'new'});
+    }
     if (fallbackTab && (value.selected === 'empty' || value.selected === 'new' && !value.newOpen)) fallbackTab.select();
-  }, [fallbackTab, value.selected, value.newOpen]);
+  }, [contentTabs, value.selected, value.newOpen, expanded]);
   const showNew = !contentTabs.length || value.selected === 'new' && value.newOpen;
-  function openTaskTab(agents=false){void navigate(()=>{change({selected:agents?'agents':'tasks',...(agents?{agentsOpen:true}:{tasksPinned:true,tasksOpen:false}),...(!value.filesPinned?{filesOpen:false}:{})});requestAnimationFrame(()=>root.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected=true]')?.focus());});}
+  function openTaskTab(agents=false){void navigate(()=>{change({selected:agents?'agents':'tasks',...(agents?{agentsOpen:true}:{tasksPinned:true,tasksOpen:false})});requestAnimationFrame(()=>root.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected=true]')?.focus());});}
   const activeTab = !contentTabs.length && !(expanded && value.selected === 'conversation') ? 'new' : value.selected;
   const tabItems: TabItem[] = [
     ...(expanded ? [{id:'conversation',name:'对话',icon:<MessageSquare size={14}/>,select:()=>change({selected:'conversation'})}] : []),
     ...contentTabs,
     ...(showNew ? [{id:'new',name:'新标签页',icon:<Plus size={14}/>,select:()=>change({selected:'new',newOpen:!!fallbackTab}),close:fallbackTab ? () => {change({newOpen:false});fallbackTab.select();} : undefined}] : []),
   ];
-  const matchingTabs=tabItems.filter(tab=>(tab.name+' '+(tab.detail||'')).toLocaleLowerCase().includes(tabQuery.trim().toLocaleLowerCase()));
+  const query = tabQuery.trim().toLocaleLowerCase();
+  const matchingTabs = query ? tabItems.filter(tab =>
+    (tab.name + ' ' + (tab.detail || '')).toLocaleLowerCase().includes(query)) : tabItems;
+  const searchLabel = tabsOpen ? '搜索标签页' : multi ? '筛选已展开的文件' : '搜索当前目录';
+  const moveLabel = navigatorSide === 'left' ? '移到右侧' : '移到左侧';
+  const pinLabel = (pinned ? '取消固定' : '固定') + (tabsOpen ? '标签页导航' : '文件导航');
+  function setQuery(text: string) {
+    if (tabsOpen) setTabQuery(text);
+    else change({fileQuery: text});
+    if (navigatorList.current) navigatorList.current.scrollTop = 0;
+  }
+  function selectTab(tab: TabItem) {
+    void navigate(() => {
+      tab.select();
+      setTabQuery('');
+      if (floating) {
+        setFlyout(null);
+        requestAnimationFrame(() => root.current?.querySelector<HTMLButtonElement>('.workspace-tab.active [role=tab]')?.focus());
+      }
+    });
+  }
+  function openNavigatorFile(path: string) {
+    setFlyout(null);
+    return props.openFile(path);
+  }
+  function onNavigatorKey(event: React.KeyboardEvent<HTMLElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (tabsOpen ? tabQuery : value.fileQuery) setQuery('');
+      else { setFlyout(null); focusTrigger(); }
+      return;
+    }
+    if (!['ArrowUp', 'ArrowDown', 'Enter', 'Delete'].includes(event.key) || !navigatorList.current) return;
+    const choices = [...navigatorList.current.querySelectorAll<HTMLButtonElement>('.navigator-tab, .file-row:enabled')];
+    const index = choices.indexOf(event.target as HTMLButtonElement);
+    if (event.key === 'Enter' && event.target === navigatorSearch.current) {
+      event.preventDefault();
+      choices[0]?.click();
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      choices[index < 0 ? (step > 0 ? 0 : choices.length - 1) : (index + step + choices.length) % choices.length]?.focus();
+    } else if (event.key === 'Delete' && tabsOpen && index >= 0) {
+      event.preventDefault();
+      const close = matchingTabs[index].close;
+      if (close) void navigate(close);
+    }
+  }
+  useLayoutEffect(() => {
+    const list = navigatorList.current;
+    if (!tabsOpen || !list) return;
+    const reveal = () => {
+      const row = list.querySelector('[aria-current=page]')?.getBoundingClientRect();
+      const bounds = list.getBoundingClientRect();
+      if (!row) return;
+      if (row.top < bounds.top) list.scrollTop += row.top - bounds.top;
+      else if (row.bottom > bounds.bottom) list.scrollTop += row.bottom - bounds.bottom;
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [tabsOpen, activeTab, matchingTabs.length, query]);
   const taskContent = <PluginSlot kind="panel" target="tasks" scope={{conversationId:cid}}><TaskWorkspace key={cid+':tasks'} cid={cid} conversation={conversation} value={value.task} change={task => change({task: {...value.task, ...task}})} error={error} openReview={props.openReview} openFile={props.openFile} videoTasks={props.videoTasks}/></PluginSlot>;
   const agentView = value.agents || {section:'agents' as const};
   const agentContent = <TaskWorkspace key={cid+':agents'} cid={cid} conversation={conversation} value={agentView} change={patch=>change({agents:{...agentView,...patch}})} error={error} openFile={props.openFile}/>;
+  const navigator = panel && <aside data-workspace-flyout
+    className={`workspace-navigator ${panel === 'files' ? 'file-navigator' : 'tab-navigator'} ${navigatorSide} ${pinned ? 'pinned' : 'floating'}`}
+    aria-label={filesOpen ? '工作区文件导航' : '打开的标签页'} onKeyDown={onNavigatorKey}>
+    <div className="navigator-tools">
+      <label className="navigator-search"><Search size={14}/>
+        <input ref={navigatorSearch} aria-label={searchLabel} placeholder={multi && filesOpen ? '筛选文件' : searchLabel}
+          autoComplete="off" spellCheck={false} value={tabsOpen ? tabQuery : value.fileQuery} onChange={event => setQuery(event.target.value)}/>
+      </label>
+      <button className="icon-button" title={moveLabel} aria-label={moveLabel} onClick={() => change({navigatorSide: navigatorSide === 'left' ? 'right' : 'left'})}>
+        {navigatorSide === 'left' ? <PanelRightClose size={19}/> : <PanelLeftClose size={19}/>}
+      </button>
+      {!narrow && <button className="icon-button" title={pinLabel} aria-label={pinLabel} aria-pressed={pinned} onClick={togglePin}>
+        {pinned ? <PinOff size={17}/> : <Pin size={17}/>}
+      </button>}
+    </div>
+    {tabsOpen ? <div className="navigator-tabs" ref={navigatorList}>
+      {matchingTabs.map(({close, ...tab}) => <div key={tab.id} className="navigator-tab-row">
+        <button className="navigator-tab" aria-current={activeTab === tab.id ? 'page' : undefined} title={tab.detail || tab.name} onClick={() => selectTab(tab)}>
+          {tab.icon}<span>{tab.name}</span>{activeTab === tab.id && <Check className="navigator-check" size={15}/>}
+        </button>
+        {close && <button className="icon-button navigator-tab-close" aria-label={'关闭标签页 ' + tab.name} title={'关闭 ' + tab.name} onClick={() => void navigate(close)}><X size={14}/></button>}
+      </div>)}
+      {!matchingTabs.length && <p className="muted">没有匹配的标签页</p>}
+    </div> : <>
+        <div className="file-location">{!multi && <button className="icon-button" title="返回工作目录" onClick={() => void props.refreshFiles()}><ArrowLeft size={14}/></button>}<span title={props.fileTree.folder}>{multi ? '工作区文件夹' : props.fileTree.folder?.split(/[\\/]/).pop()}</span><button className="icon-button" title="刷新文件" onClick={() => void props.refreshFiles(cid, props.fileTree.folder)}><RefreshCw size={14}/></button></div>
+        {props.fileTree.error && <div className="inline-error" role="alert"><p>{props.fileTree.error}</p><button onClick={() => void props.refreshFiles(cid)}>重试</button>{!multi && <button disabled={['running','queued','stopping'].includes(conversation.run?.status || '')} onClick={async () => { try {const path = await call('dialog.workspace'); if (!path) return; await call('conversation.workspace', {conversation_id: cid, path}); await props.refreshFiles(cid);} catch (failure) {error((failure as Error).message);} }}>重新选择目录</button>}</div>}
+        <div className="navigator-files" ref={navigatorList}>{multi ? props.fileTree.files.map((entry: any) => <WorkspaceFolder key={entry.path} cid={cid} path={entry.path}
+          name={folderLabel(entry.path, roots)} primary={entry.path === conversation.meta.workspace_dir} unavailable={entry.unavailable}
+          expandedFolders={expandedFolders} toggleFolder={toggleFolder}
+          query={value.fileQuery} revision={props.fileTree} openFile={openNavigatorFile}/>) : props.fileTree.files.filter((file: any) => file.name.toLocaleLowerCase().includes(value.fileQuery.toLocaleLowerCase())).map((file: any) => <button className="file-row" key={file.path} title={file.path} onClick={() => { if (file.directory) { change({fileQuery: ''}); void props.refreshFiles(cid, file.path); } else void openNavigatorFile(file.path); }}>{file.directory ? <Folder size={15}/> : <FileText size={15}/>}<span>{file.name}</span>{file.directory && <ChevronRight size={13}/>}</button>)}</div>
+        {!props.fileTree.error && !props.fileTree.files.length && <div className="empty-workspace"><Folder size={28}/><h3>还没有文件</h3><p>在对话中创建文件后，它们会显示在这里。</p></div>}
+    </>}
+  </aside>;
   return <section className="workspace" ref={root} aria-label="工作区">
     <div className="workspace-bar">
-      <button data-workspace-toggle className={'icon-button ' + (value.filesOpen ? 'selected' : '')} title="工作区文件" aria-label="工作区文件" aria-expanded={value.filesOpen} onClick={() => { change({filesOpen: !value.filesOpen, tasksOpen: false}); void props.refreshFiles(); }}><Folder size={17}/></button>
+      <button ref={fileTrigger} data-workspace-toggle className={'icon-button ' + (filesOpen ? 'selected' : '')} title="工作区文件" aria-label="工作区文件" aria-expanded={filesOpen} onClick={() => togglePanel('files')}><Folder size={17}/></button>
+      <button ref={tabTrigger} data-workspace-toggle className={'icon-button ' + (tabsOpen ? 'selected' : '')} title="全部标签页" aria-label="全部标签页" aria-expanded={tabsOpen} onClick={() => togglePanel('tabs')}><Layers size={17}/></button>
       {props.canViewChanges && !value.changesOpen && <button className="icon-button" title="查看工作目录变更" aria-label="查看工作目录变更" onClick={props.openChanges}><FileDiff size={17}/></button>}
-      <div className="workspace-tabs" role="tablist" aria-label="工作区标签">
+      <span className="workspace-bar-separator"/>
+      <div className={'workspace-tabs' + (tabsOpen && pinned ? ' current-only' : '')} role="tablist" aria-label="工作区标签">
         {tabItems.map(tab=>tabButton(tab.id,tab.name,tab.icon,tab.select,tab.close))}
       </div>
-      <button ref={tabTrigger} data-workspace-toggle className={'icon-button '+(tabsOpen?'selected':'')} title="全部标签页" aria-label="全部标签页" aria-haspopup="dialog" aria-expanded={tabsOpen} onClick={()=>{setTabsOpen(!tabsOpen);setTabQuery('');if(!tabsOpen)change({...(!value.filesPinned?{filesOpen:false}:{}),tasksOpen:false});}}><ChevronDown size={17}/></button>
       <button className="icon-button" title="新标签页" onClick={() => void navigate(()=>change({selected: 'new', newOpen: true}))}><Plus size={17}/></button>
       <button className="icon-button" title={expanded ? '恢复分栏' : '展开工作区'} onClick={props.expand}>{expanded ? <Minimize2 size={16}/> : <Maximize2 size={16}/>}</button>
       <button className="icon-button" title="收起工作区" onClick={()=>void navigate(props.close)}><X size={16}/></button>
     </div>
-    {tabsOpen && <div ref={tabPicker} data-workspace-flyout className="workspace-tab-picker" role="dialog" aria-label="全部标签页" onKeyDown={event=>{
-      if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setTabsOpen(false);tabTrigger.current?.focus();}
-      if(['ArrowDown','ArrowUp'].includes(event.key)){
-        event.preventDefault();const choices=[...tabPicker.current!.querySelectorAll<HTMLButtonElement>('[role=option]')],index=choices.indexOf(document.activeElement as HTMLButtonElement);
-        choices[index<0?(event.key==='ArrowDown'?0:choices.length-1):(index+(event.key==='ArrowDown'?1:choices.length-1))%choices.length]?.focus();
-      }
-    }}><label className="navigator-search"><Search size={15}/><input aria-label="搜索标签页" placeholder="搜索标签页" value={tabQuery} onChange={event=>setTabQuery(event.target.value)}/></label><div className="workspace-tab-choices" role="listbox" aria-label="打开的标签页">{matchingTabs.map(tab=><button key={tab.id} role="option" aria-selected={value.selected===tab.id} title={tab.detail||tab.name} onClick={()=>void navigate(()=>{tab.select();setTabsOpen(false);requestAnimationFrame(()=>root.current?.querySelector<HTMLButtonElement>('[role=tab][aria-selected=true]')?.focus());})}>{tab.icon}<span>{tab.name}{tab.detail&&<small>{tab.detail}</small>}</span>{value.selected===tab.id&&<Check size={15}/>}</button>)}{!matchingTabs.length&&<p className="muted">{tabItems.length?'没有匹配的标签页':'还没有打开的标签页'}</p>}</div></div>}
-    <div className={'workspace-body ' + (value.filesOpen && value.filesPinned ? 'files-pinned' : '')}>
-      {value.filesOpen && <PluginSlot kind="panel" target="files" scope={{conversationId:cid}}><aside data-workspace-flyout className={'file-navigator ' + (value.filesPinned ? 'pinned' : 'floating')} aria-label="工作区文件导航">
-        <div className="navigator-heading"><strong>工作区文件</strong><small>{props.fileTree.files.length} 项</small><button className="icon-button" title={value.filesPinned ? '取消固定文件导航' : '固定文件导航'} onClick={() => change({filesPinned: !value.filesPinned})}>{value.filesPinned ? <PinOff size={14}/> : <Pin size={14}/>}</button></div>
-        <label className="navigator-search"><Search size={14}/><input aria-label={multi ? "筛选已展开的文件" : "搜索当前目录"} placeholder={multi ? "筛选已展开的文件" : "搜索当前目录"} value={value.fileQuery} onChange={event => change({fileQuery: event.target.value})}/></label>
-        <div className="file-location">{!multi && <button className="icon-button" title="返回工作目录" onClick={() => void props.refreshFiles()}><ArrowLeft size={14}/></button>}<span title={props.fileTree.folder}>{multi ? '工作区文件夹' : props.fileTree.folder?.split(/[\\/]/).pop()}</span><button className="icon-button" title="刷新文件" onClick={() => void props.refreshFiles(cid, props.fileTree.folder)}><RefreshCw size={14}/></button></div>
-        {props.fileTree.error && <div className="inline-error" role="alert"><p>{props.fileTree.error}</p><button onClick={() => void props.refreshFiles(cid)}>重试</button>{!multi && <button disabled={['running','queued','stopping'].includes(conversation.run?.status || '')} onClick={async () => { try {const path = await call('dialog.workspace'); if (!path) return; await call('conversation.workspace', {conversation_id: cid, path}); await props.refreshFiles(cid);} catch (failure) {error((failure as Error).message);} }}>重新选择目录</button>}</div>}
-        <div className="navigator-files">{multi ? props.fileTree.files.map((entry: any) => <WorkspaceFolder key={entry.path} cid={cid} path={entry.path}
-          name={folderLabel(entry.path, roots)} primary={entry.path === conversation.meta.workspace_dir} unavailable={entry.unavailable}
-          query={value.fileQuery} revision={props.fileTree} openFile={props.openFile}/>) : props.fileTree.files.filter((file: any) => file.name.toLocaleLowerCase().includes(value.fileQuery.toLocaleLowerCase())).map((file: any) => <button className="file-row" key={file.path} title={file.path} onClick={() => { if (file.directory) { change({fileQuery: ''}); void props.refreshFiles(cid, file.path); } else void props.openFile(file.path); }}>{file.directory ? <Folder size={15}/> : <FileText size={15}/>}<span>{file.name}</span>{file.directory && <ChevronRight size={13}/>}</button>)}</div>
-        {!props.fileTree.files.length && <div className="empty-workspace"><Folder size={28}/><h3>还没有文件</h3><p>在对话中创建文件后，它们会显示在这里。</p></div>}
-      </aside></PluginSlot>}
+    <div className="workspace-body">
+      {filesOpen ? <PluginSlot kind="panel" target="files" scope={{conversationId:cid}}>{navigator}</PluginSlot> : navigator}
       <div className="workspace-content" hidden={expanded && value.selected === 'conversation'}>
         {loadError && <div className="inline-error" role="alert">{loadError}<button onClick={() => {setSideRetry(n=>n+1);void refresh()}}>重试</button></div>}
         {sideTab ? <SideChat key={sideTab.id} owner={conversation} tab={sideTab} controls={props.sideControls} openFile={props.openFile} confirm={props.confirm} error={error}
@@ -244,7 +380,7 @@ export default function Workspace(props: Props) {
           : value.selected==='side-detail'&&value.sideDetail ? <SideTask key={value.sideDetail.id+value.sideDetail.section} detail={value.sideDetail} error={error} openFile={props.openFile}/>
           : sideReview ? <ReviewWorkspace key={sideReview.cid+sideReview.id} cid={sideReview.cid} id={sideReview.id} conversation={host.get<Conversation|null>(host.sessionKey('current',sideReview.cid),null)||{id:sideReview.cid,title:'侧边聊天',meta:{},updated_at:0}} edit={value.reviewEdits?.[sideReview.id]} change={edit=>change({reviewEdits:{...value.reviewEdits,[sideReview.id]:edit}})} openReview={id=>openSideReview(sideReview.cid,id)} openFile={props.openFile} register={props.registerEditorFlush} confirm={props.confirm} saved={()=>void props.refreshFiles()}/>
           : value.selected==='team-file'&&value.teamFile?<TeamPreview key={JSON.stringify(value.teamFile)} file={value.teamFile} />
-          : selectedReview ? <ReviewWorkspace key={cid + ':' + selectedReview} cid={cid} id={selectedReview} conversation={conversation} edit={value.reviewEdits?.[selectedReview]} change={edit=>change({reviewEdits:{...value.reviewEdits,[selectedReview]:edit}})} openReview={props.openReview} openFile={props.openFile} register={props.registerEditorFlush} confirm={props.confirm} saved={()=>void props.refreshFiles()}/> : value.selected === 'file-history' && value.fileHistory ? props.historyContent : value.selected === 'library'  && value.libraryOpen ? <div className="workspace-library">{props.libraryContent}</div> : showAgents ? agentContent : showTasks ? taskContent : value.selected === 'changes' && value.changesOpen ? props.changesContent : fileSelected ? props.fileContent : selectedTab?.kind === 'terminal' ? <PluginSlot kind="panel" target="terminal" scope={{conversationId:selectedTab.conversation_id||cid,tabId:selectedTab.id}}><div className="terminal-profile-bar"><button aria-expanded={shellMenu} onClick={()=>setShellMenu(!shellMenu)}>使用其他 Shell 新建</button>{shellMenu&&profiles.map(p=><button key={p.id} onClick={()=>{setShellMenu(false);void openNative('terminal',p.id)}}>{p.name}</button>)}</div><TerminalWorkspace key={selectedTab.id} cid={selectedTab.conversation_id||cid} tab={selectedTab} dark={props.dark} error={error} refresh={refresh}/></PluginSlot> : selectedTab?.kind === 'web' ? <PluginSlot kind="panel" target="browser" scope={{conversationId:selectedTab.conversation_id||cid,tabId:selectedTab.id}}><BrowserWorkspace key={selectedTab.id} cid={selectedTab.conversation_id||cid} tab={selectedTab} obscured={props.obscured || floating || tabsOpen} error={error} refresh={refresh}/></PluginSlot> : <div className="workspace-start">
+          : selectedReview ? <ReviewWorkspace key={cid + ':' + selectedReview} cid={cid} id={selectedReview} conversation={conversation} edit={value.reviewEdits?.[selectedReview]} change={edit=>change({reviewEdits:{...value.reviewEdits,[selectedReview]:edit}})} openReview={props.openReview} openFile={props.openFile} register={props.registerEditorFlush} confirm={props.confirm} saved={()=>void props.refreshFiles()}/> : value.selected === 'file-history' && value.fileHistory ? props.historyContent : value.selected === 'library'  && value.libraryOpen ? <div className="workspace-library">{props.libraryContent}</div> : showAgents ? agentContent : showTasks ? taskContent : value.selected === 'changes' && value.changesOpen ? props.changesContent : fileSelected ? props.fileContent : selectedTab?.kind === 'terminal' ? <PluginSlot kind="panel" target="terminal" scope={{conversationId:selectedTab.conversation_id||cid,tabId:selectedTab.id}}><div className="terminal-profile-bar"><button aria-expanded={shellMenu} onClick={()=>setShellMenu(!shellMenu)}>使用其他 Shell 新建</button>{shellMenu&&profiles.map(p=><button key={p.id} onClick={()=>{setShellMenu(false);void openNative('terminal',p.id)}}>{p.name}</button>)}</div><TerminalWorkspace key={selectedTab.id} cid={selectedTab.conversation_id||cid} tab={selectedTab} dark={props.dark} error={error} refresh={refresh}/></PluginSlot> : selectedTab?.kind === 'web' ? <PluginSlot kind="panel" target="browser" scope={{conversationId:selectedTab.conversation_id||cid,tabId:selectedTab.id}}><BrowserWorkspace key={selectedTab.id} cid={selectedTab.conversation_id||cid} tab={selectedTab} obscured={props.obscured || floating} navigatorSide={navigatorSide} error={error} refresh={refresh}/></PluginSlot> : <div className="workspace-start">
           <div className="workspace-dock">
             <button disabled={!!conversation.meta.team_space_required} title={conversation.meta.team_space_required?'团队空间暂不支持侧边聊天':'侧边聊天'} onClick={()=>newSideTab(host,cid)}><MessageSquare/><span>侧边聊天</span></button>
             <button aria-label="打开运行详情" onClick={()=>openTaskTab()}><ListChecks/><span>运行详情</span></button>

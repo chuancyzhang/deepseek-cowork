@@ -1256,7 +1256,7 @@ async function checkWorkspaceFolders() {
   await until('!!document.querySelector("[aria-label=工作区文件]")');
   await read('document.querySelector("[aria-label=工作区文件]").click()');
   await until('document.querySelectorAll(".workspace-folder").length===2');
-  await read('document.querySelector("[title=固定文件导航]").click()');
+  await until('!!document.querySelector(".file-navigator.pinned")');
   await read('document.querySelectorAll(".workspace-folder > button")[1].click()');
   await until('document.querySelectorAll(".workspace-folder-children .file-row").length===2');
   for(const index of roots.keys()) {
@@ -1267,6 +1267,13 @@ async function checkWorkspaceFolders() {
   await until('[...document.querySelectorAll(".workspace-tab [role=tab]")].some(tab=>tab.textContent==="archive/docs/README.md")');
   assert.equal(await read('[...document.querySelectorAll(".workspace-tab [role=tab]")].some(tab=>tab.textContent==="client/docs/README.md")'),true);
   await snap('multi-folder-workspace','.workspace');
+  await read('document.querySelector("[aria-label=全部标签页]").click()');
+  await fill('.navigator-search input','client/docs');
+  await until('document.querySelectorAll(".navigator-tab").length===1');
+  await read('document.querySelector(".navigator-tab").click()');
+  await until('document.querySelector(".navigator-tab[aria-current]")?.textContent==="client/docs/README.md"');
+  await read('document.querySelector("[aria-label=工作区文件]").click()');
+  await until('document.querySelectorAll(".workspace-folder-children .file-row").length===2');
 }
 async function finish(code){clearTimeout(deadline);try{await backend.stop();backend.detach();}catch(error){console.error(error);}window?.destroy();app.exit(code);}
 app.once('browser-window-created',(_event,win)=>{
@@ -2414,9 +2421,19 @@ async function run(){
   // A real native webpage must park behind the global search, then resume.
   const localFile=await rpc('workspace.attach_data',{conversation_id:review.id,name:'navigation.html',base64:Buffer.from('<h1>Local navigation test</h1>').toString('base64')});
   const opened=await rpc('browser.open',{conversation_id:review.id,path:localFile.path});
-  await until('Boolean([...document.querySelectorAll(".workspace-tab")].find(button=>button.textContent.includes("navigation")))');
-  await read('[...document.querySelectorAll(".workspace-tab [role=tab]")].find(button=>button.textContent.includes("navigation")).click()');
+  const webTab='[...document.querySelectorAll(".navigator-tab")].find(button=>button.textContent.includes("navigation"))';
+  await until(webTab+'?.checkVisibility()');
+  await read(webTab+'.click()');
   await wait(()=>browserHost?.visible?.id===opened.tab.id);
+  // A dock changing sides moves the native surface without resizing it.
+  const leftBounds=browserHost.visible.view.getBounds();
+  await read('document.querySelector(".tab-navigator [title=移到右侧]").click()');
+  await wait(()=>browserHost.visible?.view.getBounds().x<leftBounds.x);
+  assert.equal(browserHost.visible.view.getBounds().width,leftBounds.width);
+  await read('document.querySelector("[title=取消固定标签页导航]").click()');
+  await wait(()=>browserHost.visible===null);
+  await read('document.querySelector("[title=固定标签页导航]").click()');
+  await wait(()=>browserHost.visible?.id===opened.tab.id);
   command('tasks');await until('!!document.querySelector(".sidebar .running-tasks")');
   await delay(120);assert.equal(browserHost.visible?.id,opened.tab.id);
   command('tasks');

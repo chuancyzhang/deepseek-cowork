@@ -143,7 +143,7 @@ async function run(){
   assert.equal(await read(`Boolean(${newTab})`),false);
   await read('document.querySelector(".workspace-bar > button[title=新标签页]").click()');
   await until(`Boolean(${newTab}) && Boolean(document.querySelector(".workspace-start"))`);
-  await read('document.querySelector(".workspace-tabs [role=tab]:not([title=新标签页])").click()');
+  await read('document.querySelector(".navigator-tab:not([aria-current])").click()');
   await readyEditor();
   assert.equal(await read(`Boolean(${newTab})`),false);
   const cid=(await rpc('conversation.list'))[0].id;
@@ -153,11 +153,12 @@ async function run(){
   assert.match(await frame().executeJavaScript('document.querySelector("#status").textContent'),/空白草稿/);
   assert.equal((await rpc('workspace.list',{conversation_id:cid})).files.length,0);
   await snapshot('writing-empty');
-  await read('[...document.querySelectorAll(".workspace-tabs .tab-close")].find(el=>el.getAttribute("aria-label").startsWith("关闭 写作")).click()');
+  await read('document.querySelector(".navigator-tab-close").click()');
   await until('!document.querySelector(".draft-file-name")');
   assert.equal(await read(`Boolean(${newTab}) && document.querySelectorAll(".workspace-tabs [role=tab]").length===1`),true);
   assert.equal((await rpc('workspace.list',{conversation_id:cid})).files.length,0);
   await click('新建页面');await readyEditor();
+  await click('移到右侧','.tab-navigator');
   await input('[aria-label=文稿文件名]','工作笔记.md');
   await until('Boolean(document.querySelector(".file-toolbar [aria-label=预览文档]"))');
   await read('document.querySelector(".file-toolbar [title=更多文件操作]").click()');await click('标题');
@@ -168,6 +169,7 @@ async function run(){
   const before=await rpc('view.get',{conversation_id:cid});assert.ok(JSON.stringify(before).includes('下一步计划'));
   assert.equal((await rpc('workspace.list',{conversation_id:cid})).files.length,0);
   window.webContents.reload();await until('Boolean(document.querySelector("[aria-label=消息输入]"))');await readyEditor();
+  assert.equal(await read('document.querySelector(".tab-navigator.pinned.right .navigator-tab[aria-current]")?.textContent'),'工作笔记.md •');
   assert.match(await frame().executeJavaScript('document.querySelector("#text").value'),/下一步计划/);
   assert.equal(await frame().executeJavaScript('document.querySelector("#text").hidden'),false);
   await snapshot('writing-draft');
@@ -535,7 +537,8 @@ async function run(){
     await fs.copyFile(source.path,docPath);await fs.copyFile(deck.path,deckPath);
     const openTimings=[];
     for(const name of [source.name,deck.name]){
-      await click('工作区文件');await until(`[...document.querySelectorAll('.file-row')].some(row=>row.textContent===${JSON.stringify(name)})`);
+      if(!await read('Boolean(document.querySelector(".file-navigator"))'))await click('工作区文件');
+      await until(`[...document.querySelectorAll('.file-row')].some(row=>row.textContent===${JSON.stringify(name)})`);
       const started=performance.now();
       await read(`[...document.querySelectorAll('.file-row')].find(row=>row.textContent===${JSON.stringify(name)}).click()`);
       await until(`[...document.querySelectorAll('.workspace-tabs [role=tab]')].some(tab=>tab.getAttribute('aria-selected')==='true'&&tab.textContent.includes(${JSON.stringify(name)}))`);

@@ -7,7 +7,7 @@ import {EventSelection,MessageProjection,mergeWindowEvents,isActive,mergeEvents,
 import {Drafts,type Draft} from '../drafts';
 import {activeReview, reviewId, mergeReviews, type ReviewSummary} from '../reviews';
 import {emptyPlan,noteVersion} from '../plugins/creation/designPlan';
-import {emptyWorkspace,type WorkspaceView} from '../Workspace';
+import {emptyWorkspace,restoreWorkspace,type WorkspaceView} from '../Workspace';
 import {captureReadingAnchor,readingTarget,type ReadingAnchor} from '../HistoryWindow';
 import {newSideTab,showSideTab} from '../sideChats';
 import {themeStyle} from '../theme';
@@ -692,7 +692,7 @@ export function useWorkbenchController() {
       if (selectedId.current !== id || generation !== loadGeneration.current) {restored.forEach(item=>releaseNativePreview(item.file));return;}
       setCreationOpen(value.view?.creationOpen ?? Boolean(value.meta.creation_session));
       setCreationTab(value.view?.creationTab || 'design'); setCreationScope(value.view?.creationScope || '整个界面');
-      setWorkspaceOpen(Boolean(value.view?.workspaceOpen)); setWorkspaceView({...emptyWorkspace(), ...value.view?.workspace});
+      setWorkspaceOpen(Boolean(value.view?.workspaceOpen)); setWorkspaceView(restoreWorkspace(value.view?.workspace));
       editorsRef.current.forEach(item=>releaseNativePreview(item.file));
       setEditors(restored); setActiveFile(restored.find(e => e.file.path === value.view?.activeFile)?.file.path || restored[0]?.file.path || '');
       workspaceSaves.restore(id,first.view_revision,workspaceSnapshot(id));
@@ -1179,7 +1179,13 @@ export function useWorkbenchController() {
     await refreshList();
   }
   async function activateFile(path: string) {
-    try { await saveView(); setActiveFile(path); changeWorkspace({selected: 'file:' + path}); } catch (failure) { error((failure as Error).message); }
+    const id = selectedId.current;
+    try {
+      await saveView();
+      if (id !== selectedId.current) return;
+      setActiveFile(path);
+      changeWorkspace({selected: 'file:' + path});
+    } catch (failure) { error((failure as Error).message); }
   }
   async function openFile(path: string, edit = false, showChanges = false) {
     const id = selectedId.current;
@@ -1199,7 +1205,7 @@ export function useWorkbenchController() {
       if (edit && file.payload.kind === 'html') host.set('file-source:' + file.id, true);
       if (showChanges || edit) setEditors(previous => previous.map(item => item.file.path === file.path ? {...item, showChanges} : item));
       setActiveFile(file.path);
-      changeWorkspace({selected: 'file:' + file.path, ...(!workspaceView.filesPinned ? {filesOpen: false} : {})});
+      changeWorkspace({selected: 'file:' + file.path});
       setWorkspaceOpen(true);
     };
     const alreadyOpen = editorsRef.current.find(item => item.file.path === path);
@@ -1304,7 +1310,7 @@ export function useWorkbenchController() {
       if(selectedId.current!==id)return;
       const path='untitled:'+crypto.randomUUID();
       const file:FileSession={id:path,path,name:'写作-'+new Date().toLocaleString('sv').replace(/[: ]/g,'-')+'.md',fingerprint:'',payload:{kind:'text',editor_target:'markdown',language:'markdown',untitled:true}};
-      setEditors(previous=>[...previous,{file,text:'',saved:'',plugin}]);setActiveFile(path);setWorkspaceOpen(true);changeWorkspace({selected:'file:'+path,...(!workspaceView.filesPinned?{filesOpen:false}:{})});
+      setEditors(previous=>[...previous,{file,text:'',saved:'',plugin}]);setActiveFile(path);setWorkspaceOpen(true);changeWorkspace({selected:'file:'+path});
       await saveView(id);
     } catch (failure) { error((failure as Error).message); }
   }

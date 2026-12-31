@@ -119,7 +119,7 @@ export default function BuiltinWorkbench({embedded=false}:{embedded?:boolean}) {
       await saveView(cid);
       if (selectedId.current !== cid) return;
       if (path) selectChange(path);
-      changeWorkspace({selected: 'changes', changesOpen: true, ...(!workspaceView.filesPinned ? {filesOpen:false} : {})});
+      changeWorkspace({selected: 'changes', changesOpen: true});
       setWorkspaceOpen(true);
       void refreshChanges(cid);
     } catch (failure) {error((failure as Error).message);}
@@ -130,7 +130,7 @@ export default function BuiltinWorkbench({embedded=false}:{embedded?:boolean}) {
     try {
       await saveView(cid);
       if (selectedId.current !== cid) return;
-      changeWorkspace({selected: 'file-history', fileHistory: {files, selected}, ...(!workspaceView.filesPinned ? {filesOpen: false} : {})});
+      changeWorkspace({selected: 'file-history', fileHistory: {files, selected}});
       setWorkspaceOpen(true);
     } catch (failure) {error((failure as Error).message);}
   }

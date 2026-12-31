@@ -407,6 +407,36 @@ export function messageGroups(messages: Message[], questions: QuestionRecord[] =
   return groups;
 }
 
+export type HistorySource = {conversation_id:string; message_id:string; title:string; created_at?:number; digest:string};
+export type HistoryBack = {to:string; from:string; message:string; target?:string; side?:HistorySource};
+
+/** Only completed reads supply links. Search hits and model-written URLs do not. */
+export function historySources(messages: Message[]) {
+  const sources = new Map<string, HistorySource>();
+  const calls = new Map<string,string>();
+  function collect(name:string, result:any) {
+    const source = result?.history_source;
+    if (name === 'history_read' && !result?.error && source?.conversation_id && source.message_id &&
+        source.message_id === result.message_id && source.title && source.digest) {
+      // Several reads may cover the same exchange. Link each chat once,
+      // preferring the most recent original message even for out-of-order calls.
+      const previous=sources.get(source.conversation_id);
+      if (!previous || (source.created_at || 0) >= (previous.created_at || 0))
+        sources.set(source.conversation_id,source);
+    }
+  }
+  for (const message of messages) {
+    for (const tool of message.tool_calls || []) calls.set(tool.id,tool.function?.name || tool.name);
+    if (message.role !== 'tool' || !message.tool_call_id || message.meta?.failed) continue;
+    const name = calls.get(message.tool_call_id) || message.meta?.tool_name;
+    const result = message.result_obj;
+    if (name === 'parallel_tools' && Array.isArray(result?.results)) {
+      for (const row of result.results) if (row?.status === 'ok') collect(row.name,row.result);
+    } else collect(name,result);
+  }
+  return [...sources.values()];
+}
+
 export function replyParts(messages: Message[]) {
   const last = [...messages].reverse().find(message => message.role === 'assistant' &&
     (messageText(message.content) || message.meta?.desktop_attachments?.length || message.meta?.user_added_files?.length));

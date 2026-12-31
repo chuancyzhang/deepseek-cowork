@@ -528,6 +528,26 @@ class EngineTests(unittest.TestCase):
         self.assertIn("选中文档", context)
         self.assertNotIn("not-for-the-model", context)
 
+    def test_desktop_history_is_discoverable_only_for_primary_chat_reads(self):
+        from core.desktop_store import DesktopChatStorage
+        self.config.get_projects = lambda: []
+        db = self.config.runtime_storage = DesktopChatStorage(str(self.home / "chat.sqlite"))
+        db.save_conversation("c", [USER])
+        db.save_conversation("prior", [ANSWER], title="上次讨论")
+        worker = self.worker({"desktop_long_context": {"enabled": False}})
+        worker._enterprise_chat_audit = Mock()
+        tools = worker.tools
+        names = {tool["name"] for tool in tools.search("history")}
+        self.assertTrue({"history_search", "history_read"} <= names)
+        self.assertNotIn("query_history", names)
+        req = {"args": {"action": "call", "name": "history_read",
+                         "arguments": {"conversation_id": "prior", "message_id": "m2"}}}
+        result = tools.execute({**req, "key": "a", "callId": "call1"})
+        self.assertEqual(result["history_source"]["title"], "上次讨论")
+        self.assertNotIn("private", str(result))
+        blocked = tools.execute({**req, "key": "b", "callId": "call2", "isSubagent": True})
+        self.assertEqual(blocked["status"], "denied")
+
     def test_cowork_tool_requires_discovery_and_checks_permissions(self):
         tools = self.worker().tools
         tools._manager = Mock()

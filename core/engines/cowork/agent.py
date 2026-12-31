@@ -27,7 +27,8 @@ from core.capabilities.tool_tasks import ToolTaskManager, ToolEventSignal, WAIT_
 from core.storage.messages import filter_persistable_messages, project_provider_messages
 from core.storage.journal import RuntimeJournal
 from core.context_usage import estimate_context_usage
-from core.long_context import CheckpointError, ContextCancelled, ContextWindowBlocked, is_context_overflow_error
+from core.long_context import (CheckpointError, ContextCancelled, ContextWindowBlocked, is_context_overflow_error,
+                               HISTORY_TOOL_NAMES, desktop_history_enabled, register_history_tools)
 from core.engines.cowork.agent_manager import AGENT_MANAGEMENT_TOOLS, get_agent_manager_registry
 from core.clarify_mode import (
     GRILL_CHECKPOINT_PURPOSE,
@@ -856,12 +857,19 @@ class LLMWorker(ProductWorker):
         return tool_names
 
     def _refresh_tool_definitions(self):
-        if self.bootstrap.active:
-            self.tools = json_copy(self.bootstrap.definitions, []) + [json_copy(WAIT_TOOL_DEFINITION, {})]
-            return
-        if self.long_context_policy.get("enabled"):
-            from core.long_context import register_history_tools
+        history = not self.is_subagent and desktop_history_enabled(self.run_context)
+        if history:
             register_history_tools(self.skill_manager)
+        if self.bootstrap.active:
+            self.tools = json_copy(self.bootstrap.definitions, [])
+            if history:
+                # A first message can ask about a previous chat. Keep the same
+                # read-only handlers and hand off after this first tool batch.
+                self.bootstrap.tool_names.update(HISTORY_TOOL_NAMES)
+                self.tools.extend(self.skill_manager.tool_registry.get(name).to_definition()
+                                  for name in sorted(HISTORY_TOOL_NAMES))
+            self.tools.append(json_copy(WAIT_TOOL_DEFINITION, {}))
+            return
         if self.multimedia_lease is not None:
             self.multimedia_lease.register(self.skill_manager)
         for tool_name in self._selected_skill_tool_names():
@@ -2635,8 +2643,10 @@ class LLMWorker(ProductWorker):
             finally:
                 self._drain_tool_events()
         context = dict(context)
-        if (not self.bootstrap.active and name in {"history_search", "history_read"}
-                and self.context_window_manager is not None):
+        calls = args.get("calls") if name == "parallel_tools" and isinstance(args, dict) else None
+        reads_history = name in HISTORY_TOOL_NAMES or (isinstance(calls, list) and any(
+            isinstance(call, dict) and call.get("name") in HISTORY_TOOL_NAMES for call in calls))
+        if reads_history and self.context_window_manager is not None:
             # The run owner crosses the save barrier before starting a reader.
             # Background invokers must inherit this context without mutating the
             # manager or bypassing its persistence boundary during dispatch.
@@ -2646,7 +2656,7 @@ class LLMWorker(ProductWorker):
             context[signal] = ToolEventSignal(manager, signal)
         context["abort_check"] = lambda: manager.abort_requested(execution_id)
         # Catalog refresh must not redirect a tool already running in another thread.
-        if self.bootstrap.active:
+        if self.bootstrap.active and name not in HISTORY_TOOL_NAMES:
             from core.capabilities.execution_authorization import invoke
             call_tool = self.bootstrap.call_tool
             context["_frozen_tool_invoker"] = lambda n, a, c: invoke(n, a, call_tool, c, lambda: call_tool(n, a, c))

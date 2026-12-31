@@ -142,12 +142,13 @@ class TestLongContextAgent(unittest.TestCase):
             finally:
                 ledger.close()
 
-    def test_default_off_has_no_checkpoint_requests_or_tools(self):
+    def test_disabled_compression_keeps_history_tools_without_checkpoint_requests(self):
         provider, skills, events, result, active = self.run_agent(False)
         self.assertEqual(provider.summary_requests, [])
         self.assertIsNone(active)
         self.assertEqual(len(provider.main_requests), 1)
-        self.assertFalse(any(t["function"]["name"].startswith("history_") for t in provider.main_requests[0]["tools"]))
+        self.assertEqual({t["function"]["name"] for t in provider.main_requests[0]["tools"]
+                          if t["function"]["name"].startswith("history_")}, {"history_read", "history_search"})
         self.assertFalse(any(e.get("type", "").startswith("context_") for e in events))
 
     def test_enabled_unconfigured_model_reaches_provider_for_both_targets(self):

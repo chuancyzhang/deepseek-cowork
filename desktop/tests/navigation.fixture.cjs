@@ -1964,6 +1964,79 @@ async function checkReadingPosition(){
   assert.equal(displayReads,beforeCollapse,'programmatic alignment near the start must not trigger pagination');
 }
 
+async function checkChatSources(){
+  const prior=await rpc('conversation.create'),chat=await rpc('conversation.create');
+  const side=await rpc('conversation.side_open',{conversation_id:chat.id,draft_id:require('node:crypto').randomUUID(),title:'复核清单'});
+  const seed=String.raw`import json, os, sys
+from pathlib import Path
+from core.desktop_store import DesktopChatStorage
+from core.long_context import history_read, history_search
+store=DesktopChatStorage(str(Path(os.environ["COWORK_APP_DATA_DIR"])/"chat_history"/"chat_history.sqlite"))
+prior,chat,side=sys.argv[1:]
+store.save_conversation(chat,[dict(id="first",role="user",content="本月要开始试运行。"),
+    dict(id="noted",role="assistant",content="好的。"),
+    dict(id="question",role="user",content="上次说的项目试运行，最后定了多久？")],title="确认试运行周期")
+store.save_conversation(side,[dict(id="review",role="user",content="第二周复核问题。")],title="复核清单")
+rows=[]
+for i in range(140):
+    turn={"turn_id":"turn-"+str(i)}
+    rows.append(dict(id="u"+str(i),role="user",content="确认一下试运行安排。" if i==40 else "核对第 "+str(i)+" 项工作。",meta=turn))
+    if i==40:
+        rows.append(dict(id="prep",role="assistant",content="",meta=turn,
+            tool_calls=[dict(id="check",type="function",function=dict(name="text_file_read",arguments="{}"))]))
+        rows.append(dict(id="check-result",role="tool",tool_call_id="check",content="已核对",meta=turn))
+    rows.append(dict(id="a"+str(i),role="assistant",content="试运行改为两周，第一周收集反馈，第二周复核问题。" if i==40 else "第 "+str(i)+" 项已经核对。",meta=turn,created_at=1797040800+i))
+store.save_conversation(prior,rows,title="项目试运行安排")
+ctx={"conversation_id":chat,"chat_storage":store,"run_context":{"desktop_long_context":{"enabled":False}}}
+hit=history_search("改为两周",scope="all",_context=ctx)["matches"][0]
+args=dict(message_id=hit["id"],conversation_id=hit["conversation_id"])
+result=history_read(**args,_context=ctx)
+batch={"results":[dict(name="history_read",status="ok",result=history_read(mid,conversation_id=cid,_context=ctx))
+    for cid,mid in [(prior,"a39"),("","first"),(side,"review")]]}
+store.save_conversation(chat,store.get_messages(chat)+[
+    dict(id="read",role="assistant",content="",tool_calls=[dict(id="lookup",type="function",
+        function=dict(name="history_read",arguments=json.dumps(args))),dict(id="batch",type="function",
+        function=dict(name="parallel_tools",arguments="{}"))]),
+    dict(id="result",role="tool",tool_call_id="lookup",result_obj=result,content=json.dumps(result,ensure_ascii=False)),
+    dict(id="others",role="tool",tool_call_id="batch",result_obj=batch,content=json.dumps(batch,ensure_ascii=False)),
+    dict(id="final",role="assistant",content="最后定的是 **两周**。第一周收集反馈，第二周复核问题。")],title="确认试运行周期")
+`;
+  require('node:child_process').execFileSync(process.env.COWORK_PYTHON,['-X','utf8','-B','-c',seed,prior.id,chat.id,side.id],{cwd:path.resolve(__dirname,'../..'),windowsHide:true});
+  window.setSize(1120,740);
+  await rpc('conversation.rename',{conversation_id:prior.id,title:'项目试运行安排（已确认）'});
+  await rpc('conversation.rename',{conversation_id:chat.id,title:'确认试运行周期'});
+  const clickSource=()=>read('document.querySelector(".history-sources button").click()');
+  await until('[...document.querySelectorAll(".history-select")].some(el=>el.textContent.includes("确认试运行周期"))');
+  await read('[...document.querySelectorAll(".history-select")].find(el=>el.textContent.includes("确认试运行周期")).click()');
+  await until('document.querySelector(".history-sources button")?.textContent.includes("项目试运行安排")');
+  assert.equal(await read('document.querySelectorAll(".history-sources button").length'),3);
+  await snap('chat-history-sources');
+  await fill('.composer textarea','按两周的安排整理一份计划');
+  await clickSource();
+  await until('document.querySelector(".title-button")?.textContent==="项目试运行安排（已确认）" && !!document.querySelector("#message-a40")');
+  await until('(()=>{const r=document.querySelector("#message-a40").getBoundingClientRect(),v=document.querySelector(".message-scroll").getBoundingClientRect();return r.top>=v.top-1 && r.bottom<=v.bottom+1})()');
+  await snap('chat-history-target');
+  await clickText('.header-title .back-link','返回原聊天');
+  await until('!!document.querySelector(".history-sources") && document.querySelector(".composer textarea")?.value==="按两周的安排整理一份计划"');
+  await read('document.querySelectorAll(".history-sources button")[1].click()');
+  await until('!!document.querySelector(".header-title .back-link") && document.querySelector("#message-first").getBoundingClientRect().top>=document.querySelector(".message-scroll").getBoundingClientRect().top-1');
+  await clickText('.header-title .back-link','返回原聊天');
+  await until('!document.querySelector(".header-title .back-link") && !!document.querySelector(".history-sources")');
+  await read('document.querySelectorAll(".history-sources button")[2].click()');
+  await until('!!document.querySelector(".side-chat #message-review")');
+  await clickText('.header-title .back-link','返回原聊天');
+  await until('!document.querySelector(".header-title .back-link") && !!document.querySelector(".history-sources")');
+  window.setSize(900,680);window.webContents.setZoomFactor(1.25);
+  await rpc('settings.theme',{theme:'dark'});await until('document.documentElement.dataset.theme==="dark"');
+  await snap('chat-history-narrow');
+  assert.ok(await read('document.querySelector(".history-sources").scrollWidth<=document.querySelector(".history-sources").clientWidth+1'));
+  await rpc('conversation.delete',{conversation_id:prior.id});
+  await clickSource();
+  await until('document.body.innerText.includes("来源聊天已删除")');
+  assert.equal(await read('document.querySelector(".composer textarea").value'),'按两周的安排整理一份计划');
+  console.log('CHAT_SOURCES_OK '+JSON.stringify({scale:screen.getPrimaryDisplay().scaleFactor,zoom:window.webContents.getZoomFactor(),size:window.getSize()}));
+}
+
 async function checkLongHistory(){
   const chat=await rpc('conversation.create');
   const medium=await rpc('conversation.create');
@@ -2209,10 +2282,11 @@ async function run(){
     await until('!!document.querySelector(".setup-later")');
     await read('document.querySelector(".setup-later").click()');
   }
-  if(process.env.COWORK_TEST_LONG_HISTORY){
+  if(process.env.COWORK_TEST_LONG_HISTORY || process.env.COWORK_TEST_CHAT_SOURCES){
     await rpc('settings.save_model',{name:'本地模拟服务',model_name:'demo',api_key:'local-only',base_url:'http://127.0.0.1:1/v1'});
     window.webContents.send('cowork:events',[{event:'settings_changed'}]);
-    await checkLongHistory();assert.deepEqual(errors,[]);return;
+    if(process.env.COWORK_TEST_CHAT_SOURCES)await checkChatSources();else await checkLongHistory();
+    assert.deepEqual(errors,[]);return;
   }
   if(process.env.COWORK_TEST_SIDEBAR_RUNS){await checkSidebarRuns();assert.deepEqual(errors,[]);console.log('SIDEBAR_RUNS_OK');return;}
   if(process.env.COWORK_TEST_SETTINGS){await checkSettings();assert.deepEqual(errors,[]);console.log('SETTINGS_OK');return;}

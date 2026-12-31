@@ -81,7 +81,7 @@ async function bridge(ctx) {
   }
   ctx.tools.register(defineTool({
     name: 'cowork',
-    description: 'Find and invoke Cowork skills for office documents, browser, knowledge and workspace tasks. Search first to obtain the allowed tool names and JSON schemas, then call a returned tool.',
+    description: 'Find and invoke Cowork skills for office documents, browser, knowledge and workspace tasks. For past chats or decisions, search for history_search and history_read to verify and cite the original messages. Search first to obtain the allowed tool names and JSON schemas, then call a returned tool.',
     parameters: {
       action: { type: 'string', required: true, description: 'search or call' },
       query: { type: 'string', description: 'Search by capability or tool name.' },
@@ -111,7 +111,7 @@ async function bridge(ctx) {
         questions.set(key, { run, close })
         if (exec.signal.aborted) return abort()
         exec.signal.addEventListener('abort', abort, { once: true })
-        notify(run, 'cowork', { key, args, callId: exec.callId })
+        notify(run, 'cowork', { key, args, callId: exec.callId, isSubagent: exec.agent.id !== run.session })
       })
       if (!value.images?.length) return value
       const blocks = await ctx.attachments.admitPromptContent(value.images)

@@ -3345,6 +3345,8 @@ class SkillManager:
 
     def _is_skill_allowed_by_scope(self, skill_name, run_context):
         normalized_name = str(skill_name or "").strip()
+        if normalized_name == "history-query" and self.tool_registry.get("history_search"):
+            return False
         if normalized_name == "browser-automation" and self._browser_backend(run_context) != "external":
             return False
         if normalized_name == "knowledge-library" and ((run_context or {}).get("knowledge_context") or {}).get("refs"):
@@ -3362,8 +3364,11 @@ class SkillManager:
 
     def _is_tool_allowed_by_skill_scope(self, tool_name, run_context):
         resolved_name = self.tool_registry.resolve_name(tool_name) or str(tool_name or "").strip()
+        if resolved_name == "query_history" and self.tool_registry.get("history_search"):
+            return False  # Only advertise one search entry on the desktop.
         if resolved_name in {"history_search", "history_read"}:
-            return bool(((run_context or {}).get("desktop_long_context") or {}).get("enabled"))
+            from core.long_context import desktop_history_enabled
+            return desktop_history_enabled(run_context or {})
         allowed_skill_names = self._allowed_skill_names(run_context)
         if not allowed_skill_names:
             return True

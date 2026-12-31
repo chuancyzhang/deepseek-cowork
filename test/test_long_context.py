@@ -42,6 +42,57 @@ class ContextFixture(unittest.TestCase):
 
 
 class TestContextStorage(ContextFixture):
+    def test_cross_chat_search_read_and_isolation_without_compression(self):
+        from core.long_context import history_search, history_read
+        self.storage.update_conversation_meta("s", {"workspace_dir": "reports"})
+        config = SimpleNamespace(get_projects=lambda: [{"name": "月报", "path": "reports", "previous_paths": ["old"]}])
+        ctx = {"run_context": {"desktop_long_context": {"enabled": False}}, "chat_storage": self.storage,
+               "conversation_id": "s", "config_manager": config}
+        self.storage.save_conversation_safely("prior", [
+            {"id": "a", "role": "user", "content": "先试行一周", "created_at": 1700000000},
+            {"id": "h", "role": "user", "content": "不可公开", "meta": {"hidden": True}},
+            {"id": "b", "role": "assistant", "content": "前言" * 450 + "假期调整", "reasoning_content": "不可公开"},
+            {"id": "c", "role": "user", "content": "改为两周\n不可公开", "meta": {"display_content": "改为两周"}},
+            {"id": "t", "role": "tool", "content": "不可公开", "tool_call_id": "x"},
+        ], title="试运行安排", meta={"workspace_dir": "old"})
+        for cid, meta in (("private", {"team_space_required": True}), ("trash", {"deleted_at": 1}),
+                          ("other", {"workspace_source": "chat"}), ("im", {})):
+            self.storage.save_conversation_safely(cid, [{"role": "user", "id": cid, "content": "假期调整"}], meta=meta)
+        with self.storage._connect() as db:
+            db.execute("INSERT INTO im_sessions(provider,im_user_id,conversation_id) VALUES ('test','1','im')")
+        before = self.storage.get_messages("prior")
+        matches = history_search("假期", scope="project", _context=ctx)["matches"]
+        self.assertEqual([(m["id"], m["title"], m["project"]) for m in matches], [("b", "试运行安排", "月报")])
+        self.assertIn("假期", matches[0]["excerpt"])
+        self.assertEqual(history_search("不可公开", scope="all", _context=ctx)["matches"], [])
+        self.assertEqual(history_search("试运行", scope="all", _context=ctx)["matches"][0]["id"], "c")
+        matches = history_search("试运行 假期 调整", scope="all", _context=ctx)["matches"]
+        self.assertEqual([m["id"] for m in matches], ["b", "c"])
+        self.assertEqual(history_search("finish task", _context=ctx)["matches"][0]["id"], "user-0")
+        for scope in ("current", "all"):
+            self.assertEqual(history_search("finish", scope=scope,
+                _context={**ctx, "current_messages_snapshot": self.messages})["matches"], [])
+        self.assertEqual(history_search(project="月报", end_date="2023-11-16", _context=ctx)["matches"][0]["id"], "a")
+        page = history_search("假期", scope="all", limit=1, _context=ctx)
+        more = history_search("假期", scope="all", cursor=page["next_cursor"], _context=ctx)
+        self.assertEqual({m["id"] for m in page["matches"] + more["matches"]}, {"b", "other"})
+        result = history_read("b", conversation_id="prior", length=16, _context=ctx)
+        self.assertEqual(result["history_source"]["title"], "试运行安排")
+        self.assertEqual(result["next_offset"], 16)
+        self.assertEqual(result["before"][0]["id"], "a")
+        self.assertEqual(result["after"][0]["excerpt"], "改为两周")
+        self.assertNotIn("不可公开", str(result))
+        for cid, mid in (("prior", "h"), ("prior", "t"), ("private", "private"), ("im", "im"),
+                         ("trash", "trash"), ("other", "b")):
+            with self.assertRaises(ValueError):
+                history_read(mid, conversation_id=cid, _context=ctx)
+        for blocked in ({**ctx, "is_subagent": True},
+                        {**ctx, "run_context": {**ctx["run_context"], "team_space": {"member_id": "a"}}},
+                        {**ctx, "run_context": {**ctx["run_context"], "channel": "feishu"}}):
+            self.assertEqual(history_search(scope="all", _context=blocked)["status"], "denied")
+            self.assertEqual(history_read("b", conversation_id="prior", _context=blocked)["status"], "denied")
+        self.assertEqual(before, self.storage.get_messages("prior"))
+
     def test_atomic_cas_idempotency_and_restart(self):
         candidate = self.payload()
         self.storage.commit_context_window("s", candidate)

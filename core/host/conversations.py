@@ -484,6 +484,13 @@ class ConversationActions:
         if method == "conversation.side_list":
             return self.side_list(cid)
         if method == "conversation.location":
+            source = p.get("history_source")
+            if source:
+                # Check the exact text before leaving the user's current view.
+                # A rename or a later message need not invalidate a citation.
+                entry = self.storage.read_chat_history(cid, cid, source["message_id"], length=1, radius=0)
+                if entry["history_source"]["digest"] != source.get("digest"):
+                    raise ValueError("引用的原消息已经修改，请重新查找。")
             meta = self.record(cid)["meta"]
             result = {"owner_conversation_id":meta.get("owner_conversation_id"), "archived":bool(meta.get("archived"))}
             path = _project_path(meta)

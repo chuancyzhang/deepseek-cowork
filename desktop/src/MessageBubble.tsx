@@ -8,7 +8,7 @@ import { Blocks, Star, FileOutput, Presentation, FileSpreadsheet, BookOpen, Chec
 import {agentRecords, agentTools} from './subagents';
 import type { FileReference, Message, TurnFile } from './types';
 import {FileSummary} from './WorkspaceChanges';
-import { messageText, toolErrorText, messageTime, replyParts, elapsedTime, thinkingTime, formatDuration, type TurnTiming, type QuestionRecord } from './runtime';
+import { messageText, toolErrorText, messageTime, replyParts, historySources, elapsedTime, thinkingTime, formatDuration, type TurnTiming, type QuestionRecord } from './runtime';
 import {useDisclosure} from './host/context';
 import {videoPathKey} from './host/videoTasks';
 import InlineVisualization from './InlineVisualization';
@@ -387,8 +387,20 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
   videoFiles?: ReadonlyMap<string, unknown>; videoTasks?: ReactNode; parallelProgress?:ParallelProgress;
 }) {
   const {answer, results, hasProcess: messageProcess} = replyParts(messages);
-  const fileSummary = <FileSummary references={messages.flatMap(message => (message.file_references || []).filter(file => file.references.some(reference => messageText(message.content).includes(reference)))).filter(file => !['image','audio','video'].includes(file.kind))}
-    records={onHistory ? messages.flatMap(message => message.turn_files || []) : []} openFile={onFile} openHistory={onHistory} failure={messages.find(message => message.file_history_error)?.file_history_error} retry={onHistoryRetry}/>;
+  const sources = historySources(messages);
+  const origin = answer || messages[0];
+  const summaryLinks = <>
+    {!!sources.length && <div className="history-sources"><span>已查阅</span>{sources.map(source => {
+      const time=messageTime(source.created_at);
+      return <button className="text-link" key={source.conversation_id} title={`查看原文 · ${source.title} ${time?.full || ''}`}
+        onClick={()=>onAction('history-source',{...origin,meta:{...origin.meta,history_source:source,origin_chat:cid}})}>
+        <MessageSquare size={14} aria-hidden="true"/><span>{source.title}</span>
+        {time && <time dateTime={time.iso}>{time.label}</time>}<ExternalLink size={12} aria-hidden="true"/>
+      </button>;
+    })}</div>}
+    <FileSummary references={messages.flatMap(message => (message.file_references || []).filter(file => file.references.some(reference => messageText(message.content).includes(reference)))).filter(file => !['image','audio','video'].includes(file.kind))}
+      records={onHistory ? messages.flatMap(message => message.turn_files || []) : []} openFile={onFile} openHistory={onHistory} failure={messages.find(message => message.file_history_error)?.file_history_error} retry={onHistoryRetry}/>
+  </>;
   const hasProcess = messageProcess || questions.length > 0;
   const running = Boolean(activeRun && timing?.end == null);
   const [now, setNow] = useState(() => Date.now() / 1000);
@@ -510,7 +522,7 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
     {!hasProcess && !task && (running || stopped
       ? <RunStatus label={running ? statusLabel : '已停止'} duration={durationLabel}/>
       : durationLabel && <div className="process-duration">{durationLabel}</div>)}
-    {answer ? <MessageBubble message={answer} cid={cid} active={active} onAction={onAction} onFile={onFile} answerOnly readOnly={readOnly} changeSummary={fileSummary} videoFiles={videoFiles}/> : fileSummary}
+    {answer ? <MessageBubble message={answer} cid={cid} active={active} onAction={onAction} onFile={onFile} answerOnly readOnly={readOnly} changeSummary={summaryLinks} videoFiles={videoFiles}/> : summaryLinks}
     {videoTasks}
   </ProcessScrollAnchor>;
 }, (prior, next) => {

@@ -3,7 +3,7 @@ import {useCallback,useEffect,useLayoutEffect,useRef,useState,useMemo} from 'rea
 import type {Attachment,Conversation,FileSession,HostEvent,Message,Plugin,ProjectAction,ProjectRecord,Run,RuntimeEvent,Settings,SidebarMethod,SidebarSnapshot,WorkspaceChangeList,WorkspaceChangeRead} from '../types';
 import type {LibrarySelection} from '../management/libraryCatalog';
 import type {UsageView} from '../Usage';
-import {EventSelection,MessageProjection,mergeWindowEvents,isActive,mergeEvents,unwrapEvents,messageText,interactionRecords,type ProjectionIssue} from '../runtime';
+import {EventSelection,MessageProjection,mergeWindowEvents,isActive,mergeEvents,unwrapEvents,messageText,interactionRecords,messageGroups,type HistorySource,type HistoryBack,type ProjectionIssue} from '../runtime';
 import {Drafts,type Draft} from '../drafts';
 import {activeReview, reviewId, mergeReviews, type ReviewSummary} from '../reviews';
 import {emptyPlan,noteVersion} from '../plugins/creation/designPlan';
@@ -117,6 +117,7 @@ export function useWorkbenchController() {
   const [rename, setRename] = useState(false);
   const [title, setTitle] = useState('');
   const scroll = useRef<HTMLDivElement>(null);
+  const highlightRow = useRef('');
   const nearBottom = useRef(true);
   const [following,setFollowingState]=useState(true);
   function setFollowing(value:boolean) {
@@ -271,6 +272,10 @@ export function useWorkbenchController() {
     if(Math.abs(delta)>.5)viewport.scrollTop+=delta;
     alignedTop.current=viewport.scrollTop;
     if (awaitingChild) return;
+    if (highlightRow.current === anchor.id && !row.hasAttribute('data-placeholder')) {
+      highlightRow.current='';
+      (item || row).animate([{backgroundColor:'var(--hover)'},{backgroundColor:'transparent'}],{duration:1800});
+    }
     steadyAnchor.current=item ? anchor : captureReadingAnchor(viewport);
     restoreAnchor.current=null;
   }
@@ -387,6 +392,12 @@ export function useWorkbenchController() {
   messageActionRef.current = async (action, message) => {
     const id = selectedId.current;
     const navigationSequence = ++agentNavigationSequence.current;
+    if (action === 'history-source') {
+      const ref:HistorySource=message.meta?.history_source;
+      await switchConversation(ref.conversation_id,{kind:'history',ref,origin:message.meta?.origin_chat,
+        message:message.meta?.ui_source_message_id || message.id});
+      return;
+    }
     if(action==='peer'){
       try {
         const peers=await call<{id:string;title:string}[]>('conversation.side_list',{conversation_id:id});
@@ -611,7 +622,7 @@ export function useWorkbenchController() {
       value=await readDisplayPage(id,{around_run:target.runId});
       if(selectedId.current!==id || generation!==loadGeneration.current)return;
     }
-    const saved = !preserve && !target && first.view?.readingAnchor;
+    const saved = !preserve && !target && !jump && first.view?.readingAnchor;
     if (saved && value.message_positions?.[saved.source || saved.id]==null) {
       value=await readDisplayPage(id,{around:saved.source || saved.id,restore_position:saved.position ?? 0});
       if (selectedId.current !== id || generation !== loadGeneration.current) return;
@@ -622,7 +633,22 @@ export function useWorkbenchController() {
     if(jump==="latest")setFollowing(true);
     pages.current=[value];
     // The request identified a page. The user may have moved while it loaded.
-    restoreAnchor.current = jump && jump!=='latest' ? {id:jump,offset:0} : saved || visibleAnchor();
+    restoreAnchor.current = saved || visibleAnchor();
+    if (jump && jump!=='latest') {
+      const reference=host.get<HistoryBack|null>('history:back',null);
+      const isSource=reference?.to===id && reference.target===jump;
+      // A final answer may share a virtual row with earlier tool calls. A
+      // projected fragment may also have a different ID from its saved source.
+      const groups=messageGroups(value.render_messages || value.messages || []);
+      const matches=(m:Message)=>m.id===jump || m.meta?.ui_source_message_id===jump;
+      const group=groups.find(g=>g.messages.some(matches));
+      const message=group?.messages.find(matches);
+      highlightRow.current=isSource && group ? group.id : '';
+      restoreAnchor.current=group && message ? {id:group.id,source:jump,
+        owner:isSource ? 'message:'+message.id : undefined,
+        offset:isSource ? Math.min(220,(scroll.current?.clientHeight || 450)/2) : 0} : null;
+      if(!group)error('已打开聊天，原消息已不可见。');
+    }
     const anchor=restoreAnchor.current;
     if(anchor && !jump && value.message_positions?.[anchor.source || anchor.id]==null && anchor.position!=null) {
       const nearest=Object.entries(value.message_positions || {}).sort((a,b)=>Math.abs(a[1]-anchor.position!)-Math.abs(b[1]-anchor.position!))[0];
@@ -671,8 +697,8 @@ export function useWorkbenchController() {
       setEditors(restored); setActiveFile(restored.find(e => e.file.path === value.view?.activeFile)?.file.path || restored[0]?.file.path || '');
       workspaceSaves.restore(id,first.view_revision,workspaceSnapshot(id));
       stateLog('restored',id,{generation,revision:first.view_revision,editors:restored.length});
-      const legacyTop=value.view?.readingAnchor===undefined ? value.view?.scrollTop : 0;
-      setFollowing(!pendingReveal.current && !saved && !legacyTop);
+      const legacyTop=!jump && value.view?.readingAnchor===undefined ? value.view?.scrollTop : 0;
+      setFollowing(!jump && !pendingReveal.current && !saved && !legacyTop);
       if (!pendingReveal.current && !saved && legacyTop) requestAnimationFrame(() => {
         if (scroll.current && selectedId.current === id && !pendingReveal.current) scroll.current.scrollTop = value.view!.scrollTop;
       });
@@ -690,16 +716,19 @@ export function useWorkbenchController() {
     pages.current=[];restoreAnchor.current=null;steadyAnchor.current=null;
     alignedTop.current=null;lastFollowTop.current=null;
   }
-  async function switchConversation(id: string, target?: TaskTarget, fromHistory = false, resolved=false, appSwitch=false) {
+  async function switchConversation(id: string, destination?: TaskTarget | {kind:'history';ref:HistorySource;origin:string;message:string}, fromHistory = false, resolved=false, appSwitch=false) {
     const sequence=++navigation.current;
     const source=selectedId.current;
+    const target=destination?.kind==='history' ? undefined : destination;
+    const citation=destination?.kind==='history' ? destination : undefined;
+    const jump=citation?.ref.conversation_id===id ? citation.ref.message_id : undefined;
     if(id&&!resolved){
       try{
         const registry=host.get<import('../plugins/registry').PluginRegistry>('pluginRegistry');
         const project=registry?.activeProject;
         const activeApp=registry?.activeApp;
         const location=await call<{owner_conversation_id?:string;archived:boolean;in_project?:boolean;independent?:boolean;workbench_app_id?:string}>('conversation.location',
-          {conversation_id:id,...(project?{project_path:project.path}:{})});
+          {conversation_id:id,history_source:citation?.ref,...(project?{project_path:project.path}:{})});
         if(sequence!==navigation.current||activeApp!==registry?.activeApp||project!==registry?.activeProject)return;
         const legacy=registry?.inventory.apps?.find(a=>a.id===activeApp?.id)?.chatId;
         if(registry?.activeApp&&(project?!location.in_project:!location.independent||(location.workbench_app_id?location.workbench_app_id!==activeApp?.id:id!==legacy))){
@@ -709,9 +738,9 @@ export function useWorkbenchController() {
         if(location.owner_conversation_id){
           if(location.archived){error('请先从归档中恢复所属对话。');return}
           const owner=location.owner_conversation_id;
-          await switchConversation(owner,undefined,fromHistory,true);
+          await switchConversation(owner,citation,fromHistory,true);
           if(selectedId.current===owner){
-            showSideTab(host,owner,{id,title:'侧边聊天',created:true});
+            showSideTab(host,owner,{id,title:citation?.ref.title || '侧边聊天',created:true});
             if(target?.kind==='failed')changeWorkspace({selected:'side-detail',sideDetail:{id,section:'calls',runId:target.runId}});
           }
           return;
@@ -721,11 +750,17 @@ export function useWorkbenchController() {
     if (!appSwitch && !await leaveManagement.current()) return;
     if(sequence!==navigation.current || source!==selectedId.current)return;
     host.set('history:origin',fromHistory?id:'');
+    host.set<HistoryBack|null>('history:back',citation ? {to:id,from:citation.origin,message:citation.message,target:jump,
+      side:jump ? undefined : citation.ref} : null);
     pendingReveal.current = target || null;
     setReadyToReveal(null);
     if (target) setFollowing(false);
     if (id === selectedId.current && (!id || opening.current || workspaceSaves.ready(id))) {
       setRoute('chat');
+      if (jump) {
+        setWorkspaceExpanded(false);
+        await jumpHistory(jump);
+      }
       if (target) {
         setWorkspaceExpanded(false);
         try {
@@ -744,7 +779,7 @@ export function useWorkbenchController() {
         setCurrent(null);setFollowing(true);
         return;
       }
-      await loadConversation(id);
+      await loadConversation(id,false,jump);
       if (target && pendingReveal.current === target && selectedId.current === id) setReadyToReveal(target);
     } catch (failure) {
       if(appSwitch)throw failure;

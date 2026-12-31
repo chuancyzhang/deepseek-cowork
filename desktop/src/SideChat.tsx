@@ -9,11 +9,11 @@ import {receiveConversation} from './host/conversations';
 import {reviewId} from './reviews';
 import type {Draft,Drafts} from './drafts';
 import type {Attachment,Conversation,Message,Run,RuntimeEvent} from './types';
-import {interactionRecords,isActive,mergeWindowEvents,messageGroups,MessageProjection,unwrapEvents} from './runtime';
+import {interactionRecords,isActive,mergeWindowEvents,messageGroups,MessageProjection,unwrapEvents,type HistoryBack} from './runtime';
 import {updateSideTabs,type SideTab} from './sideChats';
 
 const call=<T,>(method:string,params:unknown)=>window.cowork.call<T>(method,params);
-export type SideControls={drafts:Drafts;send:(id:string,input?:Draft)=>Promise<void>;stop:(id:string,run:string)=>Promise<void>;promoted:(id:string)=>void;sources:Conversation[];focusMain:()=>void};
+export type SideControls={drafts:Drafts;send:(id:string,input?:Draft)=>Promise<void>;stop:(id:string,run:string)=>Promise<void>;promoted:(id:string)=>void;sources:Conversation[];focusMain:()=>void;openSource:(action:string,message:Message)=>void};
 
 export default function SideChat({owner,tab,controls,openFile,onTask,onReview,onMain,confirm,error}:{
   owner:Conversation;tab:SideTab;controls:SideControls;openFile:(path:string)=>Promise<void>;
@@ -35,13 +35,15 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,on
     return ()=>document.removeEventListener('pointerdown',outside);
   },[menu]);
   const [limit,setLimit]=useState(80);
+  const [back,setBack]=useHostField<HistoryBack|null>('history:back',null);
+  const around=back?.side?.conversation_id===id ? back.side.message_id : undefined;
   const patch=(value:Partial<SideTab>)=>updateSideTabs(host,owner.id,view=>({sideTabs:view.sideTabs?.map(t=>t.id===id?{...t,...value}:t)}));
   const serial=useRef(0);
   const refresh=useCallback(async()=>{
     const seq=++serial.current;
-    const result=await call<Conversation>('conversation.get',{conversation_id:id,display_window:true,limit});
+    const result=await call<Conversation>('conversation.get',{conversation_id:id,display_window:true,limit,around});
     if(seq===serial.current){receiveConversation(host,id,result);setFailure('')}
-  },[host,id,limit]);
+  },[host,id,limit,around]);
   useEffect(()=>{
     if(!tab.created)return;
     const load=()=>void refresh().catch(e=>setFailure(e.message));
@@ -100,6 +102,7 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,on
     if(promote)controls.promoted(id);
   }
   function action(kind:string,message:Message){
+    if(kind==='history-source')return controls.openSource(kind,message);
     if(kind==='peer'){
       if(message.meta?.peer_id===owner.id)onMain();
       else error('该聊天已移出当前工作区。');
@@ -109,8 +112,15 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,on
     if(kind==='tool'&&review)onReview(review);
     else if(kind==='tool'||kind==='agent')onTask(id,kind==='agent',message.tool_call_id,message.meta?.turn_id);
   }
-  const feed=useRef<HTMLDivElement>(null),following=useRef(true);
-  useEffect(()=>{if(following.current&&feed.current)feed.current.scrollTop=feed.current.scrollHeight},[visible]);
+  const feed=useRef<HTMLDivElement>(null),following=useRef(true),focused=useRef<HistoryBack|null>(null);
+  useEffect(()=>{
+    if (around) {
+      if(focused.current===back)return;
+      const hit=visible.flatMap(group=>group.messages).find(m=>m.id===around || m.meta?.ui_source_message_id===around);
+      const row=hit && feed.current?.querySelector('#message-'+CSS.escape(hit.id));
+      if(row){row.scrollIntoView({block:'center'});focused.current=back;}
+    } else if(following.current&&feed.current)feed.current.scrollTop=feed.current.scrollHeight;
+  },[visible,around,back]);
   return <section className="side-chat" aria-label="侧边聊天">
     {tab.created&&<header className="side-chat-bar">{rename===null?<strong>{tab.title}</strong>:<form onSubmit={e=>{e.preventDefault();void perform(async()=>{const title=rename.trim();await call('conversation.rename',{conversation_id:id,title});patch({title});setRename(null)})}}>
       <input autoFocus aria-label="侧边聊天名称" value={rename} onChange={e=>setRename(e.target.value)} onBlur={()=>setRename(null)}
@@ -134,6 +144,7 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,on
       {watch.error&&<span className="error-text" role="alert">{watch.error} 可重新发送检查要求。</span>}
     </div>}
     <div ref={feed} className="side-feed" onScroll={()=>{const el=feed.current!;following.current=el.scrollHeight-el.clientHeight-el.scrollTop<50}}>
+      {around && <button className="text-link" onClick={()=>{following.current=true;setBack(value=>value&&{...value,side:undefined});}}>回到最新</button>}
       {snapshot&&<details className="side-origin"><summary>{snapshot.title} · 第 {snapshot.turn} 轮</summary><small>{new Date(snapshot.captured_at*1000).toLocaleString()} · {snapshot.count} 条消息</small><p>{snapshot.excerpt}</p></details>}
       {current?.has_more&&Number(current.ledger_start)>(snapshot?.count||0)&&<button onClick={()=>setLimit(n=>n+80)}>载入较早消息</button>}
       {!visible.length&&!tab.created&&<MessageSquare className="side-empty" size={22}/>}

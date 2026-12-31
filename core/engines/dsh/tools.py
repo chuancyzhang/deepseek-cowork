@@ -42,6 +42,9 @@ class CoworkTools:
                 if media:
                     self.lease = media.bind_run()
                 self._manager.browser_run_context = w.run_context
+                from core.long_context import desktop_history_enabled, register_history_tools
+                if desktop_history_enabled(w.run_context):
+                    register_history_tools(self._manager)
             return self._manager
 
     def search(self, query):
@@ -89,6 +92,8 @@ class CoworkTools:
         identity = "dsh-" + request["key"]
         policy = w._tool_execution_policy(name, params)
         context = w._tool_context(name, params, call, identity, policy, w.messages, w.provider)
+        if request.get("isSubagent"):
+            context["is_subagent"] = True
         def invoke():
             with bind_authorization(w.execution_authorization):
                 return w._call_run_tool(name, params, context)

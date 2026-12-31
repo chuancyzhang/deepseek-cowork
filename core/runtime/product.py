@@ -14,6 +14,7 @@ from core.clarify_mode import (
 from core.capabilities.tool_tasks import ToolEventSignal
 from core.engines.base import EngineWorker
 from core.llm.factory import LLMFactory
+from core.long_context import HISTORY_TOOL_NAMES
 
 
 class ProductWorker(EngineWorker):
@@ -168,7 +169,7 @@ class ProductWorker(EngineWorker):
         if name == "wait_tool":
             return {"read_only": not (isinstance(args, dict) and args.get("terminate") is True),
                     "destructive": False, "idempotent": True, "safe_retry": False}
-        if self.bootstrap.active:
+        if self.bootstrap.active and name not in HISTORY_TOOL_NAMES:
             return {"read_only": False, "destructive": True, "idempotent": False, "safe_retry": False}
         getter = getattr(self.skill_manager, "get_tool_record", None)
         record = getter(name) if callable(getter) else None
@@ -214,7 +215,7 @@ class ProductWorker(EngineWorker):
         invoker = context.get("_frozen_tool_invoker")
         if invoker is not None:
             return invoker(name, args, context)
-        if self.bootstrap.active:
+        if self.bootstrap.active and name not in HISTORY_TOOL_NAMES:
             return invoke(
                 name, args, self.bootstrap.call_tool, context,
                 lambda: self.bootstrap.call_tool(name, args, {**context, "abort_check": lambda: self.is_stopped}),

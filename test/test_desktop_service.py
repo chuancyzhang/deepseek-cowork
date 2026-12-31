@@ -41,6 +41,20 @@ class Provider(BaseHTTPRequestHandler):
             last = next((m for m in reversed(messages) if m["role"] in ("user", "tool")
                          and not str(m.get("content")).startswith("[运行")), {})
             content = str(last.get("content") or "")
+            if any(m.get("content") == "RECALL-CHAT" for m in messages):
+                results = [m for m in messages if m["role"] == "tool"]
+                if len(results) < 2:
+                    name, args = "history_search", {"query": "蓝色纸船", "scope": "all"}
+                    if results:
+                        hit = json.loads(results[0]["content"])["matches"][0]
+                        name, args = "history_read", {"conversation_id": hit["conversation_id"], "message_id": hit["id"]}
+                    tool = dict(index=0, id=uuid.uuid4().hex, type="function",
+                                function=dict(name=name, arguments=json.dumps(args)))
+                    for delta, reason in (({"tool_calls": [tool]}, None), ({}, "tool_calls")):
+                        chunk = {"id": "fixture", "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
+                        self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+                    self.wfile.write(b'data: [DONE]\n\n')
+                    return
             if last.get("role") == "user" and (content.startswith("COMM:") or "type=reply，reply_to=" in content):
                 if "type=reply，reply_to=" in content and "DELAY-REPLY" in content:
                     self.release_task.wait(30)
@@ -1187,6 +1201,30 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.client.call("conversation.stop", conversation_id=cid, run_id=params["request_id"])
         with self.assertRaises(RuntimeError):
             self.client.call("settings.context", target_tokens=999999)
+
+    def test_worker_reads_another_chat_without_switching_or_mutating_it(self):
+        c = self.client
+        source = c.call("conversation.create")["id"]
+        original = self.submit(source, "蓝色纸船项目改到周四")
+        saved = c.wait_run(source)["messages"]
+        c.call("conversation.rename", conversation_id=source, title="例会决定")
+        for target in (0, 300000):
+            c.call("settings.context", target_tokens=target)
+            cid = c.call("conversation.create")["id"]
+            start = len(Provider.requests)
+            self.submit(cid, "RECALL-CHAT")
+            result = c.wait_run(cid)
+            self.assertEqual(result["run"]["status"], "completed", result["run"])
+            tools = {t["function"]["name"] for t in Provider.requests[start]["tools"]}
+            self.assertTrue({"history_read", "history_search"} <= tools)
+            rows = [m["result_obj"] for m in result["messages"] if m["role"] == "tool"]
+            self.assertEqual(rows[-1]["content"], original["text"])
+            ref = rows[-1]["history_source"]
+            self.assertEqual((ref["title"], ref["message_id"]), ("例会决定", original["message_id"]))
+            c.call("conversation.location", conversation_id=source, history_source=ref)
+            with self.assertRaisesRegex(RuntimeError, "修改"):
+                c.call("conversation.location", conversation_id=source, history_source={**ref, "digest": "changed"})
+            self.assertEqual(c.call("conversation.get", conversation_id=source, display_window=True)["messages"], saved)
 
     def test_truncated_checkpoint_retries_then_ends_the_run_with_history_and_file(self):
         selected = self.client.call("settings.get")

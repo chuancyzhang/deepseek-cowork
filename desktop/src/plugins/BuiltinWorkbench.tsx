@@ -6,7 +6,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useMe
 import HomeWorkspace from '../HomeWorkspace';
 import {SlidersHorizontal, ArrowLeft, ChartColumn, ChevronDown, Copy, ExternalLink, FileDiff, Folder, History, LoaderCircle, PanelRight, RefreshCw, Sparkles, X} from 'lucide-react';
 import type { Conversation, TurnFile } from '../types';
-import { contextRecoveryForRun, displayMessages, messageGroups, isActive, mergeEvents, messageText, runErrorSummary, EventSelection } from '../runtime';
+import { contextRecoveryForRun, displayMessages, messageGroups, isActive, mergeEvents, messageText, runErrorSummary, EventSelection, type HistoryBack } from '../runtime';
 import {useTurnPresentation} from '../useTurnPresentation';
 import {parallelSubcallProgress} from '../parallelTools';
 import PluginSlot from './PluginSlot';
@@ -78,6 +78,7 @@ export default function BuiltinWorkbench({embedded=false}:{embedded?:boolean}) {
   const [taskOverlay] = useHostField<unknown>('reusableTask:dialog', null);
   const [taskTransfer] = useHostField<unknown>('task:transfer', null);
   const [historyOrigin] = useHostField('history:origin', '');
+  const [historyBack,setHistoryBack] = useHostField<HistoryBack|null>('history:back',null);
   const [showHistory, setShowHistory] = useState(false);
   type DirectoryPage = {items:{id:string;text:string}[];before:number|null};
   const [directory,setDirectory]=useState<DirectoryPage>({items:[],before:null});
@@ -353,6 +354,13 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
       {route === 'chat' && current && historyOrigin === current.id && <button className="back-link" onClick={() => {
         host.set('management:tab:favorites','schedule_history');void goRoute('favorites');
       }}><ArrowLeft size={16}/>返回运行记录</button>}
+      {route === 'chat' && current && historyBack?.to === current.id && <button className="back-link" onClick={()=>{
+        if (historyBack.from===current.id) {
+          setHistoryBack(null);
+          setWorkspaceExpanded(false);
+          void jumpHistory(historyBack.message);
+        } else void switchConversation(historyBack.from);
+      }}><ArrowLeft size={16}/>返回原聊天</button>}
       {route === 'chat' ? rename ? <input autoFocus value={title} onChange={e => setTitle(e.target.value)} onBlur={() => setRename(false)} onKeyDown={async e => { if (e.key === 'Escape') setRename(false); if (e.key === 'Enter' && current) { await call('conversation.rename', { conversation_id: current.id, title }); setCurrent({ ...current, title }); await refreshList(); setRename(false); } }}/> : <button className="title-button" title="点击修改标题" onClick={() => { if (current) { setTitle(current.title); setRename(true); } }}>{current?.has_messages || current?.messages?.length ? current.title : ''}</button> : <h1 className="sr-only">{managementNames[route] || '插件与工作台'}</h1>}
       {route === 'chat' && current?.meta.sidebar_visibility === 'schedule_only' && <button className="secondary" onClick={() => {
         void call('conversation.promote_sidebar', {conversation_id:current.id}).catch(reason => error(reason.message));
@@ -506,7 +514,7 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
         </div>
         </section>
         {workspaceOpen && current && <div className="workspace-divider" role="separator" tabIndex={0} aria-label="调整工作区宽度" aria-orientation="vertical" aria-valuemin={25} aria-valuemax={100} aria-valuenow={workspaceExpanded ? 100 : workspaceView.width || 46} onPointerDown={event => {event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);}} onPointerMove={event => {if (event.currentTarget.hasPointerCapture(event.pointerId)) resizeWorkspace(event.clientX);}} onPointerUp={event => event.currentTarget.releasePointerCapture(event.pointerId)} onKeyDown={event => {if (['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) {event.preventDefault(); if (event.key === 'End') setWorkspaceExpanded(true); else {setWorkspaceExpanded(false); changeWorkspace({width: event.key === 'Home' ? 46 : Math.max(25, Math.min(95, (workspaceExpanded ? 100 : workspaceView.width || 46) + (event.key === 'ArrowLeft' ? 5 : -5)))});}}}}/>}
-        {workspaceOpen && current && <PluginSlot kind="panel" target="workspace" scope={{conversationId:current.id}}><Workspace sideControls={{focusMain:()=>composer.current?.focus(),drafts,send,stop:stopRun,sources:conversations,promoted:id=>setNotice({text:'已移入左侧栏',conversationId:id})}} key={current.id} conversation={current} value={workspaceView} change={value => {if (selectedId.current === current.id) changeWorkspace(value);}} expanded={workspaceExpanded} expand={() => setWorkspaceExpanded(!workspaceExpanded)} close={closeWorkspace} obscured={Boolean(homeEditor || taskOverlay || taskTransfer || projectDialog || projectMenuOpen || showHistory || ask || historyEdit || teamPicker || showSkills || pluginPreview || themePreview || creationOpen && creationTab!=='design')} dark={theme === 'dark'} editors={editors} fileTree={fileTree} preserve={saveView} openReview={openReview} registerEditorFlush={registerEditorFlush} selectFile={activateFile} openFile={openFile} closeFile={closeEditor} refreshFiles={refreshFiles} createDocument={createDocument}
+        {workspaceOpen && current && <PluginSlot kind="panel" target="workspace" scope={{conversationId:current.id}}><Workspace sideControls={{openSource:onMessageAction,focusMain:()=>composer.current?.focus(),drafts,send,stop:stopRun,sources:conversations,promoted:id=>setNotice({text:'已移入左侧栏',conversationId:id})}} key={current.id} conversation={current} value={workspaceView} change={value => {if (selectedId.current === current.id) changeWorkspace(value);}} expanded={workspaceExpanded} expand={() => setWorkspaceExpanded(!workspaceExpanded)} close={closeWorkspace} obscured={Boolean(homeEditor || taskOverlay || taskTransfer || projectDialog || projectMenuOpen || showHistory || ask || historyEdit || teamPicker || showSkills || pluginPreview || themePreview || creationOpen && creationTab!=='design')} dark={theme === 'dark'} editors={editors} fileTree={fileTree} preserve={saveView} openReview={openReview} registerEditorFlush={registerEditorFlush} selectFile={activateFile} openFile={openFile} closeFile={closeEditor} refreshFiles={refreshFiles} createDocument={createDocument}
           canViewChanges={Boolean(changes?.repository || workspaceChanges?.error)} openChanges={() => void openChanges()}
           videoTasks={videoCards(videoLayout.unplaced, true, true)}
           historyContent={workspaceView.fileHistory && <FileHistoryPanel cid={current.id} {...workspaceView.fileHistory}

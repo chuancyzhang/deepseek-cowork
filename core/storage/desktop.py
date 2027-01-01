@@ -255,8 +255,10 @@ class DesktopStore:
                 undo.update(expected_hash=canonical_ledger_messages_hash(retained + [message]), expected_revision=meta["history_save_revision"])
             run = {"id": run_id, "conversation_id": conversation_id, "message_id": message_id, "fingerprint": fingerprint,
                    "status": "queued", "payload": raw, "created_at": now, "updated_at": now, "error": ""}
+            from core.chat_links import chat_text
+            title = chat_text(payload["display_text"], message["meta"].get("chat_links"))
             operation = {"kind": "submission", "run": run, "message": message, "position": position,
-                         "title": payload["display_text"][:32] or "附件任务", "retained": retained, "meta": meta,
+                         "title": title[:32] or "附件任务", "retained": retained, "meta": meta,
                          "undo": undo, "draft_revision": payload.get("draft_revision"), "model_id": payload.get("model_id")}
             if journal:
                 journal.stage(operation)
@@ -483,8 +485,10 @@ class DesktopStore:
                                         timeline_events=timeline)
 
     def questions(self, cid, before=None):
+        from core.chat_links import chat_text
         with self.storage._connect() as db:
-            rows = db.execute("""SELECT id, position, substr(coalesce(json_extract(meta,'$.display_content'),content,''),1,160)
+            rows = db.execute("""SELECT id, position, substr(coalesce(json_extract(meta,'$.display_content'),content,''),1,220),
+                    json_extract(meta,'$.chat_links')
                 FROM messages WHERE conversation_id=? AND role='user' AND position<?
                 AND NOT coalesce(json_extract(meta,'$.hidden'),0) AND NOT coalesce(json_extract(meta,'$.ui_hidden'),0)
                 AND NOT coalesce(json_extract(meta,'$.context_hidden'),0) AND NOT coalesce(json_extract(meta,'$.same_turn_guidance'),0)
@@ -492,7 +496,8 @@ class DesktopStore:
                 AND coalesce(json_extract(meta,'$.kind'),'') NOT IN
                     ('skill_context','skill_context_update','skill_state_update','runtime_context','user_guidance','peer_message')
                 ORDER BY position DESC LIMIT 81""", (cid, int(before) if before is not None else 2**63-1)).fetchall()
-        return {"items":[{"id":r[0],"text":r[2]} for r in rows[:80]], "before":rows[79][1] if len(rows)>80 else None}
+        return {"items":[{"id":r[0],"text":chat_text(r[2],json.loads(r[3]) if r[3] else None)[:160]}
+                         for r in rows[:80]], "before":rows[79][1] if len(rows)>80 else None}
 
     def position_events(self, conversation_id, events, *, connection):
         """Read-only provenance from the same snapshot as the message window.

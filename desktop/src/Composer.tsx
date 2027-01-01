@@ -1,3 +1,4 @@
+import {chatLink, useChatInput, useChatTargets} from './ChatLinks';
 import {brandedModel} from './host/enterpriseIdentity';
 import {useEnterpriseAccount} from './host/EnterpriseAccount';
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
@@ -12,15 +13,44 @@ import ImageAttachments, {isImageAttachment} from './ImageAttachment';
 import {enterpriseExpertModel, enterpriseSource, useEnterpriseCapabilities, type EnterpriseCapabilityKind} from './enterpriseCapabilities';
 
 const call = <T = any,>(method: string, params?: any) => window.cowork.call<T>(method, params);
-export function CompactComposer({value,change,active,stopping,busy,disabled,submit,stop,attach,children}:{
+export function CompactComposer({value,change,active,stopping,busy,disabled,submit,stop,attach,children,cid,openChat}:{
+  cid?:string;openChat:(id:string)=>void;
   value:import('./drafts').Draft;change:(v:import('./drafts').Draft)=>void;active:boolean;stopping:boolean;busy:boolean;disabled:boolean;
   submit:()=>void;stop:()=>void;attach:()=>void;children:React.ReactNode;
 }){
   const canSend=!disabled&&!busy&&!stopping&&Boolean(value.text.trim()||value.attachments.length);
   const primaryStop=active&&!canSend;
+  const input=useRef<HTMLTextAreaElement>(null);
+  const linked=useChatInput(value.text,text=>change({...value,text}),input,openChat,cid);
+  const [mention,setMention]=useState<number|null>(null),[query,setQuery]=useState('');
+  const options=useChatTargets(mention!==null,cid);
+  const picker=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(mention===null)return;
+    const dismiss=(e:PointerEvent)=>{if(!picker.current?.contains(e.target as Node))setMention(null);};
+    document.addEventListener('pointerdown',dismiss);
+    return ()=>document.removeEventListener('pointerdown',dismiss);
+  },[mention]);
   return <div className="side-composer">{children}
     {value.attachments.map(a=><button className="context-chip" key={a.path} title={'移除 '+a.name} onClick={()=>change({...value,attachments:value.attachments.filter(item=>item.path!==a.path)})}>{a.name}<X size={12}/></button>)}
-    <textarea autoFocus aria-label="侧边聊天消息" placeholder="输入问题…" value={value.text} onChange={e=>change({...value,text:e.target.value})} onKeyDown={e=>handleComposerEnter(e,canSend?submit:undefined)}/>
+    {mention!==null&&<div className="side-mention" role="dialog" aria-label="选择聊天" ref={picker} onKeyDown={e=>{
+      if(e.key==='Escape'){e.stopPropagation();setMention(null);input.current?.focus();}
+    }}>
+      <input autoFocus aria-label="搜索聊天" placeholder="搜索聊天" value={query} onChange={e=>setQuery(e.target.value)}/>
+      {options.loading?'正在读取…':options.error||<div className="picker-list">
+        {options.items.filter(item=>[item.title,item.project].some(s=>s?.toLowerCase().includes(query.toLowerCase()))).map(item=>
+          <button key={item.id} className="picker-row" onClick={()=>{
+            input.current?.focus();linked.replace(mention,mention+1,chatLink(item.id)+' ');setMention(null);
+          }}><MessageSquare size={14}/><span>{item.title}{item.archived?' · 已归档':''}<small>{item.project}</small></span></button>)}
+        <small className="empty-chats">暂无匹配聊天</small>
+      </div>}
+    </div>}
+    <span className="chat-input"><textarea autoFocus ref={input} aria-label="侧边聊天消息" placeholder="输入问题，@ 提及聊天…" {...linked.field}
+      onChange={e=>{
+        const pos=linked.change(e);
+        if(e.target.value[e.target.selectionStart-1]==='@'){setMention(pos-1);setQuery('');}
+      }} onKeyDown={e=>handleComposerEnter(e,canSend?submit:undefined)}/>{linked.overlay}</span>
+    {linked.error&&<small className="error-text" role="alert">{linked.error}</small>}
     <div><button className="icon-button" title="添加附件" disabled={busy} onClick={attach}><Paperclip size={16}/></button>
       {active&&canSend&&<button className="text-link" onClick={stop}>停止当前回答</button>}
       <button className="send-button" title={primaryStop?(stopping?'正在停止':'停止当前回答'):active?'补充消息':'发送'}
@@ -29,6 +59,7 @@ export function CompactComposer({value,change,active,stopping,busy,disabled,subm
   </div>;
 }
 type Props = {
+  openChat:(id:string)=>void;
   useAction?: (id:string)=>Promise<void>;
   conversation: Conversation | null; conversations: Conversation[]; settings: Settings | null;
   text: string; setText: (value: string) => void; attachments: Attachment[]; setAttachments: (value: Attachment[]) => void;
@@ -68,6 +99,9 @@ export default function Composer(props: Props) {
   const [menu, setMenu] = useState<ComposerMenu | ''>(''), [section, setSection] = useState(''), [query, setQuery] = useState(''), [items, setItems] = useState<any[]>([]), [busy, setBusy] = useState(false), [failure, setFailure] = useState('');
   const [pending, setPending] = useState<{skills: string[]; expert: any; references: string[]; defaultModel?: string} | null>(null), [mentionStart, setMentionStart] = useState(-1), [dragging, setDragging] = useState(false);
   const [loading, setLoading] = useState(false);
+  const linked=useChatInput(text,setText,textarea,props.openChat,conversation?.id);
+  const selectingLinks=menu==='mention'&&section==='conversations';
+  const chatOptions=useChatTargets(selectingLinks,conversation?.id);
   const [expanded, setExpanded] = useState<string[]>([]);
   const root = useRef<HTMLDivElement>(null), latest = useRef(props); latest.current = props;
   const modelTrigger = useRef<HTMLButtonElement>(null), menuPanel = useRef<HTMLDivElement>(null);
@@ -299,12 +333,11 @@ export default function Composer(props: Props) {
       try {
         const value = await call<string>('variables.text', {id: item.id});
         if (latest.current.conversation?.id !== conversation?.id || field !== textarea.current || !field.isConnected) return;
-        if (latest.current.text !== text || field.value !== text) throw Error('草稿已更新，请重新选择文本。');
+        if (latest.current.text !== text || field.value !== linked.field.value) throw Error('草稿已更新，请重新选择文本。');
         close(); field.focus(); field.setSelectionRange(start, end);
         // Chromium keeps insertText in its native undo stack.
         if (!document.execCommand('insertText', false, value)) {
-          setText(text.slice(0, start) + value + text.slice(end));
-          requestAnimationFrame(() => field.setSelectionRange(start + value.length, start + value.length));
+          linked.replace(linked.rawAt(start),linked.rawAt(end,true),value);
         }
       } catch (reason) {setFailure((reason as Error).message);} finally {setBusy(false);}
     }
@@ -313,11 +346,18 @@ export default function Composer(props: Props) {
     if (!pending) return;
     setBusy(true);
     try {
-      const cid = await props.ensureConversation(), nextRefs = refs.filter(ref => pending.references.includes(ref.session_id));
-      for (const source of pending.references.filter(id => !nextRefs.some(ref => ref.session_id === id))) nextRefs.push(await call('conversation.reference', {conversation_id: cid, source_id: source}));
-      await props.preferences({conversation_agent: pending.expert, selected_skill_names: pending.skills, conversation_refs: nextRefs,
-        ...(pending.defaultModel ? {selected_model_id: pending.defaultModel} : {})}, cid);
-      if (mentionStart >= 0 && latest.current.conversation?.id === cid) setText(text.slice(0, mentionStart) + text.slice(textarea.current?.selectionStart || mentionStart + 1));
+      if(pending.defaultModel || pending.expert?.id!==prefs.conversation_agent?.id ||
+         pending.skills.join('\n')!==skills.join('\n')){
+        const cid=await props.ensureConversation();
+        await props.preferences({conversation_agent:pending.expert,selected_skill_names:pending.skills,
+          ...(pending.defaultModel?{selected_model_id:pending.defaultModel}:{})},cid);
+        if(latest.current.conversation?.id!==cid)return;
+      }
+      if(mentionStart>=0 && latest.current.text===text && text[mentionStart]==='@'){
+        const links=pending.references.map(chatLink).join(' ');
+        textarea.current?.focus();
+        linked.replace(mentionStart,mentionStart+1,links?links+' ':'');
+      }
       close(); textarea.current?.focus();
     } catch (failure) { setFailure((failure as Error).message); } finally { setBusy(false); }
   }
@@ -336,7 +376,7 @@ export default function Composer(props: Props) {
     const draft = props.drafts.get(cid).value;
     props.drafts.change(cid, {...draft, attachments: [...draft.attachments, ...added.filter(item => !draft.attachments.some(old => old.path === item.path))]});
   }
-  const personal = section === 'conversations' ? conversations.filter(item => item.id !== conversation?.id && !item.meta.archived && item.has_messages)
+  const personal = section === 'conversations' ? selectingLinks ? chatOptions.items : conversations.filter(item => item.id !== conversation?.id && !item.meta.archived && item.has_messages)
     : section === 'experts' ? [{id: '', name: '默认助手', description: ''}, ...items.filter(item => item.enabled !== false)]
     : section === 'variables' ? items.filter(item => item.kind === 'text') : items.filter(item => item.source_kind !== 'core_builtin' && (item.enabled !== false && !item.connectable || menu==='add' && item.connectable));
   const list = [...personal, ...enterpriseItems.filter(item => (item.kind === enterpriseKind || section === 'skills' && item.kind === 'mcp') && item.selection_key && item.enabled !== false).map(item => ({
@@ -344,7 +384,7 @@ export default function Composer(props: Props) {
     description: item.description, enterprise: item,
   }))];
   function selected(item: any) { return section === 'conversations' ? (pending?.references || refs.map(ref => ref.session_id)).includes(item.id) : section === 'experts' ? ((pending?.expert || prefs.conversation_agent)?.id || '') === item.id : (pending?.skills || skills).includes(item.name); }
-  const matching = list.filter(item => [item.name,item.display_name,item.title,item.description].some(part => String(part || '').toLocaleLowerCase().includes(query.toLocaleLowerCase())));
+  const matching = list.filter(item => [item.name,item.display_name,item.title,item.project,item.description].some(part => String(part || '').toLocaleLowerCase().includes(query.toLocaleLowerCase())));
   return <div ref={root} className={'composer-shell ' + (dragging ? 'dragging' : '')} onDragOver={event => {event.preventDefault(); setDragging(true);}} onDragLeave={event => {if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false);}} onDrop={event => {event.preventDefault(); setDragging(false); void importFiles([...event.dataTransfer.files]).catch(failure => error(failure.message));}} onKeyDown={event => {
     if (event.key !== 'Escape') return;
     event.stopPropagation();
@@ -370,19 +410,23 @@ export default function Composer(props: Props) {
         {attachments.filter(file => !isImageAttachment(file)).map(file => <DraftAttachmentChip key={file.path} file={file} cid={conversation?.id || ''} draft={{text, attachments}} input={textarea}
           change={value => props.drafts.change(conversation?.id || '', value)} open={props.openFile} disabled={sending} error={error} remove={() => setAttachments(attachments.filter(item => item.path !== file.path))}/>)}
       </div>}
-      <textarea ref={textarea} aria-label="消息输入" placeholder={active ? '补充要求，或留下下一步想法…' : props.creation ? '说说你的想法，或选中预览里的区域…' : props.home ? '描述任务…' : '描述任务，输入 @ 引用会话或选择专家'} value={text} onFocus={event => {event.currentTarget.dataset.cursorOwner = conversation?.id || ''; if (menu && menu !== 'mention') close();}} onPointerDown={() => {if (menu && menu !== 'mention') close();}} onChange={event => {
+      <span className="chat-input"><textarea ref={textarea} aria-label="消息输入" placeholder={active ? '补充要求，或留下下一步想法…' : props.creation ? '说说你的想法，或选中预览里的区域…' : props.home ? '描述任务…' : '描述任务，输入 @ 提及聊天或选择专家'} {...linked.field} onFocus={event => {event.currentTarget.dataset.cursorOwner = conversation?.id || ''; if (menu && menu !== 'mention') close();}} onPointerDown={() => {if (menu && menu !== 'mention') close();}} onChange={event => {
         if (menu && menu !== 'mention') close();
-        setText(event.target.value);
-        if (event.target.value[event.target.selectionStart - 1] === '@') { setMentionStart(event.target.selectionStart - 1); setPending({skills: [...skills], expert: prefs.conversation_agent || {}, references: refs.map(ref => ref.session_id)}); open('mention', 'experts'); }
+        const pos=linked.change(event);
+        if(event.target.value[event.target.selectionStart-1]==='@'){
+          setMentionStart(pos-1);setPending({skills:[...skills],expert:prefs.conversation_agent||{},references:[]});
+          open('mention',prefs.team_space_required||prefs.creation_session?'experts':'conversations');
+        }
       }} onKeyDown={event => handleComposerEnter(event, menu ? undefined : sendMessage)} onPaste={event => {
         const files = [...event.clipboardData.files];
         if (files.length) {event.preventDefault(); void importFiles(files).catch(failure => error(failure.message)); return;}
         const value = event.clipboardData.getData('text/plain');
         if (isLongPaste(value)) {
           event.preventDefault();
-          void importFiles(value, event.currentTarget.selectionStart, event.currentTarget.selectionEnd).catch(failure => error(failure.message));
+          void importFiles(value, linked.rawAt(event.currentTarget.selectionStart), linked.rawAt(event.currentTarget.selectionEnd,true)).catch(failure => error(failure.message));
         }
-      }}/>
+      }}/>{linked.overlay}</span>
+      {linked.error&&<small role="alert" className="error-text">{linked.error}</small>}
       <div className="composer-toolbar"><div className="composer-left">
         <button className="icon-button" title="添加上下文" aria-label="添加上下文" aria-expanded={menu === 'add'} onClick={() => menu === 'add' ? close() : open('add')}><Plus size={18}/></button>
         <button className="text-tool" title={settings?.god_mode ? '完全访问' : '请求批准'} onClick={() => menu === 'permission' ? close() : open('permission')}><ShieldCheck size={14}/><span>{settings?.god_mode ? '完全访问' : '请求批准'}</span></button>
@@ -402,20 +446,21 @@ export default function Composer(props: Props) {
     </details> : prefs.team_space_required ? <span title={prefs.workspace_dir}><Folder size={13}/> 项目工作目录</span> : <button title={prefs.workspace_dir || '聊天工作目录'} onClick={async () => {try {const path = await call<string | null>('dialog.workspace'); if (path) {const cid = await props.ensureConversation(); await call('conversation.workspace', {conversation_id: cid, path});}} catch (failure) {error((failure as Error).message);}}}><Folder size={13}/><span>工作目录 · {prefs.workspace_source === 'chat' || !prefs.workspace_dir ? '聊天工作目录' : prefs.workspace_dir.split(/[\\/]/).pop()}</span></button>}<span>Enter 发送 · Ctrl+Enter 换行</span></div>}
     {menu && <div key={menu} ref={menuPanel} className={'composer-menu ' + menu + '-menu'} role="dialog" aria-label={menu === 'model' ? '选择对话模型' : menu === 'permission' ? '执行权限' : '添加上下文'}>
       {['add','mention'].includes(menu) ? <>
-        <nav className="composer-menu-nav">{categories.filter(([id]) => menu !== 'mention' || ['experts','skills','conversations'].includes(id)).map(([id,label,Icon]) => <button key={id} className={section === id ? 'selected' : ''} onMouseEnter={() => {clearTimeout(hover.current); if (menu === 'add' && section !== id) hover.current = setTimeout(() => enterSection(id), 100);}} onMouseLeave={() => clearTimeout(hover.current)} onClick={() => enterSection(id)} onKeyDown={event => {if (event.key === 'ArrowRight') {event.preventDefault(); enterSection(id);}}}><Icon size={15}/><span>{label}</span><ChevronRight size={13}/></button>)}{menu === 'add' && <>{settings?.plugin_actions?.map(action=><button key={action.id} onClick={()=>{close();void props.useAction?.(action.id).catch(failure=>error(failure.message));}}><Play size={15}/>{action.label}{!action.configured&&<small>需配置</small>}</button>)}<hr/><button onClick={() => {close(); void props.browseLibrary().catch(failure => error(failure.message));}}><BookOpen size={15}/>浏览资料库</button><button onClick={() => {close(); void props.attach();}}><Paperclip size={15}/>添加文件</button>{active && (text.trim() || attachments.length > 0) && <button disabled={conversation?.run?.status === 'stopping'} onClick={() => {close(); void props.stop();}}><Square size={14}/>停止当前任务</button>}</>}</nav>
+        <nav className="composer-menu-nav">{categories.filter(([id]) => menu !== 'mention' || ['experts','skills'].includes(id) || id==='conversations'&&!prefs.team_space_required&&!prefs.creation_session).map(([id,label,Icon]) => <button key={id} className={section === id ? 'selected' : ''} onMouseEnter={() => {clearTimeout(hover.current); if (menu === 'add' && section !== id) hover.current = setTimeout(() => enterSection(id), 100);}} onMouseLeave={() => clearTimeout(hover.current)} onClick={() => enterSection(id)} onKeyDown={event => {if (event.key === 'ArrowRight') {event.preventDefault(); enterSection(id);}}}><Icon size={15}/><span>{label}</span><ChevronRight size={13}/></button>)}{menu === 'add' && <>{settings?.plugin_actions?.map(action=><button key={action.id} onClick={()=>{close();void props.useAction?.(action.id).catch(failure=>error(failure.message));}}><Play size={15}/>{action.label}{!action.configured&&<small>需配置</small>}</button>)}<hr/><button onClick={() => {close(); void props.browseLibrary().catch(failure => error(failure.message));}}><BookOpen size={15}/>浏览资料库</button><button onClick={() => {close(); void props.attach();}}><Paperclip size={15}/>添加文件</button>{active && (text.trim() || attachments.length > 0) && <button disabled={conversation?.run?.status === 'stopping'} onClick={() => {close(); void props.stop();}}><Square size={14}/>停止当前任务</button>}</>}</nav>
         {section && <section className="composer-submenu"><div className="submenu-heading"><button className="icon-button submenu-back" title="返回" onClick={() => setSection('')}><ArrowLeft size={14}/></button><strong>{categories.find(([id]) => id === section)?.[1]}</strong></div>
           {section === 'mode' ? <div className="picker-list">
             {modes.map(item => <button className="picker-row" disabled={busy || item.scope==='run' && active && !props.creation || props.creation && item.mode==='grilling'} key={item.mode} onClick={async()=>{setBusy(true);try {if(item.mode==='creation'){await props.enterCreation?.();close();}else if(props.creation){await props.exitCreation?.();close();}else await applyPreference({mode:item.mode,grill_execution_confirmed:false},true);}catch(reason){setFailure((reason as Error).message);}finally{setBusy(false);}}}>{item.mode==='grilling'?<MessageCircleQuestion size={16}/>:item.mode==='creation'?<Puzzle size={16}/>:<Play size={16}/>}<span>{item.name}<small>{props.creation&&item.mode==='grilling'?'退出创造后可选择拷问模式':item.description}</small></span>{(props.creation?'creation':prefs.mode||'execution')===item.mode&&<Check size={14}/>}</button>)}
             <button className="picker-row" onClick={()=>{close();void props.route('plugins');}}>管理模式插件<ChevronRight size={14}/></button>
           </div> : <>
-            <label className="picker-search"><Search size={14}/><input aria-label="搜索上下文" placeholder="搜索" value={query} onChange={event => setQuery(event.target.value)}/></label>
-            {loading ? <div className="picker-empty"><LoaderCircle size={16} className="spin"/>正在读取…</div> : <div className="picker-list">{matching.map(item => {
+            <label className="picker-search"><Search size={14}/><input autoFocus={selectingLinks} aria-label="搜索上下文" placeholder="搜索" value={query} onChange={event => setQuery(event.target.value)}/></label>
+            {selectingLinks && chatOptions.error&&<p role="alert" className="error-text">{chatOptions.error}</p>}
+            {loading || selectingLinks && chatOptions.loading ? <div className="picker-empty"><LoaderCircle size={16} className="spin"/>正在读取…</div> : <div className="picker-list">{matching.map(item => {
               const key = section + ':' + (item.id || item.name), isExpanded = expanded.includes(key), selectable = section !== 'variables'&&!item.connectable;
               const label = item.display_name || item.title || item.name, description = String(item.description || '');
               return <div className={'context-option ' + (selected(item) ? 'checked' : '')} key={key}>
                 <button className="picker-row" aria-pressed={selectable ? selected(item) : undefined} disabled={busy || item.enterprise?.available === false} onClick={() => void select(item)}>
                   {selectable && <span className={'context-check ' + (section === 'experts' ? 'single' : '')}>{selected(item) && <Check size={12}/>}</span>}
-                  <span>{label}{item.connectable&&<small>连接并启用</small>}{item.enterprise && <small>{enterpriseSource(packageBrandName ?? enterprise.catalog?.platform_name, item.enterprise)}{item.enterprise.available === false && (' · ' + (item.enterprise.reason || '不可用'))}</small>}</span>
+                  <span>{label}{selectingLinks&&<small>{item.project || (item.owner?'侧边聊天':'独立聊天')}{item.archived?' · 已归档':''}</small>}{item.connectable&&<small>连接并启用</small>}{item.enterprise && <small>{enterpriseSource(packageBrandName ?? enterprise.catalog?.platform_name, item.enterprise)}{item.enterprise.available === false && (' · ' + (item.enterprise.reason || '不可用'))}</small>}</span>
                 </button>
                 {description && <div className="context-description"><p className={isExpanded ? 'expanded' : ''}>{description}</p><button aria-expanded={isExpanded} aria-label={(isExpanded ? '收起' : '展开') + label + '说明'} onClick={() => setExpanded(previous => isExpanded ? previous.filter(id => id !== key) : [...previous, key])}>{isExpanded ? '收起说明' : '展开说明'}</button></div>}
               </div>;

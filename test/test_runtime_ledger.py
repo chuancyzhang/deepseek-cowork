@@ -337,6 +337,36 @@ class RuntimeLedgerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "标识"):
             state.steer_session("chat", "run", {**guidance, "content": "不同内容"})
 
+    def test_peer_reply_during_finalize_uses_completed_turn_once(self):
+        from core.conversation_communication import ConversationCommunication
+        self.open()
+        self.submit()
+        state = self.coordinator()
+        messages = state.prepare_stream("chat", "run", "run", "desktop:test", "保留输入", "user", None)
+        state.set_active_worker("chat", Mock(), "run", "run", "desktop:test")
+        service = Mock(state=state, storage=self.storage, store=self.store, lock=threading.RLock())
+        service.conversations.record.return_value = {"title": "核对"}
+        communication = ConversationCommunication(service)
+        entering = threading.Event()
+        lock = state.session_command_lock("chat")
+        def command_lock(cid):
+            self.assertEqual(cid, "chat")
+            entering.set()
+            return lock
+        # A reply starts while the recipient is committing its final answer.
+        # Force this ordering without sleeping or relying on model latency.
+        with patch.object(state, "session_command_lock", command_lock), ThreadPoolExecutor(max_workers=1) as pool:
+            with lock:
+                reply = pool.submit(communication._deliver, "peer", "other", {"id": "chat"}, "reply",
+                                    "reply", "已确认", question={"source_run": "run"}, reply_to="question")
+                self.assertTrue(entering.wait(5))
+                state.finalize("chat", "run", "run", messages, {"content": "回答", "message_id": "answer"})
+            self.assertEqual(reply.result(timeout=5)["delivery"], "delivered")
+        dispatch = service.conversation_runtime.dispatch
+        dispatch.assert_called_once()
+        self.assertEqual(dispatch.call_args.args[0], "conversation.send")
+        self.assertEqual(dispatch.call_args.args[1]["message_id"], "reply")
+
     def test_guidance_at_worker_end_stays_saved_with_explicit_delivery_result(self):
         self.open()
         state = self.coordinator()

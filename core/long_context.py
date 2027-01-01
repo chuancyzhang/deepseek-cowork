@@ -261,9 +261,13 @@ def _history_access(context, *, cross_chat=False):
     return context["chat_storage"], context["conversation_id"], prompt_scope(run.get("enterprise_capabilities"))
 
 
-def history_search(query="", cursor=0, limit=10, scope=None, project="", start_date=None, end_date=None, _context=None):
+def history_search(query="", cursor=0, limit=10, scope=None, project="", start_date=None, end_date=None, _context=None,
+                   conversation_id=""):
     context = _context or {}
-    scope = scope or ("current" if query else "all")
+    if conversation_id:
+        from .chat_links import chat_id
+        conversation_id = chat_id(conversation_id)
+    scope = "all" if conversation_id else scope or ("current" if query else "all")
     access = _history_access(context, cross_chat=scope != "current" or bool(project))
     if not access:
         return {"status": "denied", "error": "当前任务无法查询此范围的聊天。"}
@@ -277,9 +281,13 @@ def history_search(query="", cursor=0, limit=10, scope=None, project="", start_d
         return storage.context_history_search(current, query, cursor, limit, enterprise_prompt_scope=enterprise,
                                               exclude_id=question or "")
     config = context.get("config_manager")
-    return storage.search_chat_history(current, query, scope="all" if project else scope, project=project,
+    result = storage.search_chat_history(current, query, scope="all" if project else scope, project=project,
+        conversation_id=conversation_id,
         projects=config.get_projects() if config else (), start_date=start_date, end_date=end_date,
         cursor=cursor, limit=limit, cancel_check=context.get("abort_check"), exclude_id=question or "")
+    if "chat_candidates" in context and (query or conversation_id):
+        context["chat_candidates"].update(item["conversation_id"] for item in result["matches"])
+    return result
 
 
 def history_read(message_id, offset=0, length=6000, conversation_id="", radius=2, _context=None):
@@ -289,7 +297,8 @@ def history_read(message_id, offset=0, length=6000, conversation_id="", radius=2
         return {"status": "denied", "error": "当前任务无法读取这条历史消息。"}
     storage, current, enterprise = access
     if conversation_id:
-        return storage.read_chat_history(current, conversation_id, message_id, offset, length, radius)
+        from .chat_links import chat_id
+        return storage.read_chat_history(current, chat_id(conversation_id), message_id, offset, length, radius)
     return storage.context_history_read(current, message_id, offset, length, enterprise_prompt_scope=enterprise,
         radius=None if (context.get("run_context") or {}).get("team_space") else radius)
 
@@ -297,11 +306,13 @@ def history_read(message_id, offset=0, length=6000, conversation_id="", radius=2
 def register_history_tools(skill_manager):
     specs = [
         ("history_search", history_search,
-         "搜索聊天历史。用户提到以前的讨论、决定或任务时主动查找，跨聊天用 scope=all，同项目用 scope=project。"
+         "搜索聊天历史。已知聊天（包括主聊天、链接）必须传 conversation_id 限定该聊天，空关键词按最近问答往前翻。"
+         "不要用最近聊天猜测左边或替代指定目标。需要寻找其他聊天时跨聊天用 scope=all，同项目用 scope=project。"
          "query 用空格分隔简短关键词，默认只查本聊天（含工具结果）。跨聊天时首词为必含主题，其他词帮助排序。"
          "不传参数浏览最近聊天。按项目名筛选用 project 参数，"
          "日期为本地 YYYY-MM-DD，含首尾。搜索片段仅供筛选，回答前须用 history_read 读原文和前后文，核实后续更改。",
-         {"query": {"type": "string"}, "scope": {"type": "string", "enum": ["current", "project", "all"]},
+         {"query": {"type": "string"}, "conversation_id": {"type": "string"},
+          "scope": {"type": "string", "enum": ["current", "project", "all"]},
           "project": {"type": "string", "description": "项目名称或部分名称，跨聊天搜索"},
           "start_date": {"type": "string"}, "end_date": {"type": "string"},
           "cursor": {"type": "integer"}, "limit": {"type": "integer"}}, []),

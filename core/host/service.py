@@ -221,6 +221,16 @@ class DesktopService:
             db.execute("BEGIN")
             window = self.store.message_window(conversation_id, before=before, after=after, around=around, run_id=run_id, restore_position=restore_position, limit=limit, connection=db, whole_turns=compact)
             rendered = self.store.project_window(db, conversation_id, window, record["meta"].get("ui_timeline_v1", []), compact)
+            prefix = "late_reply:" + conversation_id + ":"
+            anchors = {prefix + m["id"]: n for n, m in enumerate(rendered) if m.get("role") == "user" and m.get("id")}
+            if anchors:
+                rows = db.execute("SELECT key,value FROM desktop_view_state WHERE key IN (SELECT value FROM json_each(?))",
+                                  (json.dumps(list(anchors)),))
+                rendered = list(rendered)
+                for key, value in rows:
+                    msg = rendered[anchors[key]]
+                    rendered[anchors[key]] = {**msg, "meta": {**(msg.get("meta") or {}),
+                                             "late_replies": list(json.loads(value).values())}}
             visible_turns = dict.fromkeys((message.get("meta") or {}).get("turn_id") for message in window["messages"])
             events = []
             for rid in filter(None, visible_turns):

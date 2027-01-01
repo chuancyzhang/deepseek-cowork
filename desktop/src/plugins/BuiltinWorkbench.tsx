@@ -358,7 +358,7 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
         if (historyBack.from===current.id) {
           setHistoryBack(null);
           setWorkspaceExpanded(false);
-          void jumpHistory(historyBack.message);
+          if(historyBack.message)void jumpHistory(historyBack.message);
         } else void switchConversation(historyBack.from);
       }}><ArrowLeft size={16}/>返回原聊天</button>}
       {route === 'chat' ? rename ? <input autoFocus value={title} onChange={e => setTitle(e.target.value)} onBlur={() => setRename(false)} onKeyDown={async e => { if (e.key === 'Escape') setRename(false); if (e.key === 'Enter' && current) { await call('conversation.rename', { conversation_id: current.id, title }); setCurrent({ ...current, title }); await refreshList(); setRename(false); } }}/> : <button className="title-button" title="点击修改标题" onClick={() => { if (current) { setTitle(current.title); setRename(true); } }}>{current?.has_messages || current?.messages?.length ? current.title : ''}</button> : <h1 className="sr-only">{managementNames[route] || '插件与工作台'}</h1>}
@@ -495,7 +495,7 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
             saved={()=>{shareAnswer('');teams.refresh();setNotice({text:'已分享到「'+team.name+'」。',conversationId:current!.id});}}/></Suspense>}
 <DraftRecovery pending={drafts.needsRecovery(selectedId.current)} busy={sending} recover={retry => void recoverSend(retry)}/>
           {current?.meta.ppt_agent_mode && <p className="muted" role="status">PPT 助手已下线，历史与文件保留。后续消息将通过普通对话处理。</p>}
-          <Composer drafts={drafts} useAction={usePluginAction} modes={registry.inventory.modes} creation={creationOpen && Boolean(current?.meta.creation_session)} enterCreation={embedded&&apps.active?()=>apps.run(()=>apps.design(apps.active)):enterCreation} exitCreation={exitCreation} conversation={current} conversations={conversations} settings={settings} text={draft} setText={setDraft} attachments={attachments} setAttachments={setAttachments} skills={selectedSkills} active={active} sending={sending} textarea={composer} ensureConversation={ensureConversation} preferences={preferences} send={send} stop={stop} attach={attach} browseLibrary={browseLibrary} openFile={path => void openFile(path).catch(error)} route={async next => {if (next === 'settings') setSettingsTab('models'); await goRoute(next);}} error={error}
+          <Composer openChat={peer_id=>onMessageAction('peer',{id:'',role:'user',content:'',meta:{peer_id}})} drafts={drafts} useAction={usePluginAction} modes={registry.inventory.modes} creation={creationOpen && Boolean(current?.meta.creation_session)} enterCreation={embedded&&apps.active?()=>apps.run(()=>apps.design(apps.active)):enterCreation} exitCreation={exitCreation} conversation={current} conversations={conversations} settings={settings} text={draft} setText={setDraft} attachments={attachments} setAttachments={setAttachments} skills={selectedSkills} active={active} sending={sending} textarea={composer} ensureConversation={ensureConversation} preferences={preferences} send={send} stop={stop} attach={attach} browseLibrary={browseLibrary} openFile={path => void openFile(path).catch(error)} route={async next => {if (next === 'settings') setSettingsTab('models'); await goRoute(next);}} error={error}
             home={home}
             setupModel={() => host.set('setup:open', true)}
             selectModel={async id => {await preferences({selected_model_id: id}); setSettings(await call('settings.select_model', {model_id: id}));}}

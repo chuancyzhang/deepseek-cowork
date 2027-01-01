@@ -61,6 +61,18 @@ class TestContextStorage(ContextFixture):
         with self.storage._connect() as db:
             db.execute("INSERT INTO im_sessions(provider,im_user_id,conversation_id) VALUES ('test','1','im')")
         before = self.storage.get_messages("prior")
+        candidates = set()
+        exact = {**ctx, "chat_candidates": candidates}
+        page = history_search(conversation_id="cowork://chats/prior", limit=1, _context=exact)
+        rest = history_search(conversation_id="prior", cursor=page["next_cursor"], _context=exact)
+        self.assertEqual([m["id"] for m in page["matches"] + rest["matches"]], ["c", "b", "a"])
+        self.assertEqual(candidates, {"prior"})
+        self.assertEqual(history_search("不可公开", conversation_id="prior", _context=ctx)["matches"], [])
+        self.assertEqual([m["id"] for m in history_search("假期", conversation_id="prior", _context=ctx)["matches"]], ["b"])
+        for denied in ("private", "trash", "im", "missing"):
+            with self.assertRaisesRegex(ValueError, "不在可读取范围"):
+                history_search(conversation_id=denied, _context=exact)
+        self.assertEqual(candidates, {"prior"})
         matches = history_search("假期", scope="project", _context=ctx)["matches"]
         self.assertEqual([(m["id"], m["title"], m["project"]) for m in matches], [("b", "试运行安排", "月报")])
         self.assertIn("假期", matches[0]["excerpt"])

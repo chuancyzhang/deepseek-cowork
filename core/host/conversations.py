@@ -57,6 +57,7 @@ def _independent_chat(meta, cid, app_id, legacy_id):
 class ConversationActions:
     methods = frozenset({"project.list", "project.save", "project.edit", "project.folder", "project.archive", "project.restore", "conversation.search",
         "conversation.pin", "conversation.restore", "conversation.delete", "conversation.preferences", "conversation.export",
+        "conversation.links", "conversation.copy", "conversation.side_context",
         "conversation.reference", "conversation.branch", "conversation.side_open", "conversation.side_list", "conversation.location", "conversation.scope_list", "conversation.move_to_project", "history.prepare", "history.edit", "history.delete", "history.undo",
         "agent.list", "agent.get", "agent.send", "agent.stop", "agent.resume", "conversation.workspace", "task.inspect", "task.output", "task.context", "visualization.get", "visualization.state"})
 
@@ -217,6 +218,53 @@ class ConversationActions:
                 AND NOT COALESCE(json_extract(meta,'$.archived'),0) ORDER BY updated_at DESC""", (owner,))
             return [{"id": row["id"], "title": row["title"]} for row in rows]
 
+    def side_history(self, owner_id, source_id, params):
+        from core.conversation_actions import answer_boundary
+        from core.context_storage import _personal_chats
+        with self.storage._connect() as db:
+            chats = _personal_chats(db, [owner_id, source_id], linkable=owner_id != source_id)
+        if any(i not in chats or chats[i]["archived"] or chats[i]["owner"] for i in (owner_id, source_id)):
+            raise ValueError("请选择可用的个人主聊天。")
+        source = self.record(source_id)
+        if self.service.workspace(source_id) != self.service.workspace(owner_id):
+            raise ValueError("请选择同一工作区内可用的来源对话。")
+        history = self.storage.get_messages(source_id)
+        latest = self.store.latest_run(source_id)
+        answer = params.get("message_id")
+        if latest and latest["status"] != "completed" and (
+            not answer or latest["status"] in {"queued", "running", "stopping"}
+        ):
+            start = json.loads(latest["payload"]).get("message_id")
+            boundary = next((i for i, m in enumerate(history) if m["id"] == start), len(history))
+            history = history[:boundary]
+        answer = answer or next((m["id"] for m in reversed(history)
+            if m["role"] == "assistant" and m.get("content") and not m.get("tool_calls")), None)
+        if not answer:
+            raise ValueError("来源还没有完整回答。可清除来源，从空白上下文开始。")
+        end = answer_boundary(history, answer)
+        partial = bool(latest and latest["status"] in ("failed", "stopped", "interrupted") and
+                       any(m["id"] == latest["message_id"] for m in history[:end]))
+        return source, history[:end], answer, partial
+
+    def side_context(self, cid, params):
+        from core.chat_links import questions
+        if params.get("source_id"):
+            source, history, answer, partial = self.side_history(cid, params["source_id"], params)
+            info = {"message_id": answer, "title": source["title"], "partial": partial}
+        else:
+            meta = self.record(cid)["meta"]
+            info = meta.get("side_snapshot")
+            if not info or not meta.get("owner_conversation_id"):
+                raise ValueError("这个侧聊没有带入对话背景。")
+            history = self.storage.get_messages(cid)[:info["count"]]
+        turns = questions(history)
+        if "index" in params:
+            index = int(params["index"])
+            if not 0 <= index < len(turns):
+                raise ValueError("未找到指定轮次的记录。")
+            return turns[index]
+        return {**info, "turn": len(turns), "questions": [t["question"][:160] for t in turns]}
+
     def open_side(self, owner_id, params):
         from core.conversation_actions import clone_branch, retain_branch_text_history
         owner = self.record(owner_id)["meta"]
@@ -231,31 +279,13 @@ class ConversationActions:
         source_id = params.get("source_id")
         messages, meta = [], {}
         if source_id:
-            source = self.record(source_id)
-            source_meta = source["meta"]
-            if (source_meta.get("team_space_required") or source_meta.get("archived")
-                    or source_meta.get("owner_conversation_id")
-                    or self.service.workspace(source_id) != self.service.workspace(owner_id)):
-                raise ValueError("请选择同一工作区内可用的来源对话。")
-            history = self.storage.get_messages(source_id)
-            latest = self.store.latest_run(source_id)
-            answer = params.get("message_id")
-            if latest and latest["status"] != "completed" and (
-                not answer or latest["status"] in {"queued", "running", "stopping"}
-            ):
-                start = json.loads(latest["payload"]).get("message_id")
-                boundary = next((i for i, m in enumerate(history) if m["id"] == start), len(history))
-                history = history[:boundary]
-            answer = answer or next((m["id"] for m in reversed(history)
-                if m["role"] == "assistant" and m.get("content") and not m.get("tool_calls")), None)
-            if not answer:
-                raise ValueError("来源还没有完整回答。可清除来源，从空白上下文开始。")
-            messages, meta = clone_branch(history, source_meta, draft, source_id, source["title"], answer)
+            from core.chat_links import questions
+            source, history, answer, partial = self.side_history(owner_id, source_id, params)
+            messages, meta = clone_branch(history, source["meta"], draft, source_id, source["title"], answer)
             retain_branch_text_history(messages)
-            meta["side_snapshot"] = {"title": source["title"], "message_id": answer,
+            meta["side_snapshot"] = {"title": source["title"], "message_id": answer, "partial": partial,
                 "captured_at": int(time.time()), "count": len(messages), "excerpt": str(messages[-1].get("content") or "")[:400],
-                "turn": sum(m["role"] == "user" and not (m.get("meta") or {}).get("same_turn_guidance")
-                            and not (m.get("meta") or {}).get("communication") for m in messages)}
+                "turn": len(questions(messages))}
         for key in ("workspace_dir", "workspace_path", "workspace_roots", "workspace_source", "selected_model_id", "selected_skill_names"):
             if key in owner:
                 meta[key] = copy.deepcopy(owner[key])
@@ -481,9 +511,21 @@ class ConversationActions:
                 log.warning("app_chat_move_failed error=%s", type(exc).__name__)
                 raise
         cid = str(p.get("conversation_id") or "")
+        if method == "conversation.links":
+            from core.chat_links import chat_links
+            return chat_links(self.service, p)
+        if method == "conversation.copy":
+            from core.chat_links import chat_copy
+            return chat_copy(self.service, cid, p["kind"])
+        if method == "conversation.side_context":
+            return self.side_context(cid, p)
         if method == "conversation.side_list":
             return self.side_list(cid)
         if method == "conversation.location":
+            if p.get("chat_link"):
+                from core.chat_links import targets
+                if cid not in targets(self.storage, [cid]):
+                    raise ValueError("聊天已删除或不可访问。")
             source = p.get("history_source")
             if source:
                 # Check the exact text before leaving the user's current view.
@@ -491,8 +533,9 @@ class ConversationActions:
                 entry = self.storage.read_chat_history(cid, cid, source["message_id"], length=1, radius=0)
                 if entry["history_source"]["digest"] != source.get("digest"):
                     raise ValueError("引用的原消息已经修改，请重新查找。")
-            meta = self.record(cid)["meta"]
-            result = {"owner_conversation_id":meta.get("owner_conversation_id"), "archived":bool(meta.get("archived"))}
+            chat = self.record(cid)
+            meta = chat["meta"]
+            result = {"title":chat["title"], "owner_conversation_id":meta.get("owner_conversation_id"), "archived":bool(meta.get("archived"))}
             path = _project_path(meta)
             result.update(independent=bool(_workbench_chat(meta) and not path and meta.get("workspace_source") == "chat"),
                           workbench_app_id=meta.get("workbench_app_id"))
@@ -673,16 +716,19 @@ class ConversationActions:
                 files = (old.get("meta") or {}).get("user_added_files", [])
                 if not str(p.get("text") or "").strip() and not files:
                     raise ValueError("消息内容不能为空。")
-                old_meta = old.get("meta") or {}
+                old_meta = dict(old.get("meta") or {})
                 replacement = user_payload(p.get("text"), files, workspace=self.service.workspace(cid), supports_vision=not old_meta.get("multimedia_images"), media_images=bool(old_meta.get("multimedia_images")),
                     references=old_meta.get("conversation_refs", []), branch_file_map=record["meta"].get("branch_file_map"),
                     keep_audio_local=bool(old_meta.get("local_only_audio_files") or old_meta.get("transcription_only_audio_files")))
                 from core.enterprise_client import submission
+                from core.chat_links import attach_chat_context
+                old_meta.pop("chat_links", None)
+                attach_chat_context(self.service, record, replacement, str(p.get("text") or ""))
                 if old_meta.get("enterprise_submission"):
                     previous = old_meta["enterprise_submission"]
                     replacement.setdefault("meta", {})["enterprise_submission"] = submission({"enterprise": previous["identity"]}, str(p.get("text") or ""), previous=previous)
                 revised.append({**old, "id": uuid.uuid4().hex, "content": replacement["content"],
-                    "content_parts": replacement["content_parts"], "meta": {**(old.get("meta") or {}), **(replacement["meta"] or {}),
+                    "content_parts": replacement["content_parts"], "meta": {**old_meta, **(replacement["meta"] or {}),
                         "turn_id": uuid.uuid4().hex, "request_id": "", "edited_at": int(time.time())}})
             undo = uuid.uuid4().hex
             with self.service.state.runtime_journal.session_lock(cid):
@@ -1084,6 +1130,9 @@ class ConversationRuntime:
                 references=preferences.get("conversation_refs", []), branch_file_map=record["meta"].get("branch_file_map"))
             from core.enterprise_client import submission
             question = None if communication else submission(profile, text)
+            if not communication:
+                from core.chat_links import attach_chat_context
+                attach_chat_context(self.conversations.service, record, message, text)
             message_meta = {**(message.get("meta") or {})}
             if not communication:
                 from core.workbench_context import submission_snapshot
@@ -1180,6 +1229,10 @@ class ConversationRuntime:
                 workspace=self.workspace(cid), supports_vision=profile.get("supports_vision", False),
                 media_images=bool(accepted.get("multimedia_images")),
                 keep_audio_local=bool(preferences.get("keep_audio_local")))
+            if not communication:
+                from core.chat_links import attach_chat_context
+                if "cowork://chats/" in text or (self.storage.get_conversation_meta(cid) or {}).get("owner_conversation_id"):
+                    attach_chat_context(self.conversations.service, self.conversations.record(cid), built, text)
             message.update(content=built["content"], content_parts=built["content_parts"])
             message["meta"] = {**(message.get("meta") or {}), **(built.get("meta") or {}), "desktop_attachments": attachments}
             if team_refs:

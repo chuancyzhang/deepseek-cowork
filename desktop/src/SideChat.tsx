@@ -1,5 +1,6 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {ArrowUpRight,Eye,MessageSquare,X} from 'lucide-react';
+import {chatTitle,CopyChat} from './ChatLinks';
 import {CompactComposer} from './Composer';
 import MessageBubble,{AssistantTurn,RunStatus} from './MessageBubble';
 import {useTurnPresentation} from './useTurnPresentation';
@@ -14,6 +15,38 @@ import {updateSideTabs,type SideTab} from './sideChats';
 
 const call=<T,>(method:string,params:unknown)=>window.cowork.call<T>(method,params);
 export type SideControls={drafts:Drafts;send:(id:string,input?:Draft)=>Promise<void>;stop:(id:string,run:string)=>Promise<void>;promoted:(id:string)=>void;sources:Conversation[];focusMain:()=>void;openSource:(action:string,message:Message)=>void};
+
+type Background = {message_id:string;title:string;turn:number;questions:string[];partial?:boolean};
+type BackgroundTurn = {question:string;answers:{role:string;text:string}[]};
+
+function BackgroundQuestions({query,initial}: {query:Record<string,string>;initial?:Background}) {
+  const [rows,setRows]=useState(initial);
+  const [turn,setTurn]=useState<BackgroundTurn>();
+  const [index,select]=useState<number>();
+  const [error,fail]=useState('');
+  const [retry,reload]=useState(0);
+  useEffect(()=>{
+    let alive=true;
+    fail('');setTurn(undefined);
+    if(index!==undefined)void call<BackgroundTurn>('conversation.side_context',{...query,index})
+      .then(item=>{if(alive)setTurn(item)},reason=>{if(alive)fail(reason.message)});
+    else if(!rows)void call<Background>('conversation.side_context',query)
+      .then(info=>{if(alive)setRows(info)},reason=>{if(alive)fail(reason.message)});
+    return ()=>{alive=false};
+  },[index,retry]);
+  return <div className="side-questions">
+    {rows?.questions.map((q,i)=><div key={i}>
+      <button type="button" aria-expanded={i===index} onClick={()=>{setTurn(undefined);select(i===index?undefined:i)}}>
+        <span>{i+1}</span><span>{q}</span>
+      </button>
+      {index===i && turn && <div className="side-answer">{turn.question!==q&&<p>{turn.question}</p>}
+        {turn.answers.map((a,n)=><p key={n}>{a.role==='AI'?'':a.role+' · '}{a.text}</p>)}</div>}
+    </div>)}
+    {error?<div role="alert" className="error-text">{error} <button className="text-link" onClick={()=>reload(v=>v+1)}>重试</button></div>:
+      (!rows || index!==undefined&&!turn)&&<small role="status">正在读取…</small>}
+    <small>后续讨论各自独立。{rows?.partial?'最后一轮未完成，已带入保留的回答。':''}</small>
+  </div>;
+}
 
 export default function SideChat({owner,tab,controls,openFile,onTask,onReview,onMain,confirm,error}:{
   owner:Conversation;tab:SideTab;controls:SideControls;openFile:(path:string)=>Promise<void>;
@@ -63,9 +96,38 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,on
     return {visible:messageGroups(messages,questions),waitingFor};
   },[current,turnEvents,active,run?.id,projection]);
   const turns=useTurnPresentation(id,visible,turnEvents,run,waitingFor);
-  const sources=[owner,...controls.sources.filter(c=>c.id!==owner.id&&!c.meta.owner_conversation_id&&!c.meta.archived&&!c.meta.team_space_required&&c.meta.workspace_dir===owner.meta.workspace_dir)];
+  const sources=[owner,...controls.sources.filter(c=>c.id!==owner.id&&!c.meta.owner_conversation_id&&!c.meta.archived&&!c.meta.team_space_required&&!c.meta.creation_session&&c.meta.workspace_dir===owner.meta.workspace_dir)];
   const snapshot=current?.meta.side_snapshot;
   const watch=current?.supervision;
+  const [preview,setPreview]=useState<Background>();
+  const [previewFailure,setPreviewFailure]=useState('');
+  const [attempt,retry]=useState(0);
+  const [expanded,expand]=useState(false);
+  const [planning,plan]=useState(false);
+  const source=tab.created?undefined:tab.sourceId;
+  const ready=!!source && !!preview && preview.message_id===tab.answerId;
+  useEffect(()=>{
+    if(!source || ready)return;
+    let alive=true;
+    setPreviewFailure('');
+    void call<Background>('conversation.side_context',{conversation_id:owner.id,source_id:source,message_id:tab.answerId})
+      .then(value=>{
+        if(!alive)return;
+        if(!tab.answerId)patch({answerId:value.message_id});
+        setPreview(value);
+      },e=>{if(alive)setPreviewFailure(e.message)});
+    return ()=>{alive=false};
+  },[source,tab.answerId,attempt,ready]);
+  function changeSource(sourceId?:string){
+    setPreview(undefined);setPreviewFailure('');plan(false);patch({sourceId,answerId:undefined});
+  }
+  const fromOwner=snapshot && current?.meta.branch_origin?.session_id===owner.id;
+  const latest=owner.messages?.findLast(m=>m.role==='assistant' && m.content && !m.tool_calls?.length);
+  const updated=fromOwner && (isActive(owner.run?.status)||(!owner.has_newer&&latest&&latest.id!==snapshot.message_id));
+  function openChat(peer_id:string){
+    if(peer_id===owner.id)onMain();
+    else controls.openSource('peer',{id:'',role:'user',meta:{peer_id}});
+  }
   async function perform(task:()=>Promise<void>){
     if(host.get(host.sessionKey('sideBusy',id),false))return;
     host.set(host.sessionKey('sideBusy',id),true);setBusy(true);setFailure('');
@@ -78,7 +140,8 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,on
       if(receipt?.accepted){await refresh();setFailure('原消息已接收，编辑后的文字已保留。');return}
     }
     if(!tab.created){
-      const title=entry.value.text.trim().slice(0,24)||'侧边聊天';
+      const title=chatTitle(entry.value.text)||'侧边聊天';
+      if(source&&!ready)throw Error('请先核对带入的范围，或清除来源后从空白开始。');
       await call('conversation.side_open',{conversation_id:owner.id,draft_id:id,title,source_id:tab.sourceId,message_id:tab.answerId});
       patch({created:true,title});
       await refresh();
@@ -104,8 +167,7 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,on
   function action(kind:string,message:Message){
     if(kind==='history-source')return controls.openSource(kind,message);
     if(kind==='peer'){
-      if(message.meta?.peer_id===owner.id)onMain();
-      else error('该聊天已移出当前工作区。');
+      openChat(message.meta?.peer_id);
       return;
     }
     const review=reviewId(message.result_obj||message.content);
@@ -133,7 +195,8 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,on
       <div ref={menuRoot} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setMenu(false)}}
         onKeyDown={e=>{if(menu&&e.key==='Escape'){e.stopPropagation();setMenu(false);menuButton.current?.focus()}}}>
         <button ref={menuButton} aria-label="更多侧边聊天操作" aria-expanded={menu} onClick={()=>setMenu(!menu)}>⋯</button>
-        {menu&&<div className="side-menu"><button onClick={()=>{setMenu(false);setRename(tab.title)}}>重命名</button><button onClick={()=>{setMenu(false);void perform(()=>remove(false))}}>删除</button></div>}
+        {menu&&<div className="side-menu"><button onClick={()=>{setMenu(false);setRename(tab.title)}}>重命名</button><CopyChat id={id} close={()=>setMenu(false)} notify={error}/>
+          <button onClick={()=>{setMenu(false);void perform(()=>remove(false))}}>删除</button></div>}
       </div></header>}
     {watch&&<div className="side-watch">
       <Eye size={15} aria-hidden="true"/><span role="status" title={watch.focus}>{watch.error?'监督检查未完成':'正在监督主聊天'}</span>
@@ -145,7 +208,14 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,on
     </div>}
     <div ref={feed} className="side-feed" onScroll={()=>{const el=feed.current!;following.current=el.scrollHeight-el.clientHeight-el.scrollTop<50}}>
       {around && <button className="text-link" onClick={()=>{following.current=true;setBack(value=>value&&{...value,side:undefined});}}>回到最新</button>}
-      {snapshot&&<details className="side-origin"><summary>{snapshot.title} · 第 {snapshot.turn} 轮</summary><small>{new Date(snapshot.captured_at*1000).toLocaleString()} · {snapshot.count} 条消息</small><p>{snapshot.excerpt}</p></details>}
+      {snapshot&&<details className="side-origin" onToggle={e=>expand(e.currentTarget.open)}>
+        <summary>已带入《{snapshot.title}》前 {snapshot.turn} 轮对话{snapshot.partial?'（末轮未完成）':''} {expanded?'⌃':'⌄'}</summary>
+        {expanded&&<BackgroundQuestions query={{conversation_id:id}}/>}
+      </details>}
+      {tab.created && current && (!fromOwner || updated) && <div className="side-owner">
+        {updated?'主聊天有更新':'主聊天 · '+owner.title} <button className="text-link"
+          onClick={()=>{onMain();controls.openSource('main-latest',{id:'',role:'user'});}}>查看最新进展</button>
+      </div>}
       {current?.has_more&&Number(current.ledger_start)>(snapshot?.count||0)&&<button onClick={()=>setLimit(n=>n+80)}>载入较早消息</button>}
       {!visible.length&&!tab.created&&<MessageSquare className="side-empty" size={22}/>}
       {visible.map(g=>g.assistant?<AssistantTurn key={g.id} cid={id} messages={g.messages} questions={g.questions} {...turns.forGroup(g)} showProcessingLabel readOnly onAction={action} onFile={p=>void openFile(p).catch(e=>error(e.message))}/>:<MessageBubble key={g.id} cid={id} message={g.messages[0]} active={active} readOnly onAction={action} onFile={p=>void openFile(p).catch(e=>error(e.message))}/>)}
@@ -155,9 +225,16 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,on
     {run&&['failed','interrupted','stopped'].includes(run.status)&&<div className={turns.userStopped?'side-resume':'inline-error'}>{!turns.userStopped&&<span role="status">{run.error||'这次任务未完成。'}</span>}{!entry.value.text&&!entry.pending&&<button onClick={()=>drafts.change(id,{...entry.value,text:'请继续上一轮未完成的任务，先核对已经完成的操作。'})}>继续任务</button>}</div>}
     {failure&&<div role="alert" className="inline-error">{failure}{tab.created&&<button onClick={()=>void perform(refresh)}>刷新</button>}</div>}
     {entry.pending&&!busy&&<div className="inline-error">首句接收状态待确认。<button onClick={()=>void perform(async()=>{const r=await drafts.recoverSubmission(id);if(!r?.accepted&&!r?.rejected)setFailure('尚未找到回执，可重试原消息。');await refresh()})}>核对</button><button onClick={()=>void perform(async()=>{await drafts.submit(id,JSON.parse(entry.pending.signature));await refresh()})}>重试原消息</button></div>}
-    <CompactComposer value={entry.value} change={v=>drafts.change(id,v)} active={active} stopping={run?.status==='stopping'} busy={busy} disabled={!!entry.pending&&!editedPending||!!tab.created&&!current} submit={()=>void perform(submit)} stop={()=>{if(run)void controls.stop(id,run.id).catch(reason=>setFailure(reason.message))}}
+    {planning&&ready&&preview&&source&&<div className="side-plan"><BackgroundQuestions initial={preview}
+      query={{conversation_id:owner.id,source_id:source,message_id:preview.message_id}}/></div>}
+    <CompactComposer cid={tab.created?id:undefined} openChat={openChat} value={entry.value} change={v=>drafts.change(id,v)} active={active} stopping={run?.status==='stopping'} busy={busy} disabled={!!entry.pending&&!editedPending||!!tab.created&&!current||!!source&&!ready} submit={()=>void perform(submit)} stop={()=>{if(run)void controls.stop(id,run.id).catch(reason=>setFailure(reason.message))}}
       attach={()=>void perform(async()=>{const files=await call<Attachment[]>('dialog.attach',{conversation_id:tab.created?id:owner.id});const value=drafts.get(id).value;drafts.change(id,{...value,attachments:[...value.attachments,...files.filter(f=>!value.attachments.some(a=>a.path===f.path)).map(f=>tab.created?f:{...f,draftOwnerId:owner.id})]})})}>
-      {!tab.created&&<div className="side-source">{tab.sourceId?<><select disabled={busy} aria-label="继承来源" value={tab.sourceId} onChange={e=>patch({sourceId:e.target.value,answerId:undefined})}>{sources.map(c=><option key={c.id} value={c.id}>{c.title||'当前对话'}{c.id===tab.sourceId?(tab.answerId?' · 指定回答':isActive(c.run?.status)?' · 截至上轮':''):''}</option>)}</select><button disabled={busy} aria-label="清除继承来源" onClick={()=>patch({sourceId:undefined,answerId:undefined})}><X size={13}/></button></>:<button disabled={busy} onClick={()=>patch({sourceId:owner.id})}>＋ 继承上下文</button>}</div>}
+      {!tab.created&&<div className="side-source">{source?<><select disabled={busy} aria-label="继承来源" value={source} onChange={e=>changeSource(e.target.value)}>
+        {sources.map(c=><option key={c.id} value={c.id}>{c.id===owner.id?'主聊天':c.title||'未命名聊天'}</option>)}</select>
+        {ready?<button className="text-link" aria-expanded={planning} onClick={()=>plan(!planning)}>将带入前 {preview!.turn} 轮{preview!.partial?'（末轮未完成）':''} {planning?'⌃':'⌄'}</button>
+          :previewFailure?<span className="error-text" role="alert">{previewFailure} <button onClick={()=>retry(v=>v+1)}>重试</button></span>:<small>正在核对范围…</small>}
+        <button disabled={busy} aria-label="清除继承来源" onClick={()=>changeSource()}><X size={13}/></button>
+      </>:<button disabled={busy} onClick={()=>changeSource(owner.id)}>＋ 添加对话背景</button>}</div>}
     </CompactComposer>
   </section>;
 }

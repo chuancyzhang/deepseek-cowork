@@ -58,7 +58,7 @@ class Provider(BaseHTTPRequestHandler):
             if last.get("role") == "user" and (content.startswith("COMM:") or "type=reply，reply_to=" in content):
                 if "type=reply，reply_to=" in content and "DELAY-REPLY" in content:
                     self.release_task.wait(30)
-                args = json.loads(content[5:]) if content.startswith("COMM:") else {
+                args = json.loads(content[5:].splitlines()[0]) if content.startswith("COMM:") else {
                     "action": "send", "type": "reply", "message": "回滚阈值为 1%",
                     "reply_to": content.split("type=reply，reply_to=")[1][:32]}
                 chunk = {"id": "fixture", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0,
@@ -914,6 +914,10 @@ class DesktopIntegrationTests(unittest.TestCase):
         finished = self.client.wait_run(cid)
         self.assertEqual(finished["run"]["status"], "completed")
         self.assertEqual(finished["title"], row["title"])
+        self.assertEqual(call("conversation.links", ids=[cid]), [])
+        side = call("conversation.side_open", conversation_id=cid, source_id=cid, draft_id=uuid.uuid4().hex)["id"]
+        self.submit(side, "核对这里的修改")
+        self.assertEqual(self.client.wait_run(side)["run"]["status"], "completed")
         self.assertFalse(call("conversation.location", conversation_id=cid, project_path=project["path"])["in_project"])
         self.assertFalse(call("conversation.scope_list", project_path=project["path"], include_empty=True))
         self.assertFalse(call("conversation.scope_list", workbench_app_id="app.study", include_empty=True))
@@ -1217,6 +1221,10 @@ class DesktopIntegrationTests(unittest.TestCase):
             self.assertEqual(result["run"]["status"], "completed", result["run"])
             tools = {t["function"]["name"] for t in Provider.requests[start]["tools"]}
             self.assertTrue({"history_read", "history_search"} <= tools)
+            self.assertEqual(Provider.requests[start]["tools"][-1]["function"]["name"], "conversation_communicate")
+            inventory = [m["content"] for m in Provider.requests[start]["messages"]
+                         if "当前可用工具清单" in str(m.get("content"))]
+            self.assertIn("conversation_communicate", str(inventory))
             rows = [m["result_obj"] for m in result["messages"] if m["role"] == "tool"]
             self.assertEqual(rows[-1]["content"], original["text"])
             ref = rows[-1]["history_source"]
@@ -1404,6 +1412,73 @@ class DesktopIntegrationTests(unittest.TestCase):
         snapshot = call("conversation.get", conversation_id=side["id"])["meta"]["side_snapshot"]
         self.assertEqual(snapshot["message_id"], answer["id"])
         self.assertIn("保留这部分回答", snapshot["excerpt"])
+        self.assertTrue(snapshot["partial"])
+
+    def test_linked_personal_chats_and_side_background(self):
+        call = self.client.call
+        a, b, c = [call("conversation.create")["id"] for _ in range(3)]
+        for text in ("第一问", "第二问"):
+            self.submit(a, text)
+            self.client.wait_run(a, "completed")
+        preview = call("conversation.side_context", conversation_id=a, source_id=a)
+        self.assertEqual(preview["questions"], ["第一问", "第二问"])
+        self.submit(a, "第三问")
+        self.client.wait_run(a, "completed")
+        side = call("conversation.side_open", conversation_id=a, source_id=a, draft_id=uuid.uuid4().hex,
+                    message_id=preview["message_id"])["id"]
+        self.assertEqual(call("conversation.side_context", conversation_id=side)["turn"], 2)
+        self.assertEqual(call("conversation.side_context", conversation_id=side, index=1)["question"], "第二问")
+        call("conversation.rename", conversation_id=b, title="研究")
+        link = "cowork://chats/" + b
+        self.submit(side, "左边在聊什么？参考 " + link)
+        completed = self.client.wait_run(side, "completed")
+        message = next(m for m in completed["messages"] if m.get("meta", {}).get("chat_links"))
+        self.assertEqual(message["meta"]["chat_links"], {b: "研究"})
+        self.assertIn(a, message["content"])
+        self.assertIn("所属主聊天", message["content"])
+        self.assertNotIn("第三问", str(completed["messages"]))
+        self.assertFalse(call("conversation.get", conversation_id=b)["messages"])
+        copied = call("conversation.copy", conversation_id=side, kind="markdown")
+        self.assertIn("@研究", copied)
+        self.assertNotIn("第一问", copied)
+        self.assertNotIn("本次聊天关系", copied)
+        self.assertEqual(call("conversation.questions", conversation_id=side)["items"][0]["text"],
+                         "左边在聊什么？参考 @研究")
+        self.assertEqual(call("conversation.copy", conversation_id=side, kind="workspace"),
+                         completed["meta"]["workspace_dir"])
+
+        # The chat on the left, the source of the snapshot and a link can be three different chats.
+        owner = call("conversation.create", workspace_dir=completed["meta"]["workspace_dir"])["id"]
+        other = call("conversation.side_open", conversation_id=owner, source_id=a, draft_id=uuid.uuid4().hex)["id"]
+        self.submit(other, "左边呢？结合 " + link)
+        latest = self.client.wait_run(other, "completed")
+        submitted = next(m for m in latest["messages"] if m.get("meta", {}).get("chat_links"))
+        self.assertIn(owner, submitted["content"])
+        self.assertIn(a, submitted["content"])
+        self.assertEqual(submitted["meta"]["chat_links"], {b:"研究"})
+        self.assertEqual(latest["meta"]["branch_origin"]["session_id"], a)
+
+        def invoke(cid, action, **params):
+            self.submit(cid, "COMM:" + json.dumps(dict(action=action, target=link, **params)) + "\n" + link)
+            messages = self.client.wait_run(cid, "completed")["messages"]
+            return next(m["result_obj"] for m in reversed(messages) if m["role"] == "tool")
+        for action in ("inspect", "subscribe"):
+            self.assertIn("仅限主聊天与所属侧聊", invoke(c, action)["error"])
+        self.assertEqual(invoke(c, "send", type="notify", message="仅留言")["delivery"], "stored")
+        self.assertIsNone(call("conversation.get", conversation_id=b)["run"])
+        question = invoke(c, "send", type="ask", message="回滚条件？")
+        self.assertEqual(question["delivery"], "delivered")
+        self.client.wait_run(b, "completed")
+        result = self.client.wait_run(c, "completed")
+        replies = [m["meta"]["communication"] for m in result["messages"] if m.get("meta", {}).get("communication")]
+        self.assertEqual([m["reply_to"] for m in replies], [question["message_id"]])
+        call("conversation.archive", conversation_id=b)
+        self.assertTrue(call("conversation.links", ids=[b])[0]["archived"])
+        self.assertIn("error", invoke(c, "send", type="ask", message="归档"))
+        call("conversation.delete", conversation_id=b)
+        self.assertEqual(call("conversation.links", ids=[b]), [])
+        with self.assertRaisesRegex(RuntimeError, "不可访问"):
+            self.submit(a, link)
 
     def test_side_communication_ask_reply_and_isolation(self):
         call = self.client.call
@@ -1421,7 +1496,7 @@ class DesktopIntegrationTests(unittest.TestCase):
         message = result(send(side, action="send", type="ask", message="回滚条件？"))
         self.assertIn("message_id", message, message)
         response = self.client.wait_run(owner, "completed")
-        self.assertIn("已送达", result(response["messages"])["content"])
+        self.assertIn("已送达", result(response["messages"]).get("content", ""), result(response["messages"]))
         with self.assertRaisesRegex(RuntimeError, "协作消息"):
             call("history.prepare", conversation_id=owner, message_id=message["message_id"])
         received = self.client.wait_run(side, "completed")
@@ -1455,7 +1530,10 @@ class DesktopIntegrationTests(unittest.TestCase):
         answered = self.client.wait_run(owner, "completed")
         result = next(m["result_obj"] for m in answered["messages"] if m["role"] == "tool")
         self.assertIn("已切换任务", result["error"])
-        self.assertEqual(call("conversation.get", conversation_id=side)["messages"], current["messages"])
+        reopened = call("conversation.get", conversation_id=side)
+        self.assertEqual(reopened["messages"], current["messages"])
+        late, = reopened["render_messages"][0]["meta"]["late_replies"]
+        self.assertEqual(late["text"], "回滚阈值为 1%")
 
     def test_side_supervision_main_initiates_and_stop_does_not_restart(self):
         call = self.client.call

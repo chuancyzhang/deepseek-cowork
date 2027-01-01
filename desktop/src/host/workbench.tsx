@@ -398,14 +398,10 @@ export function useWorkbenchController() {
         message:message.meta?.ui_source_message_id || message.id});
       return;
     }
+    if(action==='main-latest'){await jumpHistory();return;}
     if(action==='peer'){
-      try {
-        const peers=await call<{id:string;title:string}[]>('conversation.side_list',{conversation_id:id});
-        if(selectedId.current!==id||agentNavigationSequence.current!==navigationSequence)return;
-        const peer=peers.find(t=>t.id===message.meta?.peer_id);
-        if(!peer){error('该侧边聊天已移出当前工作区。');return}
-        showSideTab(host,id,{...peer,created:true});
-      }catch(reason){if(selectedId.current===id)error((reason as Error).message)}
+      const peer=message.meta?.peer_id;
+      if(peer)await switchConversation(peer,{kind:'link', origin:id});
       return;
     }
     if(action==='side'){if(stateRef.current.current?.meta.team_space_required){error('团队空间暂不支持侧边聊天。');return}newSideTab(host,id,message.id);return}
@@ -716,10 +712,11 @@ export function useWorkbenchController() {
     pages.current=[];restoreAnchor.current=null;steadyAnchor.current=null;
     alignedTop.current=null;lastFollowTop.current=null;
   }
-  async function switchConversation(id: string, destination?: TaskTarget | {kind:'history';ref:HistorySource;origin:string;message:string}, fromHistory = false, resolved=false, appSwitch=false) {
+  async function switchConversation(id: string, destination?: TaskTarget | {kind:'link';origin:string} | {kind:'history';ref:HistorySource;origin:string;message:string}, fromHistory = false, resolved=false, appSwitch=false) {
     const sequence=++navigation.current;
     const source=selectedId.current;
-    const target=destination?.kind==='history' ? undefined : destination;
+    const link=destination?.kind==='link' ? destination : undefined;
+    const target=destination?.kind==='history'||destination?.kind==='link' ? undefined : destination;
     const citation=destination?.kind==='history' ? destination : undefined;
     const jump=citation?.ref.conversation_id===id ? citation.ref.message_id : undefined;
     if(id&&!resolved){
@@ -727,8 +724,8 @@ export function useWorkbenchController() {
         const registry=host.get<import('../plugins/registry').PluginRegistry>('pluginRegistry');
         const project=registry?.activeProject;
         const activeApp=registry?.activeApp;
-        const location=await call<{owner_conversation_id?:string;archived:boolean;in_project?:boolean;independent?:boolean;workbench_app_id?:string}>('conversation.location',
-          {conversation_id:id,history_source:citation?.ref,...(project?{project_path:project.path}:{})});
+        const location=await call<{title?:string;owner_conversation_id?:string;archived:boolean;in_project?:boolean;independent?:boolean;workbench_app_id?:string}>('conversation.location',
+          {conversation_id:id,chat_link:!!link,history_source:citation?.ref,...(project?{project_path:project.path}:{})});
         if(sequence!==navigation.current||activeApp!==registry?.activeApp||project!==registry?.activeProject)return;
         const legacy=registry?.inventory.apps?.find(a=>a.id===activeApp?.id)?.chatId;
         if(registry?.activeApp&&(project?!location.in_project:!location.independent||(location.workbench_app_id?location.workbench_app_id!==activeApp?.id:id!==legacy))){
@@ -738,9 +735,9 @@ export function useWorkbenchController() {
         if(location.owner_conversation_id){
           if(location.archived){error('请先从归档中恢复所属对话。');return}
           const owner=location.owner_conversation_id;
-          await switchConversation(owner,citation,fromHistory,true);
+          await switchConversation(owner,citation || link,fromHistory,true);
           if(selectedId.current===owner){
-            showSideTab(host,owner,{id,title:citation?.ref.title || '侧边聊天',created:true});
+            showSideTab(host,owner,{id,title:location.title || citation?.ref.title || '侧边聊天',created:true});
             if(target?.kind==='failed')changeWorkspace({selected:'side-detail',sideDetail:{id,section:'calls',runId:target.runId}});
           }
           return;
@@ -751,7 +748,7 @@ export function useWorkbenchController() {
     if(sequence!==navigation.current || source!==selectedId.current)return;
     host.set('history:origin',fromHistory?id:'');
     host.set<HistoryBack|null>('history:back',citation ? {to:id,from:citation.origin,message:citation.message,target:jump,
-      side:jump ? undefined : citation.ref} : null);
+      side:jump ? undefined : citation.ref} : link && link.origin!==id ? {to:id,from:link.origin,message:''} : null);
     pendingReveal.current = target || null;
     setReadyToReveal(null);
     if (target) setFollowing(false);

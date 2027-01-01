@@ -45,10 +45,18 @@ def _chat_date(value, *, following=False):
         raise ValueError("请使用 YYYY-MM-DD 格式的本地日期。") from exc
 
 
-def _personal_chats(db, ids=None):
+def _personal_chats(db, ids=None, *, linkable=False):
     """Apply the same boundary to search, direct reads and citation navigation."""
+    if ids is not None and not ids:
+        return {}
+    links_only = """
+            AND NOT coalesce(json_extract(c.meta,'$.creation_session'),0)
+            AND coalesce(json_extract(c.meta,'$.sidebar_visibility'),'')!='schedule_only'
+            ORDER BY c.updated_at DESC""" if linkable else ""
     rows = db.execute("""
-        SELECT c.id, c.title, coalesce(json_extract(c.meta,'$.workbench_project_path'),
+        SELECT c.id, c.title, json_extract(c.meta,'$.owner_conversation_id') AS owner,
+            coalesce(json_extract(c.meta,'$.archived'),0) AS archived,
+            coalesce(json_extract(c.meta,'$.workbench_project_path'),
             CASE WHEN json_extract(c.meta,'$.workspace_source')!='chat' OR json_extract(c.meta,'$.workspace_source') IS NULL
                  THEN coalesce(json_extract(c.meta,'$.workspace_dir'),json_extract(c.meta,'$.workspace_path')) END) AS path
         FROM conversations c WHERE """ + ("c.id IN (SELECT value FROM json_each(?)) AND " if ids else "") + """
@@ -58,7 +66,7 @@ def _personal_chats(db, ids=None):
             AND coalesce(json_extract(c.meta,'$.im_provider'),'')=''
             AND NOT EXISTS (SELECT 1 FROM conversation_team_spaces WHERE conversation_id=c.id)
             AND NOT EXISTS (SELECT 1 FROM im_sessions WHERE conversation_id=c.id)
-        """, (json.dumps(ids),) if ids else ())
+        """ + links_only, (json.dumps(ids),) if ids else ())
     return {row["id"]: dict(row) for row in rows}
 
 
@@ -259,7 +267,7 @@ class ContextStorage:
         return {"matches": [dict(row) for row in rows[:limit]],
                 "next_cursor": rows[limit]["position"] if len(rows) > limit else None}
 
-    def search_chat_history(self, current, query="", *, scope="all", project="", projects=(),
+    def search_chat_history(self, current, query="", *, scope="all", project="", projects=(), conversation_id="",
                             start_date=None, end_date=None, cursor=0, limit=10, cancel_check=None, exclude_id=""):
         query, project = str(query or "").strip(), str(project or "").strip()
         terms = list(dict.fromkeys(query.split()))
@@ -277,9 +285,12 @@ class ContextStorage:
         roots = {workspace_key(path): item for item in projects for path in project_paths(item) if path}
         with self._connect() as db:
             db.execute("BEGIN")
-            chats = _personal_chats(db, [current] if scope == "current" else None)
+            chats = _personal_chats(db, [current, conversation_id] if conversation_id else
+                                    ([current] if scope == "current" else None))
             if current not in chats:
                 raise ValueError("当前聊天无法查询其他聊天。")
+            if conversation_id and conversation_id not in chats:
+                raise ValueError("指定聊天已删除或不在可读取范围内。")
             for chat in chats.values():
                 path = chat.pop("path") or ""
                 item = roots.get(workspace_key(path), {})
@@ -289,7 +300,8 @@ class ContextStorage:
             if scope == "project" and not root:
                 raise ValueError("当前聊天不属于项目。请用 all 并按项目名称查找。")
             ids = [cid for cid, chat in chats.items()
-                   if (scope != "current" or cid == current) and (scope != "project" or chat["root"] == root)
+                   if (not conversation_id or cid == conversation_id)
+                   and (scope != "current" or cid == current) and (scope != "project" or chat["root"] == root)
                    and project.casefold() in chat["project"].casefold()]
             # Keep the topic mandatory. Generic qualifiers like “时间” should
             # help locate a decision without bringing in unrelated projects.
@@ -300,11 +312,14 @@ class ContextStorage:
                           terms=json.dumps(terms), topic=topic, phrase=phrase, size=limit + 1, cursor=cursor,
                           exclude_id=exclude_id)
             dates = "m.id!=:exclude_id AND (:start IS NULL OR m.created_at>=:start) AND (:end IS NULL OR m.created_at<:end)"
-            # One recent message per matching title (or per chat when browsing).
+            # A specific link can be browsed backwards without first guessing a keyword.
             # Search the content column only and recheck the visible text, since
             # the index also covers internal attachment and reference suffixes.
             hits = f"""SELECT (SELECT m.rowid FROM messages m WHERE m.conversation_id=t.value AND {dates}
                        AND {_CHAT_MESSAGE} ORDER BY m.position DESC LIMIT 1),0,1 FROM json_each(:titles) t"""
+            if conversation_id and not terms:
+                hits = f"""SELECT m.rowid,0,1 FROM messages m WHERE m.conversation_id IN
+                        (SELECT value FROM json_each(:ids)) AND {dates} AND {_CHAT_MESSAGE}"""
             if terms:
                 hits += f""" UNION ALL SELECT m.rowid,count(*),min(instr(lower({_CHAT_TEXT}),lower(k.value)))
                     FROM sidebar_message_fts f JOIN messages m ON m.rowid=f.rowid CROSS JOIN json_each(:terms) k

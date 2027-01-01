@@ -1,0 +1,39 @@
+.chat-input {display:block;position:relative;min-width:0}
+.chat-input textarea {display:block}
+.chat-link-overlay {
+  position:absolute;left:0;top:0;pointer-events:none;overflow:hidden;color:transparent;
+  white-space:pre-wrap;overflow-wrap:break-word;box-sizing:border-box;user-select:none
+}
+.chat-link-overlay [role=link] {
+  pointer-events:auto;cursor:pointer;border-radius:4px;box-decoration-break:clone;
+  background:color-mix(in srgb,var(--link) 8%,transparent);border-bottom:1px solid var(--link)
+}
+.chat-link-overlay [role=link]:hover {background:color-mix(in srgb,var(--link) 16%,transparent)}
+.chat-link-overlay [role=link]:focus-visible {outline:2px solid var(--link)}
+.chat-inline-link.text-link {display:inline;white-space:normal;overflow-wrap:anywhere;font:inherit;padding:0 3px}
+.chat-copy button {display:flex;align-items:center;width:100%;white-space:nowrap;gap:6px}
+.chat-copy>button svg:last-child {margin-left:auto}
+.chat-copy [role=menu] {border-left:1px solid var(--line);margin:2px 0 4px 12px;padding-left:3px}
+.side-chat .side-menu {min-width:150px;max-height:min(50vh,300px);overflow:auto}
+.side-chat .side-menu button:hover,.chat-copy button:hover {background:var(--hover)}
+.side-chat .side-composer {position:relative;min-width:0}
+.side-chat .side-composer .side-source {flex-wrap:wrap;font-size:13px;overflow-wrap:anywhere}
+.side-chat .side-source>button:last-child:not(:first-child){margin-left:auto}
+.side-chat .side-source select {max-width:min(40%,240px);text-overflow:ellipsis}
+.side-chat .side-composer .side-mention {
+  position:absolute;bottom:100%;left:0;right:0;background:var(--bg);z-index:5;
+  display:block;border:1px solid var(--line);border-radius:10px;padding:6px;
+  box-shadow:0 4px 16px rgb(0 0 0 / 9%);max-height: min(270px,40vh);overflow:auto
+}
+.side-mention input {width:100%;padding:6px}
+.side-mention .empty-chats:not(:only-child){display:none}
+.side-plan {max-height:35%;overflow:auto;margin:0 12px}
+.side-owner,.side-questions small {font-size:12px;color:var(--muted);text-align:center;overflow-wrap:anywhere}
+.side-owner button {margin-left:4px}
+.side-questions {margin:8px auto;padding:4px;color:var(--text);font-size:13px;text-align:left}
+.side-questions>div>button[aria-expanded] {display:flex;gap:10px;align-items:baseline;overflow-wrap:anywhere;width:100%;padding:6px 8px;text-align:left;border-radius:6px}
+.side-questions>div>button[aria-expanded]:hover,.side-questions>div>button[aria-expanded=true] {background:var(--hover)}
+.side-questions>div>button span:first-child{color:var(--muted)}
+.side-questions small {display:block;margin-top:6px}
+.side-questions .side-answer p {padding:8px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);font-size:14px;line-height:1.65}
+.side-chat .side-origin summary {overflow-wrap:anywhere;line-height:1.6}

@@ -404,6 +404,8 @@ class ProductWorker(EngineWorker):
             "turn_id": self.turn_id,
             "discovered_tool_names": self.discovered_tool_names,
         }
+        if name == "history_search" and hasattr(self, "chat_candidates"):
+            tool_context["chat_candidates"] = self.chat_candidates
         if name == "apply_patch" and self._security_compat and "[[CW:" in str(args):
             tool_context["restore_security_text"] = self.data_security_run.restore_text
         return tool_context

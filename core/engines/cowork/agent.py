@@ -1627,6 +1627,9 @@ class LLMWorker(ProductWorker):
             name = function.get("name") if isinstance(function, dict) else ""
             if name:
                 names.append(name)
+        # This direct-call tool is appended by _tools_for_messages, not self.tools.
+        if self._uses_communication("conversation_communicate"):
+            names.append("conversation_communicate")
         return list(dict.fromkeys(names))
 
     def _build_stable_system_prompt(self):

@@ -95,6 +95,10 @@ def _compute_session_title(messages):
     for msg in messages:
         if msg.get("role") == "user" and not (msg.get("meta") or {}).get("communication"):
             content = msg.get("content") or ""
+            meta = msg.get("meta") or {}
+            if meta.get("chat_links"):
+                from core.chat_links import chat_text
+                content = chat_text(meta.get("display_content") or content, meta["chat_links"])
             if content:
                 title = content[:15] + "..." if len(content) > 15 else content
             break
@@ -105,9 +109,7 @@ def _session_command(method):
     """Serialize lifecycle commands, never model/network work or cancellation."""
     @wraps(method)
     def serialized(self, session_id, *args, **kwargs):
-        with self.lock:
-            lock = self.command_locks.setdefault(session_id, threading.RLock())
-        with lock:
+        with self.session_command_lock(session_id):
             return method(self, session_id, *args, **kwargs)
     return serialized
 
@@ -173,6 +175,11 @@ class RuntimeCoordinator:
         self.last_activity = time.time()
         if self.suspended:
             self.suspended = False
+
+    def session_command_lock(self, session_id):
+        """Serialize a lifecycle decision with the corresponding session command."""
+        with self.lock:
+            return self.command_locks.setdefault(session_id, threading.RLock())
 
     def accept(self, payload):
         cid, rid = payload["conversation_id"], payload["request_id"]

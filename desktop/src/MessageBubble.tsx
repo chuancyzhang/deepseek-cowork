@@ -8,6 +8,7 @@ import { Blocks, Star, FileOutput, Presentation, FileSpreadsheet, BookOpen, Chec
 import {agentRecords, agentTools} from './subagents';
 import type { FileReference, Message, TurnFile } from './types';
 import {FileSummary} from './WorkspaceChanges';
+import {LinkedText} from './ChatLinks';
 import { messageText, toolErrorText, messageTime, replyParts, historySources, elapsedTime, thinkingTime, formatDuration, type TurnTiming, type QuestionRecord } from './runtime';
 import {useDisclosure} from './host/context';
 import {videoPathKey} from './host/videoTasks';
@@ -170,7 +171,7 @@ function Disclosure({ title, children, stateKey, kind = 'tool-entry' }: { title:
   return <details className={kind} open={open} onToggle={event => {if (open !== event.currentTarget.open) setOpen(event.currentTarget.open);}}><summary>{title}<Chevron size={13} aria-hidden="true"/></summary>{open && children}</details>;
 }
 
-function UserText({text, scope}: {text: string; scope: string}) {
+function UserText({text, scope, links, open}: {text: string; scope: string; links?:Record<string,string>;open?:(id:string)=>void}) {
   const content = useRef<HTMLDivElement>(null);
   const [long, setLong] = useState(false);
   const [expanded, setExpanded] = useDisclosure<boolean>('user-text:' + scope, false);
@@ -193,7 +194,7 @@ function UserText({text, scope}: {text: string; scope: string}) {
     setExpanded(!expanded);
   }
   return <><div className={'user-text' + (long && !expanded ? ' user-text-folded' : '')}>
-    <div ref={content}><LongText text={text} reading={!long || expanded}/></div>
+    <div ref={content}>{links && open ? <LinkedText text={text} titles={links} open={open}/> : <LongText text={text} reading={!long || expanded}/>}</div>
   </div>{long && <button type="button" className="text-link user-text-toggle" aria-expanded={expanded} onClick={toggle}>
     {expanded ? '收起' : '展开全文'}{expanded ? <ChevronUp size={13}/> : <ChevronDown size={13}/>}
   </button>}</>;
@@ -258,7 +259,7 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, a
   if(peer && message.meta?.kind==='peer_message'){
     const verb = peer.type==='ask'?'发来提问':peer.type==='reply'?'发来回复':peer.type==='notify'?'发来提醒':peer.type==='summary'?'任务完成':'任务进展';
     return <article id={'message-'+message.id} data-reading-key={'message:'+message.id} className="message peer">
-      <PeerMessage scope={cid+':'+message.id} title={readOnly?'主聊天':peer.source_title} time={message.created_at}
+      <PeerMessage scope={cid+':'+message.id} title={peer.source_title} time={message.created_at}
         verb={message.meta?.passive?verb+' · 仅留言':verb} text={peer.text}
         openPeer={()=>onAction('peer',{...message,meta:{...message.meta,peer_id:peer.source_id}})}/>
     </article>;
@@ -276,7 +277,10 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, a
     {!answerOnly && !!message.reasoning_content && <Disclosure stateKey={cid + ':' + message.id} kind="thinking" title={<><Sparkles size={13}/>深度思考</>}><div className="markdown" data-reading-key={'thinking:'+message.id}><Markdown text={message.reasoning_content} streaming={message.live} onFile={onFile} cid={cid}/></div></Disclosure>}
     {!answerOnly && !!message.tool_calls?.length && <div className="message-tool-calls">{message.tool_calls.map((tool, index) => <button className="message-tool-link" key={tool.id || index} onClick={() => onAction('tool', {...message, tool_call_id: tool.id})}><Wrench size={14}/><span>{tool.function?.name || tool.name || '工具调用'}</span><ChevronDown size={13}/></button>)}</div>}
     {!!otherFiles.length && <div className="message-files">{otherFiles.map(file => <button key={file.path} title={file.path} onClick={() => onFile(file.path)}><FileText size={14}/>{file.pastedTextLabel || file.name}</button>)}</div>}
-    {text && <div className="markdown">{message.role === 'user' ? <UserText text={text} scope={cid + ':' + message.id}/> : text.split(/^::cowork-inline-vis\{file="([a-z0-9][a-z0-9.-]*\.html)"\}\s*$/m).map((part, index) => index % 2 ? <InlineVisualization key={part} cid={cid} file={part}/> : <Markdown key={index} part={index} text={part} streaming={message.live} onFile={onFile} files={referencedFiles} previewScope={cid+':'+message.id+':'+index} cid={cid}/>)}</div>}
+    {text && <div className="markdown">{message.role === 'user' ? <UserText text={text} scope={cid + ':' + message.id} links={message.meta?.chat_links} open={peer_id=>onAction('peer',{...message,meta:{peer_id}})}/> : text.split(/^::cowork-inline-vis\{file="([a-z0-9][a-z0-9.-]*\.html)"\}\s*$/m).map((part, index) => index % 2 ? <InlineVisualization key={part} cid={cid} file={part}/> : <Markdown key={index} part={index} text={part} streaming={message.live} onFile={onFile} files={referencedFiles} previewScope={cid+':'+message.id+':'+index} cid={cid}/>)}</div>}
+    {message.meta?.late_replies?.map((reply:any)=><PeerMessage key={reply.reply_to}
+      scope={cid+':late:'+reply.reply_to} title={reply.source_title} verb="稍后回复 · 未加入新任务" text={reply.text}
+      openPeer={()=>onAction('peer',{...message,meta:{peer_id:reply.source_id}})}/>)}
     {message.role === 'user' && message.meta?.guidance_unconfirmed && <small className="error-text" role="status">
       <AlertCircle size={14} aria-hidden="true"/> 补充已保存，本轮未确认送达
     </small>}
@@ -468,9 +472,9 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
     let args = tool.function?.arguments ?? tool.arguments ?? tool.args ?? {};
     if (typeof args === 'string') {try {args = JSON.parse(args);} catch {args = {};}}
     const runId=toolRunId(message,timing?.id,activeRun);
-    if(toolName==='conversation_communicate' && resultObject?.peer && args.action==='send' && !failed){
+    if(toolName==='conversation_communicate' && resultObject?.peer && args.action==='send' && (!failed || resultObject.delivery==='stored')){
       const peer=resultObject.peer;
-      const verb=args.type==='ask'?'已提问':args.type==='reply'?'已回复':'已提醒';
+      const verb=args.type==='ask'?'提问已送达':args.type==='reply'?'已回复':'提醒已送达';
       return <div key={tool.id} data-reading-key={'tool:'+tool.id} className="process-step peer-step">
         <PeerMessage scope={cid+':'+runId+':'+tool.id} title={peer.main?'主聊天':peer.title}
           verb={resultObject.delivery==='delivered'?verb:resultObject.content} text={args.message} time={message.created_at}

@@ -273,8 +273,12 @@ sequenceDiagram
 
 [侧边聊天](user-guide.md#侧边聊天)有独立的会话 ID，通过 `owner_conversation_id` 关联主聊天。首次发送可从空白开始，也可由 [宿主会话服务](../core/host/conversations.py)截取同一工作区内截至指定回答的文本快照。两边共享工作目录，后续消息分别记账。团队项目中的讨论走[共享对话](#3-团队项目与访问边界)。
 
-1. **确定协作范围。** `core/conversation_communication.py` 根据所属关系列出可联系的聊天。主聊天可以联系自己的侧聊，侧聊只能联系所属主聊天。归档、团队和创造模式设计会话不参与。[宿主](../core/runtime/product.py)只向具备协作关系的普通执行任务开放 `conversation_communicate`，子代理不使用该工具。[Cowork 引擎](../core/engines/cowork/agent.py)将它放在工具列表末尾，[DSH 引擎](../core/engines/dsh/tools.py)通过 `cowork` 工具查找和调用它。工具定义固定，聊天名称、进度和标签状态在调用时查询，避免它们反复改变[请求前缀](#上下文与缓存)。
-2. **投递与去重。** 接收方运行中走 `conversation.steer`，空闲时提问或答复可通过 `conversation.send` 启动新一轮，单纯提醒只记为留言。消息带有 `meta.communication`，不能作为用户授权或编辑重发。答复按原问题 ID 去重，发问方已开始新的用户任务时拒收旧答复。停止的任务不会被唤醒。
+侧聊预览与首次发送使用同一个回答边界。选中第 N 轮包含从开头到该回答的记录。预览固定回答 ID，首次发送重新校验，之后从侧聊自身已保存的副本按轮查看。所属主聊天、快照来源和正文提及的聊天分别定位。
+
+在个人聊天中，`@` 和粘贴链接都将 `cowork://chats/<id>` 写入草稿。[聊天链接](../core/chat_links.py)在提交时核验可见性，标题用于显示，ID 用于跳转和精确查阅。`history_search` 的 `conversation_id` 将结果限定到一条聊天，空关键词可以从最近的问答往前翻。动态关系只随本次用户消息附加。原有「+ → 对话」仍生成固定引用快照。
+
+1. **确定协作范围。** [聊天通信](../core/conversation_communication.py)按主侧关系、用户指定的链接、最近往来及本轮检索结果确定可联系的对象，发送时再次校验。归档、回收站、团队、即时通讯、独立定时任务和设计会话不参与。[宿主](../core/runtime/product.py)为符合范围的个人执行任务提供 `conversation_communicate`，子代理不使用该工具。[Cowork 引擎](../core/engines/cowork/agent.py)将它放在工具列表末尾，[DSH 引擎](../core/engines/dsh/tools.py)通过 `cowork` 工具查找和调用它。打开或关闭侧聊不改变[请求前缀](#上下文与缓存)。
+2. **投递与去重。** 接收方运行中走 `conversation.steer`，空闲时提问或答复可通过 `conversation.send` 启动新一轮，单纯提醒只记为留言。消息带有 `meta.communication`，不能作为用户授权或编辑重发。答复按原问题 ID 去重。发问方已开始新的用户任务时，旧答复按原提问保存，仅加入显示结果，不写入新任务的模型历史。停止的任务不会被唤醒。
 3. **检查当前任务。** 监督绑定主任务的 `run_id`。首次检查读取目标、补充要求、近期输出、工具结果和文件变更摘要。随后以 10 秒为窗口合并工具结果，跳过协作工具本身和逐字输出。正常完成时立即安排最终检查。取消监督、停止任务、移出侧聊或服务重启后，旧订阅不会跟随下一轮。
 
 出现「监督检查未完成」时，可按会话和运行 ID 查找 `supervision_check_failed`，对照[用户侧的恢复步骤](user-guide.md#让两边的-ai-配合)。联调覆盖见 `test/test_desktop_service.py` 中的 `test_side_communication_*` 与 `test_side_supervision_*`。

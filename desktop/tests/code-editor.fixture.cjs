@@ -16,7 +16,10 @@ class HiddenWindow extends electron.BrowserWindow {
   constructor(options){super({...options,show:false,webPreferences:{...options.webPreferences,offscreen:!native,backgroundThrottling:false}});}
   show(){if(process.env.COWORK_EDITOR_NATIVE==='1')super.show();} showInactive(){}
 }
-Module._load=function(name,...rest){return name==='electron'?{...electron,BrowserWindow:HiddenWindow}:originalLoad.call(this,name,...rest);};
+// Exercise clipboard IPC without replacing the user's system clipboard.
+let copied='';
+const clipboard={...electron.clipboard,writeText:text=>{copied=text;}};
+Module._load=function(name,...rest){return name==='electron'?{...electron,BrowserWindow:HiddenWindow,clipboard}:originalLoad.call(this,name,...rest);};
 if(!native)app.commandLine.appendSwitch('disable-gpu');
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms)),errors=[];let window;
 const deadline=setTimeout(()=>{console.error('EDITOR_TIMEOUT',errors);app.exit(1);},100000);
@@ -59,9 +62,11 @@ async function run(){
   assert.equal(await read(currentTab+'.textContent'),'新标签页');
   await snapshot('workspace-new','.workspace');
   await click('侧边聊天');
+  await until('document.querySelector(".side-source")?.textContent.includes("添加对话背景")');
+  await click('＋ 添加对话背景');
   await until('document.querySelector(".side-source select")');
   await read('document.querySelector("[aria-label=清除继承来源]").click()');
-  await until('document.querySelector(".side-source")?.textContent.includes("继承上下文")');
+  await until('document.querySelector(".side-source")?.textContent.includes("添加对话背景")');
   await read(`(()=>{const el=document.querySelector(".side-composer textarea");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(el,"独立草稿");el.dispatchEvent(new Event("input",{bubbles:true}));})()`);
   await until('document.querySelector(".workspace-tabs [role=tab] [aria-label=草稿]")');
   await read('document.querySelector("[aria-label=\'关闭 新侧边聊天\']").click()');
@@ -287,7 +292,8 @@ async function run(){
     // The host can append a submission-time workspace observation as a user-role record.
     const lastUser=body.messages.findLast(message=>message.role==='user'
       && !JSON.stringify(message.content).includes('本条用户消息发送时的右侧工作区快照'));
-    const prompt=JSON.stringify(lastUser?.content||'');
+    // Match the request, not a title in the appended chat relationship metadata.
+    const prompt=JSON.stringify(lastUser?.content||'').split('[本次聊天关系]')[0];
     if(prompt.includes('制定灰度发布计划')||prompt.includes('监督主聊天')||prompt.includes('AI 协作消息')){
       res.writeHead(200,{'Content-Type':'text/event-stream'});
       const chunk=(delta,finish_reason=null)=>res.write('data: '+JSON.stringify({choices:[{index:0,delta,finish_reason}]})+'\n\n');
@@ -369,7 +375,11 @@ async function run(){
     await input('核对发布清单。');await read('document.querySelector(".send-button").click()');
     await until('[...document.querySelectorAll("article")].some(el=>el.innerText.includes("发布清单已核对")&&el.querySelector("[title=从此轮开侧边聊天]"))',30000);
     await read('[...document.querySelectorAll("article")].find(el=>el.innerText.includes("发布清单已核对")).querySelector("[title=从此轮开侧边聊天]").click()');
-    await until('document.querySelector(".side-source select")');
+    await until('document.querySelector(".side-source [aria-expanded]")?.textContent.includes("将带入前 2 轮")');
+    await read('document.querySelector(".side-source [aria-expanded]").click()');
+    await until('document.querySelectorAll(".side-plan .side-questions button").length===2');
+    await read('document.querySelectorAll(".side-plan .side-questions button")[1].click()');
+    await until('document.querySelector(".side-plan .side-answer")?.innerText.includes("发布清单已核对")');
     await read(`(()=>{const el=document.querySelector(".side-composer textarea");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(el,"确认回滚条件");el.dispatchEvent(new Event("input",{bubbles:true}));})()`);
     await read('document.querySelector(".side-composer .send-button").click()');
     await until('document.querySelector(".side-feed")?.innerText.includes("连续 5 分钟超过错误率阈值")',30000);
@@ -378,10 +388,18 @@ async function run(){
     assert.equal(parentMessages.filter(m=>m.role==='user'&&!m.meta?.hidden).length,2);
     assert.ok(parentMessages.every(m=>!String(m.content).includes('确认回滚条件')||m.role!=='user'));
     assert.ok(parentMessages.filter(m=>m.meta?.source==='workbench_submission').every(m=>m.meta.hidden&&m.meta.session_id===cid));
+    await read('document.querySelector(".side-origin summary").click()');
+    await until('document.querySelectorAll(".side-origin .side-questions button").length===2');
+    await read('document.querySelectorAll(".side-origin .side-questions button")[1].click()');
+    await until('document.querySelector(".side-origin .side-answer")?.innerText.includes("发布清单已核对")');
     await snapshot('side-chat-live','.main-shell');
     const editSide=text=>read(`(()=>{const el=document.querySelector(".side-composer textarea");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(el,${JSON.stringify(text)});el.dispatchEvent(new Event("input",{bubbles:true}));})()`);
     await until('document.querySelector(".side-feed .process-duration")?.textContent.includes("用时")');
     assert.equal(await read('document.querySelectorAll(".side-feed .reply-process").length'),0);
+    await editSide('请参考 @');
+    await until('document.querySelector(".side-mention .picker-row")');
+    await read('document.querySelector(".side-mention .picker-row").click()');
+    await until('document.querySelector(".side-composer textarea").value.startsWith("请参考 @「")');
     await editSide('核对指标口径');
     await until('document.querySelector(".side-composer .send-button[title=发送]:enabled")');
     await read('document.querySelector(".side-composer .send-button").click()');
@@ -432,6 +450,11 @@ async function run(){
     await until('!document.querySelector(".workspace-tabs [aria-label=运行中]") && document.querySelector(".workspace-tabs [aria-label=草稿]")');
     assert.equal(await read('document.querySelector(".side-composer textarea").value'),'待补充');
     const menu='document.querySelector("[aria-label=更多侧边聊天操作]")';
+    await read(menu+'.click()');await read('document.querySelector(".side-menu .chat-copy>button").click()');
+    await click('复制为 Markdown');
+    await until('document.body.innerText.includes("已复制对话内容")');
+    assert.match(copied,/连续 5 分钟超过错误率阈值/);
+    assert.doesNotMatch(copied,/本次聊天关系|核对发布清单|tool_search/);
     await read(menu+'.focus();'+menu+'.click()');await key('Escape');
     await until('!document.querySelector(".side-menu")');
     await read(menu+'.click()');await read('document.querySelector(".side-feed").dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}))');
@@ -460,6 +483,36 @@ async function run(){
     await until('document.querySelector(".chat-media-tasks")?.textContent.includes("已完成")');
     await read('document.querySelector("[title=收起工作区]").click()');
     await snapshot('multimedia-chat');
+    const reviewId=(await rpc('conversation.links',{conversation_id:cid})).find(c=>c.title==='回滚核对').id;
+    const reviewRow='[...document.querySelectorAll(".history-select")].find(el=>el.title==="回滚核对")';
+    await read(`(()=>{const row=${reviewRow},rect=row.getBoundingClientRect();row.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:rect.x+40,clientY:rect.y+10}));})()`);
+    await until('document.querySelector(".chat-copy>button")');
+    await read('document.querySelector(".chat-copy>button").click()');
+    await until('document.querySelectorAll(".chat-copy [role=menuitem]").length===4');
+    await snapshot('chat-copy');
+    await click('复制对话链接');
+    await until('document.body.innerText.includes("已复制对话链接")');
+    assert.equal(copied,'cowork://chats/'+reviewId);
+    await input('帮我参考 @');
+    await until('[...document.querySelectorAll(".context-option .picker-row")].some(el=>el.innerText.includes("回滚核对"))');
+    await read('[...document.querySelectorAll(".context-option .picker-row")].find(el=>el.innerText.includes("回滚核对")).click()');
+    await click('应用选择');
+    await until('document.querySelector("[aria-label=消息输入]").value==="帮我参考 @「回滚核对」 "');
+    await input('请参考 '+copied+'，总结回滚条件。');
+    await until('document.querySelector("[aria-label=消息输入]").value==="请参考 @「回滚核对」，总结回滚条件。"');
+    await snapshot('chat-reference','.main-shell');
+    await read('document.querySelector(".chat-link-overlay [role=link]").click()');
+    await until('document.querySelector(".history-select[aria-current=true]")?.title==="回滚核对"');
+    await click('返回原聊天');
+    await until('document.querySelector("[aria-label=消息输入]")?.value==="请参考 @「回滚核对」，总结回滚条件。"');
+    await read('(()=>{const el=document.querySelector("[aria-label=消息输入]");el.focus();const pos=el.value.indexOf("，");el.setSelectionRange(pos,pos);})()');
+    await key('Backspace');
+    await until('document.querySelector("[aria-label=消息输入]").value==="请参考 ，总结回滚条件。"');
+    await input('请参考 '+copied+'，总结回滚条件。');
+    await read('document.querySelector(".composer-right .send-button").click()');
+    await until('document.querySelector(".message-scroll .chat-inline-link")?.textContent==="@回滚核对"');
+    await until('document.querySelector(".message-scroll")?.innerText.includes("连续 5 分钟超过错误率阈值")');
+    assert.equal(await read('document.querySelector(".message-scroll").innerText.includes("本次聊天关系")'),false);
     // Start a fresh task and open its first side chat before the first answer is complete.
     await read('document.querySelector(".new-chat").click()');
     await until('!document.querySelector(".chat-media-tasks") && document.querySelector("[aria-label=消息输入]")');
@@ -469,7 +522,7 @@ async function run(){
     const finishRollout=await rollout.promise;
     await read('document.querySelector(".chat-header-tools [aria-label=工作区]").click()');
     await click('侧边聊天');
-    await until('document.querySelector(".side-source")?.textContent.includes("继承上下文")');
+    await until('document.querySelector(".side-source")?.textContent.includes("添加对话背景")');
     await editSide('确认回滚条件');
     await read('document.querySelector(".side-composer .send-button").click()');
     await until('document.querySelector(".side-feed")?.innerText.includes("连续 5 分钟超过错误率阈值")');

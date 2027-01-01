@@ -9,6 +9,7 @@ import SidebarMenu, {type MenuAnchor} from './SidebarMenu';
 import SidebarAccount, {type SidebarIdentity, type FooterMenu} from './SidebarAccount';
 import {useSidebarDrag} from './sidebarDrag';
 import {editable,SharedIcon,TeamChildren,type useTeamActions,type Team} from './teamProjects';
+import {CopyChat} from './ChatLinks';
 import './sidebar.css';
 
 type Project = ProjectRecord & {sessions: Conversation[]; groupId?: string; pinnedAt: number; team?:Team};
@@ -613,6 +614,8 @@ export default function Sidebar(props: Props) {
       </> : menuChat && <>
         {!archive && <button role="menuitem" onClick={() => closeAction(() => props.onAction('pin', menuChat))}>{menuChat.meta.pinned ? <PinOff size={15}/> : <Pin size={15}/>} {menuChat.meta.pinned ? '取消置顶' : '置顶聊天'}</button>}
         <button role="menuitem" onClick={() => closeAction(() => props.onAction('rename', menuChat))}><Pencil size={15}/>重命名</button>
+        {!menuChat.meta.team_space_required && !menuChat.meta.creation_session && !menuChat.meta.im_provider &&
+          <CopyChat id={menuChat.id} close={()=>setMenu(null)} notify={props.onError}/>}
       </>}
       last={menuProject?.team?undefined:menuProject ? <>
         <div className="sidebar-menu-separator" role="separator"/>

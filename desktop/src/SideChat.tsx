@@ -218,7 +218,7 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,on
       </div>}
       {current?.has_more&&Number(current.ledger_start)>(snapshot?.count||0)&&<button onClick={()=>setLimit(n=>n+80)}>载入较早消息</button>}
       {!visible.length&&!tab.created&&<MessageSquare className="side-empty" size={22}/>}
-      {visible.map(g=>g.assistant?<AssistantTurn key={g.id} cid={id} messages={g.messages} questions={g.questions} {...turns.forGroup(g)} showProcessingLabel readOnly onAction={action} onFile={p=>void openFile(p).catch(e=>error(e.message))}/>:<MessageBubble key={g.id} cid={id} message={g.messages[0]} active={active} readOnly onAction={action} onFile={p=>void openFile(p).catch(e=>error(e.message))}/>)}
+      {visible.map(g=>g.assistant?<AssistantTurn key={g.id} cid={id} openChat={openChat} messages={g.messages} questions={g.questions} {...turns.forGroup(g)} showProcessingLabel readOnly onAction={action} onFile={p=>void openFile(p).catch(e=>error(e.message))}/>:<MessageBubble key={g.id} cid={id} message={g.messages[0]} active={active} readOnly onAction={action} onFile={p=>void openFile(p).catch(e=>error(e.message))}/>)}
       {active&&!turns.activeGroup&&<RunStatus label={turns.runLabel}/>}
       {turns.userStopped&&!turns.stoppedGroup&&<RunStatus label="已停止"/>}
     </div>

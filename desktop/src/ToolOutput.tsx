@@ -12,7 +12,8 @@ const call = <T = any,>(params:any) => window.cowork.call<T>('task.output', para
 const statusNames:Record<string,string> = {running:'运行中', succeeded:'已完成', failed:'失败', cancelled:'已停止', unknown:'结果未确认'};
 const preview = (text:string) => new TextDecoder().decode(new TextEncoder().encode(text).slice(-8192)).replace(/\r\n?/g,'\n').trimEnd().split('\n').slice(-8);
 
-function ParallelToolItem({row,scope,cid,onFile}:{row:ParallelToolRow;scope:string;cid:string;onFile:(path:string)=>void}) {
+type SourceLink = (name:string,result:any)=>ReactNode;
+function ParallelToolItem({row,scope,cid,onFile,sourceLink}:{sourceLink:SourceLink;row:ParallelToolRow;scope:string;cid:string;onFile:(path:string)=>void}) {
   const [expanded,setExpanded]=useDisclosure<boolean>(scope+':'+row.index,false);
   const icons:Record<string,typeof Wrench>={file:FileText,document:FileText,folder:Folder,search:Search,image:ImageIcon,history:BookOpen};
   const Icon=icons[row.kind] || Wrench;
@@ -26,6 +27,7 @@ function ParallelToolItem({row,scope,cid,onFile}:{row:ParallelToolRow;scope:stri
       </button>
       {row.paths.length ? row.paths.map(path=><button className="text-link process-path parallel-target" key={path} title={path} onClick={()=>onFile(path)}>{path.split(/[\\/]/).pop() || path}</button>)
         : row.target && <span className="parallel-target" title={row.target}>{row.target}</span>}
+      {row.status==='ok' && sourceLink(row.name,row.result)}
       <small className="parallel-item-state" data-failed={row.failed || undefined}><StateIcon size={12}/>{row.state}</small>
       {row.duration!=null && <small className="process-duration">{formatDuration(row.duration)}</small>}
     </div>
@@ -41,7 +43,8 @@ function ParallelToolItem({row,scope,cid,onFile}:{row:ParallelToolRow;scope:stri
   </div>;
 }
 
-export function ParallelToolProcess({cid,runId,callId,args,result,progress,running,details,onFile}: {
+export function ParallelToolProcess({cid,runId,callId,args,result,progress,running,details,onFile,sourceLink}: {
+  sourceLink:SourceLink;
   cid:string;runId:string;callId:string;args:any;result:any;progress?:SubcallProgress;running:boolean;details:()=>void;onFile:(path:string)=>void;
 }) {
   const scope='parallel-expanded:'+cid+':'+runId+':'+callId;
@@ -58,12 +61,13 @@ export function ParallelToolProcess({cid,runId,callId,args,result,progress,runni
       <button className="process-tool-detail" onClick={details} aria-label={'查看'+title+'详情'}>详情 <ExternalLink size={12}/></button>
     </div>
     {aggregate.error && <p className="process-tool-error error-text">{parallelOutputText(aggregate.error)}</p>}
-    {expanded ? <div className="parallel-items">{rows.map(row=><ParallelToolItem key={row.index} row={row} scope={scope} cid={cid} onFile={onFile}/>)}{!rows.length && <p className="muted">{running?'正在准备查询':'没有可展示的子项，详情中可查看返回值'}</p>}</div>
+    {expanded ? <div className="parallel-items">{rows.map(row=><ParallelToolItem sourceLink={sourceLink} key={row.index} row={row} scope={scope} cid={cid} onFile={onFile}/>)}{!rows.length && <p className="muted">{running?'正在准备查询':'没有可展示的子项，详情中可查看返回值'}</p>}</div>
       : <div className="parallel-summary">{rows.map(row=>row.target.split(/[\\/]/).pop() || row.title).join('、')}</div>}
   </div>;
 }
 
-export function ToolProcess({cid,runId,callId,title,name,state,running,result,failed,details,children,expandedContent,showName=true,readOnly=false}: {
+export function ToolProcess({cid,runId,callId,title,name,state,running,result,failed,details,children,expandedContent,source,showName=true,readOnly=false}: {
+  source?:ReactNode;
   cid:string;runId?:string;callId:string;title:string;name:string;state:string;running:boolean;result?:string;failed:boolean;details:()=>void;children?:ReactNode;expandedContent?:ReactNode;showName?:boolean;readOnly?:boolean;
 }) {
   const [expanded,setExpanded] = useDisclosure<boolean>('tool-expanded:'+cid+':'+(runId || '')+':'+callId, false);
@@ -90,10 +94,12 @@ export function ToolProcess({cid,runId,callId,title,name,state,running,result,fa
   const text=output?.preview || result || '';
   const hasOutput=!['request_user_input','request_user_approval'].includes(name) && Boolean(text || output || ['bash','run_python_code','run_node_code','run_skill_script','install_package'].includes(name));
   const duration=output && Math.max(0,(output.finished_at || Date.now()/1000)-output.started_at);
+  const status = <><small className="process-tool-state" data-failed={failed || output?.status==='failed' || undefined}>{state==='正在停止' ? state : output ? statusNames[output.status] || state : state}</small>{duration != null && <small className="process-duration">{formatDuration(duration)}</small>}</>;
   return <div ref={root} className="process-step tool-step" data-reading-key={'tool:'+callId}>
     <Wrench className="timeline-node" size={14} aria-hidden="true"/>
     <div className="process-tool-heading">
-      <button className="process-tool" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}><ChevronRight className={expanded?'rotated':''} size={13} aria-hidden="true"/><span>{title}</span><small className="process-tool-state" data-failed={failed || output?.status==='failed' || undefined}>{state==='正在停止' ? state : output ? statusNames[output.status] || state : state}</small>{duration != null && <small className="process-duration">{formatDuration(duration)}</small>}</button>
+      <button className="process-tool" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}><ChevronRight className={expanded?'rotated':''} size={13} aria-hidden="true"/><span>{title}</span>{!source && status}</button>
+      {source && <>{source}{status}</>}
       <button className="process-tool-detail" aria-label={'查看'+title+'详情'} onClick={details}>详情 <ExternalLink size={12}/></button>
     </div>
     {showName && title!==name && <code className="process-tool-name">{name}</code>}

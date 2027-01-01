@@ -160,7 +160,7 @@ export class MessageProjection {
       const id = toolKey(event.run_id,data.id), prior = live.get(id);
       live.set(id, {order:prior?.order ?? live.size, position:event.persisted_position ?? prior?.position, source:event.source_message_id,
         message:{id, role: 'tool', tool_call_id: data.id, content: data.result || '', result_obj: data.result_obj,
-          meta: {turn_id: event.run_id, tool_name: data.name}}});
+          meta: {turn_id: event.run_id, tool_name: data.name, failed: data.meta?.failed}}});
       continue;
     }
     const id = event.source_message_id || `live-${event.run_id || ''}`;
@@ -410,31 +410,13 @@ export function messageGroups(messages: Message[], questions: QuestionRecord[] =
 export type HistorySource = {conversation_id:string; message_id:string; title:string; created_at?:number; digest:string};
 export type HistoryBack = {to:string; from:string; message:string; target?:string; side?:HistorySource};
 
-/** Only completed reads supply links. Search hits and model-written URLs do not. */
-export function historySources(messages: Message[]) {
-  const sources = new Map<string, HistorySource>();
-  const calls = new Map<string,string>();
-  function collect(name:string, result:any) {
-    const source = result?.history_source;
-    if (name === 'history_read' && !result?.error && source?.conversation_id && source.message_id &&
-        source.message_id === result.message_id && source.title && source.digest) {
-      // Several reads may cover the same exchange. Link each chat once,
-      // preferring the most recent original message even for out-of-order calls.
-      const previous=sources.get(source.conversation_id);
-      if (!previous || (source.created_at || 0) >= (previous.created_at || 0))
-        sources.set(source.conversation_id,source);
-    }
-  }
-  for (const message of messages) {
-    for (const tool of message.tool_calls || []) calls.set(tool.id,tool.function?.name || tool.name);
-    if (message.role !== 'tool' || !message.tool_call_id || message.meta?.failed) continue;
-    const name = calls.get(message.tool_call_id) || message.meta?.tool_name;
-    const result = message.result_obj;
-    if (name === 'parallel_tools' && Array.isArray(result?.results)) {
-      for (const row of result.results) if (row?.status === 'ok') collect(row.name,row.result);
-    } else collect(name,result);
-  }
-  return [...sources.values()];
+/** A reference points to the exact message read by this tool call. */
+export function historySource(name:string, result:any): HistorySource | undefined {
+  if (name !== 'history_read' || !result || result.error || result.ok === false || result.cancel_requested ||
+      (result.status && !['ok','completed','succeeded'].includes(result.status))) return;
+  const source = result?.history_source;
+  if (source?.conversation_id && source.message_id && source.message_id === result.message_id &&
+      typeof source.title === 'string' && source.title && source.digest) return source;
 }
 
 export function replyParts(messages: Message[]) {

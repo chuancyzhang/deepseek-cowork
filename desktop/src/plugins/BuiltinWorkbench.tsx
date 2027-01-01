@@ -72,6 +72,7 @@ export default function BuiltinWorkbench({embedded=false}:{embedded?:boolean}) {
     activateFile, openFile, saveEditor, reloadFile, saveCopy, changeEditor, closeEditor, createDocument, goRoute, openSettings,
     messages, questions, editor, registry,
   } = useWorkbench();
+  const openChat = useCallback((peer_id:string)=>onMessageAction('peer',{id:'',role:'user',meta:{peer_id}}),[onMessageAction]);
   const sidebarTools = useCallback((target: HTMLDivElement | null) => {host.set('navigation:sidebarTools', target);}, [host]);
   const sidebarTasks = useCallback((target: HTMLDivElement | null) => {host.set('navigation:sidebarTasks', target);}, [host]);
   const [homeEditor] = useHostField('home:open', false);
@@ -452,7 +453,7 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
       onInteractionDone={rowHandlers.done}
       onHistory={rowHandlers.history}
       onHistoryRetry={rowHandlers.retry}
-      messages={group.messages} cid={current!.id} onAction={onMessageAction} onFile={rowHandlers.file}
+      messages={group.messages} cid={current!.id} onAction={onMessageAction} onFile={rowHandlers.file} openChat={openChat}
       videoFiles={videoLayout.files.size ? videoLayout.files : undefined} videoTasks={videoRows.get(group.id)}/>
       : <MessageBubble key={current!.id + ':' + message.id} cid={current!.id} message={message} active={active} onAction={onMessageAction} onFile={onMessageFile}/>}</WindowRow>;}) }</ShareAnswer.Provider>
             {current?.has_newer && <button className="load-history" disabled={olderLoading} onClick={()=>void pageHistory('newer',true)}>较新的消息</button>}
@@ -495,7 +496,7 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
             saved={()=>{shareAnswer('');teams.refresh();setNotice({text:'已分享到「'+team.name+'」。',conversationId:current!.id});}}/></Suspense>}
 <DraftRecovery pending={drafts.needsRecovery(selectedId.current)} busy={sending} recover={retry => void recoverSend(retry)}/>
           {current?.meta.ppt_agent_mode && <p className="muted" role="status">PPT 助手已下线，历史与文件保留。后续消息将通过普通对话处理。</p>}
-          <Composer openChat={peer_id=>onMessageAction('peer',{id:'',role:'user',content:'',meta:{peer_id}})} drafts={drafts} useAction={usePluginAction} modes={registry.inventory.modes} creation={creationOpen && Boolean(current?.meta.creation_session)} enterCreation={embedded&&apps.active?()=>apps.run(()=>apps.design(apps.active)):enterCreation} exitCreation={exitCreation} conversation={current} conversations={conversations} settings={settings} text={draft} setText={setDraft} attachments={attachments} setAttachments={setAttachments} skills={selectedSkills} active={active} sending={sending} textarea={composer} ensureConversation={ensureConversation} preferences={preferences} send={send} stop={stop} attach={attach} browseLibrary={browseLibrary} openFile={path => void openFile(path).catch(error)} route={async next => {if (next === 'settings') setSettingsTab('models'); await goRoute(next);}} error={error}
+          <Composer openChat={openChat} drafts={drafts} useAction={usePluginAction} modes={registry.inventory.modes} creation={creationOpen && Boolean(current?.meta.creation_session)} enterCreation={embedded&&apps.active?()=>apps.run(()=>apps.design(apps.active)):enterCreation} exitCreation={exitCreation} conversation={current} conversations={conversations} settings={settings} text={draft} setText={setDraft} attachments={attachments} setAttachments={setAttachments} skills={selectedSkills} active={active} sending={sending} textarea={composer} ensureConversation={ensureConversation} preferences={preferences} send={send} stop={stop} attach={attach} browseLibrary={browseLibrary} openFile={path => void openFile(path).catch(error)} route={async next => {if (next === 'settings') setSettingsTab('models'); await goRoute(next);}} error={error}
             home={home}
             setupModel={() => host.set('setup:open', true)}
             selectModel={async id => {await preferences({selected_model_id: id}); setSettings(await call('settings.select_model', {model_id: id}));}}

@@ -10,7 +10,7 @@
 }
 .chat-link-overlay [role=link]:hover {background:color-mix(in srgb,var(--link) 16%,transparent)}
 .chat-link-overlay [role=link]:focus-visible {outline:2px solid var(--link)}
-.chat-inline-link.text-link {display:inline;white-space:normal;overflow-wrap:anywhere;font:inherit;padding:0 3px}
+.chat-inline-link.text-link {display:inline;white-space:normal;overflow-wrap:anywhere;font:inherit;padding:0 3px;color:var(--link);text-decoration:underline;text-underline-offset:3px}
 .chat-copy button {display:flex;align-items:center;width:100%;white-space:nowrap;gap:6px}
 .chat-copy>button svg:last-child {margin-left:auto}
 .chat-copy [role=menu] {border-left:1px solid var(--line);margin:2px 0 4px 12px;padding-left:3px}

@@ -62,6 +62,16 @@ export function useChatTargets(enabled:boolean, cid?:string, ids?:string[]) {
   return state;
 }
 
+/** Resolve titles in a batch, scoped to this chat. A streaming ID may still be incomplete. */
+export function useMarkdownChats(text:string, cid?:string, open?:(id:string)=>void, streaming=false) {
+  const links=useMemo(()=>cid && open && text.includes('cowork://chats/') ? matches(text) : [],[text,cid,open]);
+  const ids=[...new Set(links.filter(link=>!streaming || link.end<text.length).map(link=>link.id))];
+  const {items,loading,error}=useChatTargets(ids.length>0,cid,ids);
+  if(!links.length || !open)return;
+  const targets=new Map(items.map(item=>[item.id,item]));
+  return {open,loading,error,byUrl:new Map(links.map(link=>[link.value,targets.get(link.id)]))};
+}
+
 export function LinkedText({text, titles, open}: {text:string; titles:Record<string,string>; open:(id:string)=>void}) {
   const parts=[];let start=0;
   for(const m of matches(text)){

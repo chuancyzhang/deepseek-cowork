@@ -1982,8 +1982,12 @@ store=DesktopChatStorage(str(Path(os.environ["COWORK_APP_DATA_DIR"])/"chat_histo
 prior,chat,side=sys.argv[1:]
 store.save_conversation(chat,[dict(id="first",role="user",content="本月要开始试运行。"),
     dict(id="noted",role="assistant",content="好的。"),
-    dict(id="question",role="user",content="上次说的项目试运行，最后定了多久？")],title="确认试运行周期")
-store.save_conversation(side,[dict(id="review",role="user",content="第二周复核问题。")],title="复核清单")
+    dict(id="question",role="user",content="项目试运行最后定了多久？请附上来源。")],title="确认试运行周期")
+link="cowork://chats/"+prior
+tick=chr(96)
+store.save_conversation(side,[dict(id="review",role="user",content="第二周复核问题。"),
+    dict(id="formats",role="assistant",content="参考 [原安排]("+link+") 和 "+link+"。\n\n"+tick+"open "+link+tick+
+         "\n\n"+tick*3+"\n"+link+"\n"+tick*3+"\n\n[已删除的聊天](cowork://chats/missing)")],title="复核清单")
 rows=[]
 for i in range(140):
     turn={"turn_id":"turn-"+str(i)}
@@ -1995,50 +1999,80 @@ for i in range(140):
     rows.append(dict(id="a"+str(i),role="assistant",content="试运行改为两周，第一周收集反馈，第二周复核问题。" if i==40 else "第 "+str(i)+" 项已经核对。",meta=turn,created_at=1797040800+i))
 store.save_conversation(prior,rows,title="项目试运行安排")
 ctx={"conversation_id":chat,"chat_storage":store,"run_context":{"desktop_long_context":{"enabled":False}}}
-hit=history_search("改为两周",scope="all",_context=ctx)["matches"][0]
+search=history_search("改为两周",scope="all",_context=ctx)
+hit=search["matches"][0]
 args=dict(message_id=hit["id"],conversation_id=hit["conversation_id"])
 result=history_read(**args,_context=ctx)
 batch={"results":[dict(name="history_read",status="ok",result=history_read(mid,conversation_id=cid,_context=ctx))
     for cid,mid in [(prior,"a39"),("","first"),(side,"review")]]}
 store.save_conversation(chat,store.get_messages(chat)+[
+    dict(id="find",role="assistant",content="",tool_calls=[dict(id="search",type="function",
+        function=dict(name="history_search",arguments=json.dumps(dict(query="改为两周",scope="all"))))]),
+    dict(id="found",role="tool",tool_call_id="search",result_obj=search,content=json.dumps(search,ensure_ascii=False)),
     dict(id="read",role="assistant",content="",tool_calls=[dict(id="lookup",type="function",
         function=dict(name="history_read",arguments=json.dumps(args))),dict(id="batch",type="function",
         function=dict(name="parallel_tools",arguments="{}"))]),
     dict(id="result",role="tool",tool_call_id="lookup",result_obj=result,content=json.dumps(result,ensure_ascii=False)),
     dict(id="others",role="tool",tool_call_id="batch",result_obj=batch,content=json.dumps(batch,ensure_ascii=False)),
-    dict(id="final",role="assistant",content="最后定的是 **两周**。第一周收集反馈，第二周复核问题。")],title="确认试运行周期")
+    dict(id="final",role="assistant",content="最后定的是 **两周**。第一周收集反馈，第二周复核问题。\n\n来源："+tick+link+tick)],title="确认试运行周期")
 `;
   require('node:child_process').execFileSync(process.env.COWORK_PYTHON,['-X','utf8','-B','-c',seed,prior.id,chat.id,side.id],{cwd:path.resolve(__dirname,'../..'),windowsHide:true});
   window.setSize(1120,740);
   await rpc('conversation.rename',{conversation_id:prior.id,title:'项目试运行安排（已确认）'});
   await rpc('conversation.rename',{conversation_id:chat.id,title:'确认试运行周期'});
-  const clickSource=()=>read('document.querySelector(".history-sources button").click()');
+  const source='.process-timeline .history-source';
+  const inline='#message-final .chat-inline-link';
+  const openProcess=async()=>{
+    await until('!!document.querySelector("#message-final")');
+    await read('document.querySelector("#message-final").closest(".assistant-turn").querySelector(".process-summary[aria-expanded=false]")?.click()');
+    await until('document.querySelectorAll(".process-timeline .history-source").length===4');
+  };
+  const clickSource=index=>read(`document.querySelectorAll("${source}")[${index}].click()`);
   await until('[...document.querySelectorAll(".history-select")].some(el=>el.textContent.includes("确认试运行周期"))');
   await read('[...document.querySelectorAll(".history-select")].find(el=>el.textContent.includes("确认试运行周期")).click()');
-  await until('document.querySelector(".history-sources button")?.textContent.includes("项目试运行安排")');
-  assert.equal(await read('document.querySelectorAll(".history-sources button").length'),3);
+  await until(`document.querySelector("${inline}")?.textContent==="项目试运行安排（已确认）"`);
+  assert.ok(await read('!document.querySelector(".history-sources,.history-source,.process-timeline") && !document.querySelector("#message-final").innerText.includes("cowork://")'));
+  await snap('chat-history-collapsed');
+  await fill('.composer textarea','按两周的安排整理一份计划');
+  await read(`document.querySelector("${inline}").click()`);
+  await until('document.querySelector(".title-button")?.textContent==="项目试运行安排（已确认）" && !!document.querySelector(".header-title .back-link")');
+  await clickText('.header-title .back-link','返回原聊天');
+  await until('!!document.querySelector("#message-final") && document.querySelector(".composer textarea")?.value==="按两周的安排整理一份计划"');
+  await fill('.composer textarea','');
+  await openProcess();
+  const processText=await read('document.querySelector("#message-final").closest(".assistant-turn").querySelector(".process-timeline").innerText');
+  assert.match(processText,/搜索聊天记录/);
+  assert.match(processText,/查阅聊天/);
+  assert.doesNotMatch(processText,/history_(search|read)/);
+  assert.deepEqual(await read(`Array.from(document.querySelectorAll("${source}"),b=>b.textContent)`),['项目试运行安排','项目试运行安排','确认试运行周期','复核清单']);
   await snap('chat-history-sources');
   await fill('.composer textarea','按两周的安排整理一份计划');
-  await clickSource();
+  await clickSource(0);
   await until('document.querySelector(".title-button")?.textContent==="项目试运行安排（已确认）" && !!document.querySelector("#message-a40")');
   await until('(()=>{const r=document.querySelector("#message-a40").getBoundingClientRect(),v=document.querySelector(".message-scroll").getBoundingClientRect();return r.top>=v.top-1 && r.bottom<=v.bottom+1})()');
   await snap('chat-history-target');
   await clickText('.header-title .back-link','返回原聊天');
-  await until('!!document.querySelector(".history-sources") && document.querySelector(".composer textarea")?.value==="按两周的安排整理一份计划"');
-  await read('document.querySelectorAll(".history-sources button")[1].click()');
+  await until('!!document.querySelector("#message-final") && document.querySelector(".composer textarea")?.value==="按两周的安排整理一份计划"');
+  await openProcess();
+  await clickSource(2);
   await until('!!document.querySelector(".header-title .back-link") && document.querySelector("#message-first").getBoundingClientRect().top>=document.querySelector(".message-scroll").getBoundingClientRect().top-1');
   await clickText('.header-title .back-link','返回原聊天');
-  await until('!document.querySelector(".header-title .back-link") && !!document.querySelector(".history-sources")');
-  await read('document.querySelectorAll(".history-sources button")[2].click()');
-  await until('!!document.querySelector(".side-chat #message-review")');
+  await until('!document.querySelector(".header-title .back-link")');
+  await openProcess();
+  await clickSource(3);
+  await until('!!document.querySelector(".side-chat #message-review") && document.querySelectorAll(".side-chat #message-formats .chat-inline-link").length===2');
+  assert.ok(await read('[...document.querySelectorAll("#message-formats .chat-inline-link")].every(b=>b.textContent==="项目试运行安排（已确认）")'));
+  assert.ok(await read('document.querySelector("#message-formats").innerText.includes("聊天不可用")'));
+  assert.deepEqual(await read('Array.from(document.querySelectorAll("#message-formats code"),b=>b.textContent.trim())'),['open cowork://chats/'+prior.id,'cowork://chats/'+prior.id]);
   await clickText('.header-title .back-link','返回原聊天');
-  await until('!document.querySelector(".header-title .back-link") && !!document.querySelector(".history-sources")');
+  await until('!document.querySelector(".header-title .back-link")');
+  await openProcess();
   window.setSize(900,680);window.webContents.setZoomFactor(1.25);
   await rpc('settings.theme',{theme:'dark'});await until('document.documentElement.dataset.theme==="dark"');
   await snap('chat-history-narrow');
-  assert.ok(await read('document.querySelector(".history-sources").scrollWidth<=document.querySelector(".history-sources").clientWidth+1'));
+  assert.ok(await read('[...document.querySelectorAll(".process-tool-heading,.parallel-item-heading")].every(el=>el.scrollWidth<=el.clientWidth+1)'));
   await rpc('conversation.delete',{conversation_id:prior.id});
-  await clickSource();
+  await clickSource(0);
   await until('document.body.innerText.includes("来源聊天已删除")');
   assert.equal(await read('document.querySelector(".composer textarea").value'),'按两周的安排整理一份计划');
   console.log('CHAT_SOURCES_OK '+JSON.stringify({scale:screen.getPrimaryDisplay().scaleFactor,zoom:window.webContents.getZoomFactor(),size:window.getSize()}));

@@ -8,12 +8,12 @@ import { Blocks, Star, FileOutput, Presentation, FileSpreadsheet, BookOpen, Chec
 import {agentRecords, agentTools} from './subagents';
 import type { FileReference, Message, TurnFile } from './types';
 import {FileSummary} from './WorkspaceChanges';
-import {LinkedText} from './ChatLinks';
-import { messageText, toolErrorText, messageTime, replyParts, historySources, elapsedTime, thinkingTime, formatDuration, type TurnTiming, type QuestionRecord } from './runtime';
+import {LinkedText,useMarkdownChats} from './ChatLinks';
+import { messageText, toolErrorText, messageTime, replyParts, historySource, elapsedTime, thinkingTime, formatDuration, type TurnTiming, type QuestionRecord } from './runtime';
 import {useDisclosure} from './host/context';
 import {videoPathKey} from './host/videoTasks';
 import InlineVisualization from './InlineVisualization';
-import { markdownFilePath, markdownUrl, messageAttachments, remarkFileReferences } from './attachments';
+import { markdownFilePath, markdownUrl, messageAttachments, remarkReferences } from './attachments';
 import Interaction from './Interaction';
 import MermaidDiagram from './MermaidDiagram';
 import SnippetPreview from './SnippetPreview';
@@ -21,7 +21,7 @@ import ImageAttachments, {ImagePreviewLink, isImageAttachment} from './ImageAtta
 import {reviewTitle, type ReviewSummary} from './reviews';
 import {ParallelToolProcess,ToolProcess} from './ToolOutput';
 import DocumentRenderPreview, {documentRenderScope, documentRenderTitle} from './DocumentRenderPreview';
-import {parallelProgressKey,toolRunId,type ParallelProgress} from './parallelTools';
+import {historyTools,parallelProgressKey,toolRunId,type ParallelProgress} from './parallelTools';
 
 export function MediaResult({file,cid,onFile,onPlayable,taskId,onMissing}: {
   file: FileReference; cid: string; onFile: (path: string) => void; onPlayable?: (playable: boolean) => void;
@@ -68,7 +68,7 @@ function CodeBlock({ children, text }: { children?: React.ReactNode; text?:strin
   }}>{copied ? <Check size={14}/> : <Copy size={14}/>}</button><pre ref={source}>{text!=null && (!children || text.length>=8192) ? <code><LongText text={text}/></code> : children}</pre>{failure && <p className="error-text" role="alert">{failure}</p>}</div>;
 }
 
-const MarkdownContext = createContext<{previewScope: string; offset?:number; fenceSource?:string; cid?: string; files?: FileReference[]; onFile?: (path: string) => void}>({previewScope:''});
+const MarkdownContext = createContext<{chats?:ReturnType<typeof useMarkdownChats>; previewScope: string; offset?:number; fenceSource?:string; cid?: string; files?: FileReference[]; onFile?: (path: string) => void}>({previewScope:''});
 function remarkMarkdownLayout({streaming}: {streaming: boolean}) {
   return (tree: any, file: any) => {
     const visit = (node: any, topLevel=false) => {
@@ -110,7 +110,13 @@ function MarkdownPre({children, node}: any) {
 const markdownComponents: Components = {
   pre: MarkdownPre,
   a: function MarkdownLink({href, children}) {
-    const {cid, files, onFile} = useContext(MarkdownContext);
+    const {cid, files, onFile, chats} = useContext(MarkdownContext);
+    if (href && chats?.byUrl.has(href)) {
+      const target = chats.byUrl.get(href);
+      if (!target) return <span className="muted" title={chats.error}>{chats.loading ? '聊天' : '聊天不可用'}</span>;
+      return <button className="text-link chat-inline-link" title={'打开'+target.title}
+        onClick={()=>chats.open(target.id)}>{target.title}</button>;
+    }
     const external = /^https?:/i.test(href || '');
     const image = cid && files?.find(file => file.kind === 'image' && file.url === href);
     if (image && cid) return <ImagePreviewLink cid={cid} file={image} onOpen={onFile}>{children}</ImagePreviewLink>;
@@ -131,14 +137,16 @@ const markdownComponents: Components = {
   }
 };
 
-type MarkdownProps={text:string;onFile?:(path:string)=>void;files?:FileReference[];streaming?:boolean;previewScope?:string;cid?:string};
+type MarkdownProps={text:string;openChat?:(id:string)=>void;onFile?:(path:string)=>void;files?:FileReference[];streaming?:boolean;previewScope?:string;cid?:string};
 const emptyFiles:FileReference[]=[];
-const MarkdownPart=memo(function MarkdownPart({text,onFile,files=emptyFiles,streaming=false,previewScope='',cid,offset}:MarkdownProps & {offset:number}) {
+const MarkdownPart=memo(function MarkdownPart({text,onFile,openChat,files=emptyFiles,streaming=false,previewScope='',cid,offset}:MarkdownProps & {offset:number}) {
+  const fence=plainFence(text);
+  const chats=useMarkdownChats(fence ? '' : text,cid,openChat,streaming);
   // A single ordinary paragraph has no Markdown constructs or cross-block references.
   if(text.length>=8192 && !files.length && /^[\p{L}\p{N} ，。！？、；：]+$/u.test(text))return <p>{text}</p>;
-  const fence=plainFence(text);
 
   const resolveUrl: UrlTransform = (url, key, node) => {
+    if (key === 'href' && chats?.byUrl.has(url)) return url;
     if (key === 'href' && /^[a-z]:(?:%5c|%2f)/i.test(url)) {
       const path = videoPathKey(markdownFilePath(url));
       // Markdown escapes punctuation, including the backslash before a dotted Windows directory.
@@ -151,8 +159,8 @@ const MarkdownPart=memo(function MarkdownPart({text,onFile,files=emptyFiles,stre
     }
     return markdownUrl(url);
   };
-  return <MarkdownContext.Provider value={{previewScope, cid, files, onFile, offset, fenceSource:fence?.source}}><ReactMarkdown urlTransform={resolveUrl}
-    remarkPlugins={[remarkGfm, [remarkFileReferences, files], [remarkMarkdownLayout, {streaming}]]} components={markdownComponents}>{fence?.markdown ?? text}</ReactMarkdown></MarkdownContext.Provider>;
+  return <MarkdownContext.Provider value={{previewScope, cid, files, onFile, chats, offset, fenceSource:fence?.source}}><ReactMarkdown urlTransform={resolveUrl}
+    remarkPlugins={[remarkGfm, [remarkReferences, files, chats && [...chats.byUrl.keys()]], [remarkMarkdownLayout, {streaming}]]} components={markdownComponents}>{fence?.markdown ?? text}</ReactMarkdown></MarkdownContext.Provider>;
 });
 
 export function Markdown({part,...props}:MarkdownProps & {part?:number}) {
@@ -229,7 +237,8 @@ function PeerMessage({scope, title, verb, text, openPeer, details, time}: {
 }
 
 export const ShareAnswer = createContext<((text:string)=>void)|null>(null);
-const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, active, cid, answerOnly = false, changeSummary, readOnly = false, videoFiles }: {
+const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, openChat, active, cid, answerOnly = false, changeSummary, readOnly = false, videoFiles }: {
+  openChat?: (id:string)=>void;
   message: Message; active: boolean; cid: string; onAction: (action: string, message: Message) => void; onFile: (path: string) => void; answerOnly?: boolean; changeSummary?: ReactNode; readOnly?: boolean; videoFiles?: ReadonlyMap<string, unknown>;
 }) {
   const share=useContext(ShareAnswer);
@@ -277,7 +286,7 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, a
     {!answerOnly && !!message.reasoning_content && <Disclosure stateKey={cid + ':' + message.id} kind="thinking" title={<><Sparkles size={13}/>深度思考</>}><div className="markdown" data-reading-key={'thinking:'+message.id}><Markdown text={message.reasoning_content} streaming={message.live} onFile={onFile} cid={cid}/></div></Disclosure>}
     {!answerOnly && !!message.tool_calls?.length && <div className="message-tool-calls">{message.tool_calls.map((tool, index) => <button className="message-tool-link" key={tool.id || index} onClick={() => onAction('tool', {...message, tool_call_id: tool.id})}><Wrench size={14}/><span>{tool.function?.name || tool.name || '工具调用'}</span><ChevronDown size={13}/></button>)}</div>}
     {!!otherFiles.length && <div className="message-files">{otherFiles.map(file => <button key={file.path} title={file.path} onClick={() => onFile(file.path)}><FileText size={14}/>{file.pastedTextLabel || file.name}</button>)}</div>}
-    {text && <div className="markdown">{message.role === 'user' ? <UserText text={text} scope={cid + ':' + message.id} links={message.meta?.chat_links} open={peer_id=>onAction('peer',{...message,meta:{peer_id}})}/> : text.split(/^::cowork-inline-vis\{file="([a-z0-9][a-z0-9.-]*\.html)"\}\s*$/m).map((part, index) => index % 2 ? <InlineVisualization key={part} cid={cid} file={part}/> : <Markdown key={index} part={index} text={part} streaming={message.live} onFile={onFile} files={referencedFiles} previewScope={cid+':'+message.id+':'+index} cid={cid}/>)}</div>}
+    {text && <div className="markdown">{message.role === 'user' ? <UserText text={text} scope={cid + ':' + message.id} links={message.meta?.chat_links} open={peer_id=>onAction('peer',{...message,meta:{peer_id}})}/> : text.split(/^::cowork-inline-vis\{file="([a-z0-9][a-z0-9.-]*\.html)"\}\s*$/m).map((part, index) => index % 2 ? <InlineVisualization key={part} cid={cid} file={part}/> : <Markdown key={index} part={index} text={part} openChat={openChat} streaming={message.live} onFile={onFile} files={referencedFiles} previewScope={cid+':'+message.id+':'+index} cid={cid}/>)}</div>}
     {message.meta?.late_replies?.map((reply:any)=><PeerMessage key={reply.reply_to}
       scope={cid+':late:'+reply.reply_to} title={reply.source_title} verb="稍后回复 · 未加入新任务" text={reply.text}
       openPeer={()=>onAction('peer',{...message,meta:{peer_id:reply.source_id}})}/>)}
@@ -386,25 +395,24 @@ class ProcessScrollAnchor extends Component<{open: boolean; runId?:string; child
   render() {return <section className="assistant-turn" data-notice-run={this.props.runId} ref={this.section}>{this.props.children}</section>;}
 }
 
-export const AssistantTurn = memo(function AssistantTurn({messages, cid, active, onAction, onFile, timing, activeRun, interactionRun = activeRun, showDuration = true, showProcessingLabel = false, stopped = false, statusLabel = '正在处理', questions = [], onInteractionDone = () => {}, reviewTask, onHistory, onHistoryRetry, readOnly = false, videoFiles, videoTasks, parallelProgress}: {
+export const AssistantTurn = memo(function AssistantTurn({messages, cid, active, onAction, onFile, openChat, timing, activeRun, interactionRun = activeRun, showDuration = true, showProcessingLabel = false, stopped = false, statusLabel = '正在处理', questions = [], onInteractionDone = () => {}, reviewTask, onHistory, onHistoryRetry, readOnly = false, videoFiles, videoTasks, parallelProgress}: {
   messages: Message[]; cid: string; active: boolean; onAction: (action: string, message: Message) => void; onFile: (path: string) => void; timing?: TurnTiming; activeRun?: string; interactionRun?: string; showDuration?: boolean; showProcessingLabel?: boolean; stopped?: boolean; statusLabel?: string; questions?: QuestionRecord[]; onInteractionDone?: (requestId: string) => void; reviewTask?: ReviewSummary; onHistory?: (files: TurnFile[], selected?: string) => void; onHistoryRetry?: () => void; readOnly?: boolean;
+  openChat?: (id:string)=>void;
   videoFiles?: ReadonlyMap<string, unknown>; videoTasks?: ReactNode; parallelProgress?:ParallelProgress;
 }) {
   const {answer, results, hasProcess: messageProcess} = replyParts(messages);
-  const sources = historySources(messages);
-  const origin = answer || messages[0];
-  const summaryLinks = <>
-    {!!sources.length && <div className="history-sources"><span>已查阅</span>{sources.map(source => {
-      const time=messageTime(source.created_at);
-      return <button className="text-link" key={source.conversation_id} title={`查看原文 · ${source.title} ${time?.full || ''}`}
-        onClick={()=>onAction('history-source',{...origin,meta:{...origin.meta,history_source:source,origin_chat:cid}})}>
-        <MessageSquare size={14} aria-hidden="true"/><span>{source.title}</span>
-        {time && <time dateTime={time.iso}>{time.label}</time>}<ExternalLink size={12} aria-hidden="true"/>
-      </button>;
-    })}</div>}
-    <FileSummary references={messages.flatMap(message => (message.file_references || []).filter(file => file.references.some(reference => messageText(message.content).includes(reference)))).filter(file => !['image','audio','video'].includes(file.kind))}
-      records={onHistory ? messages.flatMap(message => message.turn_files || []) : []} openFile={onFile} openHistory={onHistory} failure={messages.find(message => message.file_history_error)?.file_history_error} retry={onHistoryRetry}/>
-  </>;
+  function sourceLink(name:string, result:any) {
+    const source = historySource(name,result);
+    if (!source || !openChat) return null;
+    const origin = answer || messages[0];
+    const time = messageTime(source.created_at);
+    return <button className="text-link history-source" title={`查看原文 · ${source.title} ${time?.full || ''}`}
+      onClick={()=>onAction('history-source',{...origin,meta:{...origin.meta,history_source:source,origin_chat:cid}})}>
+      {source.title}
+    </button>;
+  }
+  const summaryLinks = <FileSummary references={messages.flatMap(message => (message.file_references || []).filter(file => file.references.some(reference => messageText(message.content).includes(reference)))).filter(file => !['image','audio','video'].includes(file.kind))}
+      records={onHistory ? messages.flatMap(message => message.turn_files || []) : []} openFile={onFile} openHistory={onHistory} failure={messages.find(message => message.file_history_error)?.file_history_error} retry={onHistoryRetry}/>;
   const hasProcess = messageProcess || questions.length > 0;
   const running = Boolean(activeRun && timing?.end == null);
   const [now, setNow] = useState(() => Date.now() / 1000);
@@ -451,7 +459,7 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
     const toolName = tool.function?.name || tool.name || result?.meta?.tool_name;
     const desktop = ['computer_windows','computer_observe','computer_action'].includes(toolName);
     const interrupted = desktop && ['cancelled','unknown'].includes(resultObject?.status);
-    const failed = !interrupted && Boolean(resultObject?.error || ['failed', 'error', 'partial_error', 'denied'].includes(resultObject?.status));
+    const failed = !interrupted && Boolean(result?.meta?.failed || resultObject?.error || ['failed', 'error', 'partial_error', 'denied'].includes(resultObject?.status));
     // Waiting updates the original invocation; its protocol records remain in history/details.
     if (toolName === 'wait_tool') return null;
     if (!readOnly && agentTools.has(toolName)) {
@@ -464,7 +472,8 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
         </div>)}</div>
       </Disclosure></div>;
     }
-    const title = toolTitles.get(toolName) || toolName || '工具调用';
+    const historyTool = historyTools.get(toolName);
+    const title = historyTool?.title || toolTitles.get(toolName) || toolName || '工具调用';
     const toolQuestions = questions.filter(question => question.callId === tool.id);
     const mediaSnapshot = (toolName === 'media_create' || toolName === 'media_task') && resultObject?.task_id;
     const state = result ? failed ? '失败' : resultObject?.cancel_requested ? '正在停止' : resultObject?.status === 'cancelled' ? '已停止' : resultObject?.status === 'unknown' ? '结果未确认' : mediaSnapshot ? '已返回' : ['running','queued'].includes(resultObject?.status) ? '运行中' : '已完成'
@@ -485,7 +494,7 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
     const communicationTitle=toolName==='conversation_communicate'
       ? ({list:'查看可协作的聊天',inspect:'查看聊天进展',send:'发送协作消息',subscribe:'开始监督主聊天',unsubscribe:'结束监督'} as Record<string,string>)[args.action]
       : undefined;
-    if(toolName==='parallel_tools')return <ParallelToolProcess key={cid+':'+runId+':'+tool.id} cid={cid} runId={runId} callId={tool.id}
+    if(toolName==='parallel_tools')return <ParallelToolProcess sourceLink={sourceLink} key={cid+':'+runId+':'+tool.id} cid={cid} runId={runId} callId={tool.id}
       args={args} result={resultObject ?? result?.content} progress={parallelProgress?.get(parallelProgressKey(runId,tool.id))} running={running}
       details={()=>onAction('tool',{...message,tool_call_id:tool.id})} onFile={onFile}/>;
     const paths = ['path','file_path','filename','file'].flatMap(key => typeof args?.[key] === 'string' ? [args[key]] : []);
@@ -494,7 +503,9 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
     const documentRender = toolName === 'document_render';
     const documentPath = String(args.path || resultObject?.path || '');
     return <ToolProcess key={cid+':'+(message.meta?.turn_id || message.meta?.ui_turn_id || timing?.id || activeRun || '')+':'+tool.id} cid={cid} runId={message.meta?.turn_id || message.meta?.ui_turn_id || timing?.id || activeRun} callId={tool.id}
-      title={communicationTitle || (documentRender ? documentRenderTitle(resultObject, args) : title)} name={toolName || ''} state={state} running={running} failed={failed} readOnly={readOnly} showName={!documentRender && !desktop && !communicationTitle}
+      title={communicationTitle || (documentRender ? documentRenderTitle(resultObject, args) : title)} name={toolName || ''} state={state} running={running} failed={failed} readOnly={readOnly}
+      showName={!documentRender && !desktop && !communicationTitle && !historyTool}
+      source={!failed && sourceLink(toolName,resultObject)}
       result={result ? messageText(resultObject?.output_preview || resultObject?.content || resultObject?.stdout || result.content).slice(-8192) : ''}
       expandedContent={desktop && images.length ? <ImageAttachments cid={cid} files={images} onOpen={onFile}/> : documentRender && resultObject && !failed && resultObject.ok !== false
         ? <DocumentRenderPreview cid={cid} callId={tool.id} sourcePath={documentPath} result={resultObject} onFile={onFile}/> : undefined}
@@ -518,7 +529,7 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
         </button>}
       {hasProcess && open && <div className="process-timeline">{messages.map(message => <div key={message.id} id={message !== answer ? 'message-' + message.id : undefined}>
       {!!message.reasoning_content && <div className="process-step" data-reading-key={'thinking:'+message.id}><Sparkles className="timeline-node" size={14}/><Disclosure stateKey={cid + ':' + message.id} kind="thinking" title={<>深度思考{thoughtDuration(message)}</>}><div className="markdown"><Markdown text={message.reasoning_content} streaming={message.live} onFile={onFile} cid={cid}/><button className="text-link" onClick={() => void window.cowork.call('clipboard.write', {text: message.reasoning_content})}>复制思考原文</button></div></Disclosure></div>}
-      {message !== answer && message.role === 'assistant' && messageText(message.content) && <div className="process-step stage-text" data-reading-key={'stage:'+message.id}><FileText className="timeline-node" size={14}/><Markdown text={messageText(message.content)} streaming={message.live} onFile={onFile} files={message.file_references} previewScope={cid+':'+message.id} cid={cid}/></div>}
+      {message !== answer && message.role === 'assistant' && messageText(message.content) && <div className="process-step stage-text" data-reading-key={'stage:'+message.id}><FileText className="timeline-node" size={14}/><Markdown text={messageText(message.content)} openChat={openChat} streaming={message.live} onFile={onFile} files={message.file_references} previewScope={cid+':'+message.id} cid={cid}/></div>}
       {message.tool_calls?.map(tool => toolRow(message, tool, results.get(tool.id)))}
       {message.role === 'tool' && !callIds.has(message.tool_call_id) && toolRow(message, {id: message.tool_call_id}, message)}
       {questions.filter(question => !question.callId && question.sourceId === (message.meta?.ui_source_message_id || message.id)).map(questionRow)}
@@ -526,7 +537,7 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
     {!hasProcess && !task && (running || stopped
       ? <RunStatus label={running ? statusLabel : '已停止'} duration={durationLabel}/>
       : durationLabel && <div className="process-duration">{durationLabel}</div>)}
-    {answer ? <MessageBubble message={answer} cid={cid} active={active} onAction={onAction} onFile={onFile} answerOnly readOnly={readOnly} changeSummary={summaryLinks} videoFiles={videoFiles}/> : summaryLinks}
+    {answer ? <MessageBubble message={answer} cid={cid} openChat={openChat} active={active} onAction={onAction} onFile={onFile} answerOnly readOnly={readOnly} changeSummary={summaryLinks} videoFiles={videoFiles}/> : summaryLinks}
     {videoTasks}
   </ProcessScrollAnchor>;
 }, (prior, next) => {

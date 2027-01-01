@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {MarkdownBlocks, plainFence} from '../src/markdownBlocks.ts';
-import {mergeWindowEvents, contextRecoveryForRun, displayMessages, mergeEvents, messageGroups, replyParts, MessageProjection, unwrapEvents, messageTime, conversationTime, turnTimings, elapsedTime, thinkingTime, interactionRecords, isUserStopped, toolErrorText } from '../src/runtime.ts';
+import {mergeWindowEvents, contextRecoveryForRun, displayMessages, mergeEvents, messageGroups, replyParts, historySource, MessageProjection, unwrapEvents, messageTime, conversationTime, turnTimings, elapsedTime, thinkingTime, interactionRecords, isUserStopped, toolErrorText } from '../src/runtime.ts';
 import { UsageProjection, generationRates } from '../src/usageMetrics.ts';
 import { conversationFiles } from '../src/attachments.ts';
 import {agentRecords, childMessages} from '../src/subagents.ts';
@@ -423,6 +423,19 @@ test('guidance divides live and saved output at receipt time without altering pr
   const partial=displayMessages(saved,events.slice(2));
   assert.equal(partial.filter(m=>m.id==='a').length,1);
   assert.equal(partial.find(m=>m.id==='a').content,saved[2].content);
+});
+
+test('event-only history reads keep their own source and a failed call cannot claim one',()=>{
+  const source={conversation_id:'prior',message_id:'original',title:'试运行',digest:'content-digest'};
+  const result={message_id:source.message_id,history_source:source};
+  const events=[['search','history_search',result],['first','history_read',result],
+    ['stale','history_read',{...result,message_id:'changed'}],['denied','history_read',{...result,status:'denied'}]]
+    .map(([id,name,result_obj])=>({type:'tool_result',run_id:'r',source_message_id:'a',data:{id,name,result_obj}}));
+  const saved=[{id:'u',role:'user',content:'试运行的决定',meta:{turn_id:'r'}},
+    {id:'a',role:'assistant',content:'两周',meta:{engine_id:'dsh',turn_id:'r'}}];
+  const {results}=replyParts(displayMessages(saved,events));
+  assert.deepEqual([...results.values()].map(m=>historySource(m.meta.tool_name,m.result_obj)),
+    [undefined,source,undefined,undefined]);
 });
 
 test('DSH keeps guidance before the answer and tools in the process during streaming, commit and reload',()=>{

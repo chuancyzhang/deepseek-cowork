@@ -45,11 +45,15 @@ export function parallelPreview(value:any) {
   return {text:preview,truncated:preview!==text};
 }
 
+export const historyTools = new Map([
+  ['history_search',{title:'搜索聊天记录',kind:'search'}],
+  ['history_read',{title:'查阅聊天',kind:'history'}],
+]);
 const actions:Record<string,{title:string;kind:string}> = {
   text_file_read:{title:'读取文件',kind:'file'},read_file:{title:'读取文件',kind:'file'},document_read:{title:'读取文档',kind:'file'},
   document_render:{title:'渲染文档',kind:'document'},
   workspace_list_files:{title:'查看目录',kind:'folder'},grep:{title:'搜索内容',kind:'search'},glob:{title:'查找文件',kind:'search'},
-  view_image:{title:'查看图片',kind:'image'},history_search:{title:'搜索对话历史',kind:'search'},history_read:{title:'读取历史消息',kind:'history'},
+  view_image:{title:'查看图片',kind:'image'},
 };
 export type ParallelToolRow = {
   index:number;name:string;args:any;title:string;kind:string;target:string;paths:string[];
@@ -60,11 +64,11 @@ export type ParallelToolRow = {
 export function parallelToolRows(argumentsValue:any,resultValue:any,progress:SubcallProgress={},running=false):ParallelToolRow[] {
   const args=objectValue(argumentsValue),result=objectValue(resultValue);
   const calls=Array.isArray(args.calls)?args.calls:[];
-  const results=new Map<number,any>((Array.isArray(result.results)?result.results:[]).map((item:any)=>[item.index,item]));
+  const results=new Map<number,any>((Array.isArray(result.results)?result.results:[]).map((item:any,index:number)=>[item.index ?? index,item]));
   const indices=[...new Set([...calls.map((_:any,index:number)=>index),...results.keys(),...Object.keys(progress).map(Number)])].sort((a,b)=>a-b);
   return indices.map(index=>{
     const call=calls[index] || {},final=results.get(index),live=progress[index],name=final?.name || live?.name || call.name || '工具调用';
-    const parameters=objectValue(call.args),action=actions[name] || {title:name,kind:'tool'};
+    const parameters=objectValue(call.args),action=historyTools.get(name) || actions[name] || {title:name,kind:'tool'};
     const paths=[...new Set(['path','file_path','filename','file'].flatMap(key=>typeof parameters[key]==='string'?[parameters[key]]:[]))];
     const images=(final?.result?.content_parts || []).filter((part:any)=>part.type==='input_image' && typeof part.path==='string')
       .map((part:any)=>({path:part.path,name:part.name || part.path.split(/[\\/]/).pop()}));

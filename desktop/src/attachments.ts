@@ -40,18 +40,22 @@ export function conversationFiles(messages: Message[]): MessageFile[] {
   return [...files.values()].reverse();
 }
 
-/** Link validated file references in prose/inline code, never fenced commands. */
-export function remarkFileReferences(files: FileReference[] = []) {
+/** Link references in prose or inline code, never inside another link or a code block. */
+export function remarkReferences(files: FileReference[] = [], chatUrls: string[] = []) {
   const references = files.flatMap(file => file.references.map(text => ({text, url:file.url})))
     .filter(item => item.text).sort((a,b) => b.text.length - a.text.length);
+  const prose = references.concat(chatUrls.map(url => ({text:url, url})));
   return (tree: any) => {
+    if (!prose.length) return;
     const visit = (node: any) => {
       if (!node.children || ['link','linkReference','code','html'].includes(node.type)) return;
       node.children = node.children.flatMap((child: any) => {
         if (!['text','inlineCode'].includes(child.type)) {visit(child); return [child];}
+        // A backticked address is a link, a command containing one is still code.
+        const candidates = child.type === 'inlineCode' && !chatUrls.includes(child.value) ? references : prose;
         const result = []; let remaining = child.value;
         while (remaining) {
-          const match = references.map(item => ({...item,index:remaining.indexOf(item.text)})).filter(item => item.index >= 0)
+          const match = candidates.map(item => ({...item,index:remaining.indexOf(item.text)})).filter(item => item.index >= 0)
             .sort((a,b) => a.index - b.index || b.text.length - a.text.length)[0];
           if (!match) {result.push({...child,value:remaining}); break;}
           if (match.index) result.push({...child,value:remaining.slice(0,match.index)});

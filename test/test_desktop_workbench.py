@@ -310,6 +310,59 @@ def test_browser_legacy_unknown_can_be_resolved_with_next_action(tmp_path):
         ledger.close()
 
 
+def test_browser_resolution_placeholder_never_resolves_or_replays_input(tmp_path):
+    import pytest
+    from core.chat_storage import ChatStorage
+    from core.desktop_workbench import DesktopWorkbench
+    from core.runtime_ledger import RuntimeLedger
+    from core.workbench import WorkbenchError
+
+    ledger = RuntimeLedger(ChatStorage(str(tmp_path / 'history.sqlite')))
+    service = SimpleNamespace(ledger=ledger, request_agent=Mock(return_value={'status': 'ok'}))
+    workbench = DesktopWorkbench(service)
+    browser = workbench.browser
+    tab = workbench.store.open('chat', 'web')
+    sent = []
+
+    def respond(event):
+        if event['event'] != 'browser_host':
+            return
+        data = event['data']
+        action = data['arguments']['action']
+        try:
+            browser.dispatch('browser.host_dispatch', {'id': data['id'], 'action': action})
+        except WorkbenchError as error:
+            result = {'ok': False, 'status': error.code, 'executed': False}
+        else:
+            sent.append(action)
+            state = 'verified' if action == 'fill' else 'unknown'
+            result = {'ok': state == 'verified', 'status': state, 'effect_state': state, 'executed': True}
+            browser.dispatch('browser.host_receipt', {'id': data['id'], 'result': result})
+        browser.dispatch('browser.host_result', {'id': data['id'], 'result': result})
+
+    service.publish = respond
+
+    def act(action, receipt_id=''):
+        return browser.execute('chat', 'browser_action', {
+            'tab_id': tab.id, 'action': action, 'receipt_id': receipt_id, 'resolution': 'completed',
+        }, {'run_id': 'run'})
+
+    try:
+        assert act('fill')['ok']
+        assert act('click')['status'] == 'unknown'
+        pending = browser.unresolved('chat', tab.id)
+        assert pending['effect_state'] == 'unknown'
+        assert act('click')['executed'] is False
+        with pytest.raises(WorkbenchError, match='没有匹配'):
+            act('click', 'other:0')
+        with pytest.raises(WorkbenchError, match='没有匹配'):
+            act('resolve_unknown')
+        assert browser.unresolved('chat', tab.id) == pending
+        assert sent == ['fill', 'click']
+    finally:
+        ledger.close()
+
+
 def test_builtin_browser_image_uses_conversation_attachment_pipeline(tmp_path):
     import base64
     import io

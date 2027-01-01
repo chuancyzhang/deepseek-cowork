@@ -161,12 +161,13 @@ class DesktopBrowser:
                     raise WorkbenchError('human_control', '请先接管网页。')
             arguments = dict(args)
             reconciled = None
-            if action == 'browser_action' and (args.get('action') == 'resolve_unknown' or args.get('receipt_id') or args.get('resolution')):
+            # A default resolution alone is not an instruction to reconcile a previous action.
+            if action == 'browser_action' and (args.get('action') == 'resolve_unknown' or str(args.get('receipt_id') or '').strip()):
                 if identity and self.w.s.request_agent({**identity, 'action': 'workbench_active'}).get('status') != 'ok':
                     raise WorkbenchError('cancelled', '任务已取消，回执未修改。')
                 record = self.unresolved(cid, tab.id)
                 if not record or args.get('receipt_id') != record.get('receipt_id'):
-                    raise WorkbenchError('invalid_receipt', '没有匹配的待核实动作。')
+                    raise WorkbenchError('invalid_receipt', '此标签没有匹配的待核实动作。请重新观察页面，核对待处理的回执编号。')
                 if args.get('resolution') not in {'completed', 'not_executed', 'abandoned'}:
                     raise ValueError('请根据现场选择 completed、not_executed 或 abandoned 结论。')
                 request = {'cid': cid, 'tab_id': tab.id, 'receipt': record}

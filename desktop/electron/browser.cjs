@@ -76,7 +76,11 @@ class BrowserHost {
     });
     wc.on('will-navigate', (event, url) => { if (!/^https?:\/\//i.test(url) && !(item.localRoot && url.startsWith(`cowork-local://${tab.id}/`))) event.preventDefault(); });
     wc.on('did-start-navigation', (_event, _url, inPlace, isMainFrame) => { if (isMainFrame) { if(!inPlace)item.ready = false; item.failed = false; item.revision++; } });
-    wc.on('did-finish-load', () => { item.ready = true; void this.state(item).catch(() => {}); });
+    wc.on('did-finish-load', () => {
+      // A parked page can finish loading before its first frame accepts pointer input.
+      if (this.visible !== item) wc.invalidate();
+      item.ready = true; void this.state(item).catch(() => {});
+    });
     // A 204/download/cancelled navigation can keep the current document and
     // stop loading without emitting did-finish-load.
     wc.on('did-stop-loading', () => { if(!item.failed)item.ready = true; void this.state(item).catch(() => {}); });

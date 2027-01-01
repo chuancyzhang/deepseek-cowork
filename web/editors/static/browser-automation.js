@@ -6,8 +6,11 @@
   const rectOf = el => {const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height];};
   const visible = el => {const s=getComputedStyle(el),r=el.getBoundingClientRect();return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'&&s.visibility!=='collapse';};
   const textOf = el => String(el.innerText ?? el.textContent ?? '').trim();
+  function ariaName(el) {
+    return el.getAttribute('aria-label') || (el.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>el.getRootNode().getElementById?.(id)?.textContent||'').join(' ').trim();
+  }
   function nameOf(el) {
-    return (el.getAttribute('aria-label') || (el.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>el.getRootNode().getElementById?.(id)?.textContent||'').join(' ').trim() ||
+    return (ariaName(el) ||
       [...(el.labels||[])].map(label=>label.textContent).join(' ') || el.getAttribute('alt') || el.getAttribute('placeholder') ||
       (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)?'':textOf(el)) || el.getAttribute('title') || '').trim();
   }
@@ -53,9 +56,22 @@
     return [];
   }
   function targetOf(args){return args.target||{element_id:args.element_id};}
+  function ambiguous(found) {
+    const candidates=found.slice(0,12).map(el=>{
+      const item={id:ref(el),role:roleOf(el),name:nameOf(el).slice(0,180)};
+      const region=el.parentElement?.closest('form,section,dialog,fieldset,[role="form"],[role="dialog"],[role="region"],[role="group"]');
+      if(region){
+        item.within=ref(region);
+        item.region_name=(ariaName(region)||region.title||region.querySelector(':scope > :is(legend,h1,h2,h3,h4,h5,h6)')?.textContent||'').trim().slice(0,100);
+      }
+      return item;
+    });
+    return {...fail('ambiguous_target','匹配到 '+found.length+' 个目标，请限定所在区域或使用元素引用。'),candidates};
+  }
   function unique(target) {
     let found;try{found=find(target);}catch(e){return fail('invalid_target',e.message);}
-    if(found.length!==1)return {...fail(found.length?'ambiguous_target':'element_unavailable',found.length?'匹配多个目标，请限定区域或使用元素引用。':'目标不存在，请重新观察。'),candidates:found.slice(0,12).map(el=>({id:ref(el),role:roleOf(el),name:nameOf(el).slice(0,180)}))};
+    if(!found.length)return {...fail('element_unavailable','目标不存在，请重新观察。'),candidates:[]};
+    if(found.length>1)return ambiguous(found);
     return {ok:true,el:found[0]};
   }
   function fact(el,field){return field==='text'?textOf(el):field==='name'?nameOf(el):field==='value'?valueOf(el):field==='checked'?Boolean(el.checked):field==='disabled'?Boolean(el.disabled||el.getAttribute('aria-disabled')==='true'):field==='exists'?Boolean(el):null;}
@@ -162,7 +178,7 @@
     if(condition.state==='url')return {ok:true,matched:condition.equals!==undefined?location.href===condition.equals:location.href.includes(String(condition.includes||''))};
     let nodes;try{nodes=find(condition.target||{});}catch(e){return fail('invalid_target',e.message);}
     if(condition.state==='hidden'||condition.state==='detached')return {ok:true,matched:condition.state==='detached'?!nodes.length:!nodes.some(visible)};
-    if(nodes.length>1)return fail('ambiguous_target','等待条件匹配多个目标，请限定区域。');
+    if(nodes.length>1)return ambiguous(nodes);
     const el=nodes[0];if(!el)return {ok:true,matched:false};
     const matched=condition.state==='attached'?true:condition.state==='visible'?visible(el):condition.state==='checked'?Boolean(el.checked)===condition.equals:
       condition.state==='text'?textOf(el)===condition.equals:condition.state==='value'?valueOf(el)===condition.equals:false;

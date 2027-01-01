@@ -31,7 +31,7 @@ app.whenReady().then(async () => {
       <p id="clock">Time</p><p id="price">Price 10</p><input aria-label="Amount" oninput="this.value=this.value.toUpperCase()"><input aria-label="Name">
       <select aria-label="City"><option value="a">A</option><option value="b">B</option></select><label><input type="checkbox">Agree</label>
       <button id="count" onclick="window.totalClicks=(window.totalClicks||0)+1;document.querySelector('#result').textContent='Count '+window.totalClicks">Count</button><p id="result">Count 0</p>
-      <section aria-label="First"><button>Duplicate</button></section><section aria-label="Second"><button>Duplicate</button></section>
+      <section aria-label="First"><button>Duplicate</button></section><section aria-label="Second"><span><button onclick="this.textContent='Chosen'">Duplicate</button></span></section>
       <input type="file" id="upload" aria-label="Upload" multiple style="display:none"><a download href="/download">Download</a><a href="/no-download">Pending download</a>
       <button onclick="window.open('/frame')">Popup</button><button onclick="document.querySelector('#result').textContent=confirm('Continue?')?'Accepted':'Declined'">Dialog</button>
       <div id="shadow"></div><iframe src="/frame"></iframe><iframe src="http://localhost:${server.address().port}/frame"></iframe>
@@ -94,12 +94,15 @@ app.whenReady().then(async () => {
     assert.deepEqual([...pixel], [80,160,32,255], 'capture must contain the page, not a blank surface');
     if (zoom === 1 && process.env.COWORK_BROWSER_SCREENSHOT) await fs.writeFile(process.env.COWORK_BROWSER_SCREENSHOT, image.toPNG());
     const text = `query-${zoom}`;
-    const fill = await request('browser_action', {action:'fill', element_id:initial.elements.find(el => el.tag === 'input').id, page_version:initial.page_version, text});
+    // A model may populate unrelated optional fields even for a single action.
+    const extra = zoom === 1 ? {target:{element_id:'',role:'',name:'',label:'',text:'',selector:'',within:''},
+      steps:[{action:'fill',element_id:'',text:''}],receipt_id:'',resolution:'completed'} : {};
+    const fill = await request('browser_action', {action:'fill', ...extra, element_id:initial.elements.find(el => el.tag === 'input').id, page_version:initial.page_version, text});
     assert.equal(fill.status, 'verified', JSON.stringify(fill));
     const {result:filled} = await observe();
     // Use screenshot/CSS coordinates at zoom 80%, beyond the native DIP width.
     const coords = await wc.executeJavaScript(`(()=>{const r=document.querySelector('button').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
-    const click = await request('browser_action', {action:zoom === .8 ? 'click_at' : 'click', ...coords,
+    const click = await request('browser_action', {action:zoom === .8 ? 'click_at' : 'click', ...coords, ...extra,
       element_id:filled.elements.find(el => el.tag === 'button').id, page_version:filled.page_version, screenshot_id:filled.screenshot_id});
     assert.equal(click.status, 'dispatched', JSON.stringify(click));
     await until(() => wc.getURL().includes('/submit') && item.ready);
@@ -149,12 +152,25 @@ app.whenReady().then(async () => {
   item.owner='agent';await wc.loadURL(url+'advanced');
   const semantic=await request('observe');assert.equal(semantic.image_status,'not_requested');assert.equal(semantic.screenshot,undefined);
   const countRef=semantic.elements.find(el=>el.name==='Count').id;
+  const missingVersion=await request('browser_action',{action:'click',element_id:countRef,page_version:'',steps:[]});
+  assert.equal(missingVersion.status,'missing_page_version');assert.equal(missingVersion.executed,false);
+  assert.equal((await request('browser_action',{action:'batch',page_version:semantic.page_version})).status,'invalid_batch');
   await wc.executeJavaScript("document.querySelector('#clock').textContent='New time'");
   const refreshed=await request('observe');assert.equal(refreshed.elements.find(el=>el.name==='Count').id,countRef);
-  let acted=await request('browser_action',{action:'click',element_id:countRef,page_version:semantic.page_version});assert.equal(acted.status,'dispatched',JSON.stringify(acted));
+  let acted=await request('browser_action',{action:'click',element_id:countRef,page_version:semantic.page_version,
+    wait:{state:'text',target:{selector:'#result'},equals:'Count 1'}});
+  assert.equal(acted.status,'dispatched',JSON.stringify(acted));
   assert.equal(await wc.executeJavaScript('window.totalClicks'),1);
   let snapshot=acted.observation;
   acted=await request('browser_action',{action:'click',target:{role:'button',name:'Duplicate'},page_version:snapshot.page_version});assert.equal(acted.status,'ambiguous_target');
+  assert.equal(acted.executed,false);
+  assert.deepEqual(acted.candidates.map(c=>c.region_name),['First','Second']);
+  const within=acted.candidates[1].within;
+  assert(within && within!==acted.candidates[0].within);
+  acted=await request('browser_action',{action:'click',target:{role:'button',name:'Duplicate',within},page_version:snapshot.page_version});
+  assert.equal(acted.status,'dispatched',JSON.stringify(acted));
+  assert.deepEqual(await wc.executeJavaScript("[...document.querySelectorAll('section button')].map(el=>el.textContent)"),['Duplicate','Chosen']);
+  snapshot=acted.observation;
   acted=await request('browser_action',{action:'click',element_id:countRef,page_version:snapshot.page_version,expect:[{target:{selector:'#price'},field:'text',equals:'Price 11'}]});assert.equal(acted.status,'expectation_changed');
   assert.equal(await wc.executeJavaScript('window.totalClicks'),1);
   await wc.executeJavaScript("document.querySelector('#count').outerHTML=document.querySelector('#count').outerHTML");
@@ -171,6 +187,7 @@ app.whenReady().then(async () => {
     {action:'check',target:{label:'Agree'},checked:true},{action:'click',target:{role:'button',name:'Missing'}},
     {action:'fill',target:{label:'Name'},text:'Must not execute'}]});
   assert.equal(acted.completed,3,JSON.stringify(acted));assert.equal(acted.not_executed,1);
+  assert.match(acted.error,/第 4 步.*目标不存在/);
   assert.deepEqual(await wc.executeJavaScript("[document.querySelector('input[aria-label=Name]').value,document.querySelector('select').value,document.querySelector('input[type=checkbox]').checked]"),['Ada','b',true]);
   snapshot=await request('observe');
   await wc.executeJavaScript("document.querySelector('[aria-label=Name]').oninput=function(){this.replaceWith(this.cloneNode(true))};true");

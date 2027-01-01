@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 
 from core.request_snapshot import RequestSnapshotStore, capture_provider_request
-from core.task_details import redact_diagnostic, parsed_result, tool_result_status, tool_result_summary
+from core.task_details import redact_diagnostic, parsed_result, tool_repair_error, tool_result_status, tool_result_summary
 from core.llm.providers import OpenAIProvider
 
 
@@ -128,6 +128,18 @@ class RequestSnapshotTests(unittest.TestCase):
         self.assertEqual(tool_result_status({"status": "partial_apply"}), "partial")
         self.assertEqual(tool_result_status({"ok": True}), "done")
         self.assertNotIn("{", tool_result_summary({"ok": True, "data": [1, 2]}))
+
+    def test_browser_repair_does_not_suggest_repeating_uncertain_input(self):
+        failure = {"executed": True, "status": "unknown", "error": "连接中断 Bearer secret",
+                   "content": "private field", "observation": {"text": "private page"}}
+        message = tool_repair_error("browser_action", failure, "click")
+        self.assertIn("待核实", message)
+        self.assertIn("连接中断", message)
+        self.assertNotIn("未执行", message)
+        self.assertNotIn("secret", message)
+        self.assertNotIn("private", message)
+        failure.update(status="incomplete", effect_state="dispatched")
+        self.assertIn("已发出", tool_repair_error("browser_action", failure, "fill"))
 
 
 if __name__ == "__main__":

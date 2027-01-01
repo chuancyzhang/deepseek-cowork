@@ -181,6 +181,11 @@ class BrowserAutomation {
   }
   async action(request,item,args,index=0){
     request.lastReceipt=null;
+    if(!args.page_version)return failure('missing_page_version','缺少页面版本，请重新观察页面并使用返回的 page_version。');
+    // An all-blank optional target must not mask an explicit node reference.
+    if(args.element_id&&args.target&&!Object.values(args.target).some(value=>String(value??'').trim())){
+      args={...args,target:undefined};
+    }
     const entry=this.observation(request,item,args),operation={...args,dom_version:entry.dom};
     const supported=['click','double_click','hover','check','fill','type','key','select','scroll','scroll_into_view','click_at','drag','drag_at','upload'];
     if(!supported.includes(args.action))return failure('unsupported','不支持的网页操作。');
@@ -271,7 +276,8 @@ class BrowserAutomation {
           if(!pending.result||!pending.result.ok)return this.receipt(request,{ok:false,status:'unknown',error:pending.result?.error||'原动作尚未返回，请核对页面，不要重放。'});}
         return this.receipt(request,{ok:true,status:'dispatched',resumed:pending?.result||null});
       }
-      if(args.steps){if(!Array.isArray(args.steps)||!args.steps.length||args.steps.length>20)throw Error('批量操作限 1–20 步');
+      if(args.action==='batch'){
+        if(!Array.isArray(args.steps)||!args.steps.length||args.steps.length>20)return failure('invalid_batch','批量操作需要 1–20 个步骤。');
         const results=[];let version=args.page_version;
         for(let i=0;i<args.steps.length;i++){
           const step=args.steps[i];if(!step||['batch','dialog','resolve_unknown'].includes(step.action)||step.steps)throw Error('批量步骤无效');
@@ -281,8 +287,12 @@ class BrowserAutomation {
             if(request.dispatched)result=await this.receipt(request,{...result,effect_state:'unknown'});
             else if(request.lastReceipt)result={...request.lastReceipt,...result,executed:request.lastReceipt.executed};}
           results.push(result);
-          if(!result.ok||result.dialog)return {ok:false,status:result.status==='unknown'?'unknown':'incomplete',results,completed:results.filter(r=>r.ok).length,not_executed:args.steps.length-i-1};
-          if(!result.observation?.ok)return {ok:false,status:'incomplete',results,completed:results.length,not_executed:args.steps.length-i-1};version=result.observation.page_version;
+          if(!result.ok||result.dialog||!result.observation?.ok){
+            const reason=result.error||(result.dialog?'请先处理网页对话框。':result.observation?.error||'请重新观察页面。');
+            return {ok:false,status:result.status==='unknown'?'unknown':'incomplete',error:`批量操作在第 ${i+1} 步停止。${reason}`,
+              results,completed:results.filter(r=>r.ok).length,not_executed:args.steps.length-i-1};
+          }
+          version=result.observation.page_version;
         }return {ok:true,status:'completed',results,completed:results.length,not_executed:0};
       }
       return this.action(request,item,args);

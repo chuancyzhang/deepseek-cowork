@@ -59,3 +59,21 @@ def tool_result_summary(value, fallback=""):
     if isinstance(value, str):
         return " ".join(redact_diagnostic(value).split())[:160]
     return fallback or "调用已结束，点击查看完整结果"
+
+
+def tool_repair_error(name, result, action=""):
+    """Summarize the last failure without copying arguments, page contents or tool output."""
+    reason = tool_result_summary(
+        {"error": result.get("error") or result.get("message")}, "请打开工具详情查看原因。"
+    )
+    label = f"工具 {name}" if name else "工具调用"
+    state = ""
+    if name == "browser_action":
+        label = {"click": "网页点击", "fill": "网页填写"}.get(str(action), "网页操作")
+        if result.get("status") == "unknown" or result.get("effect_state") == "unknown":
+            state = "操作结果待核实，请先查看页面，避免重复提交。"
+        elif result.get("executed") is False:
+            state = "本次操作未执行。"
+        elif result.get("executed") is True and not result.get("wait"):
+            state = "操作已发出，请先核对页面。"
+    return f"{label}失败，已停止自动修正。{state}{reason}"

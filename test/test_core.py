@@ -3427,6 +3427,12 @@ class TestLLMWorkerToolLoopGuard(unittest.TestCase):
             shutil.rmtree(temp_dir, ignore_errors=True)
 
     def test_repeated_failed_tool_repair_keeps_visible_call_history(self):
+        self._check_failed_tool_repair("read_file", expected_calls=6, expected_rounds=2)
+
+    def test_browser_repair_reports_last_failure_after_changing_targets(self):
+        self._check_failed_tool_repair("browser_action", expected_calls=3, expected_rounds=3)
+
+    def _check_failed_tool_repair(self, tool_name, expected_calls, expected_rounds):
         class _SkillManagerStub(_PromptSkillManagerStub):
             def __init__(self, *_args, **_kwargs):
                 self.call_count = 0
@@ -3450,10 +3456,14 @@ class TestLLMWorkerToolLoopGuard(unittest.TestCase):
                 return ""
 
             def get_tool_record(self, name):
-                return {"read_only": True, "destructive": False}
+                return {"read_only": name == "read_file", "destructive": False}
 
             def call_tool(self, name, args, context=None):
                 self.call_count += 1
+                if name == "browser_action":
+                    return {"ok": False, "executed": False, "status": "element_unavailable",
+                            "error": f"目标 {self.call_count} 不存在，请重新观察。",
+                            "observation": {"text": "private page contents"}}
                 return {"status": "error", "error": "still unavailable"}
 
             def is_tool_allowed(self, name, run_mode):
@@ -3473,11 +3483,13 @@ class TestLLMWorkerToolLoopGuard(unittest.TestCase):
 
             def chat_stream(self, messages, tools=None, prompt_cache_key=None, request_context=None):
                 self.call_count += 1
+                args = ({"action": "click", "tab_id": "t", "element_id": f"e{self.call_count}"}
+                        if tool_name == "browser_action" else {})
                 yield {
                     "type": "tool_call",
                     "index": 0,
                     "id": f"call-failed-{self.call_count}",
-                    "function": {"name": "read_file", "arguments": "{}"},
+                    "function": {"name": tool_name, "arguments": json.dumps(args)},
                 }
 
         temp_dir = tempfile.mkdtemp()
@@ -3502,13 +3514,20 @@ class TestLLMWorkerToolLoopGuard(unittest.TestCase):
                 worker.run()
 
             self.assertEqual(provider.call_count, 3)
-            self.assertEqual(manager.call_count, 6)
-            self.assertEqual(finished[0].get("error"), "Tool repair budget exhausted.")
+            self.assertEqual(manager.call_count, expected_calls)
+            error = finished[0]["error"]
+            if tool_name == "browser_action":
+                self.assertIn("未执行", error)
+                self.assertIn("目标 3 不存在", error)
+                self.assertNotIn("private page contents", error)
+            else:
+                self.assertIn("read_file", error)
+                self.assertIn("still unavailable", error)
             persistable = filter_persistable_messages(
                 finished[0].get("generated_messages") or []
             )
             self.assertTrue(any(message.get("tool_calls") for message in persistable))
-            self.assertEqual(sum(message.get("role") == "tool" for message in persistable), 2)
+            self.assertEqual(sum(message.get("role") == "tool" for message in persistable), expected_rounds)
             self.assertFalse(any(message.get("role") == "system" and
                 (message.get("meta") or {}).get("runtime_repair_only") for message in persistable))
         finally:

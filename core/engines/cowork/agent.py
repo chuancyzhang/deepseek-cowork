@@ -22,6 +22,7 @@ from core.im_gateway_registry import (
 from core.llm.factory import LLMFactory
 from bootstrap_plugins.session import BootstrapSession
 from core.storage.chat import ChatStorage
+from core.task_details import tool_repair_error
 from core.tool_images import tool_image_content_parts
 from core.capabilities.tool_tasks import ToolTaskManager, ToolEventSignal, WAIT_TOOL_DEFINITION, is_pending_tool_result
 from core.storage.messages import filter_persistable_messages, project_provider_messages
@@ -2970,6 +2971,7 @@ class LLMWorker(ProductWorker):
         reasoning_repetition_count = 0
         force_reply_attempted = False
         tool_failure_repair_count = 0
+        last_tool_error = ""
         previous_provider_messages = None
         grill_checkpoint_prompt_attempts = 0
 
@@ -4026,7 +4028,7 @@ class LLMWorker(ProductWorker):
                                     "timestamp": time.time(),
                                 })
                                 self.finished_signal.emit({
-                                    "error": "Tool repair budget exhausted.",
+                                    "error": last_tool_error,
                                     "generated_messages": generated_messages,
                                     "turn_id": self.turn_id,
                                     "request_id": self.request_id,
@@ -4326,6 +4328,7 @@ class LLMWorker(ProductWorker):
                                 successful_tool_results.append(name)
                             if structured_failure:
                                 failed_tool_results.append(name)
+                                last_tool_error = tool_repair_error(name, result_obj, args.get("action"))
 
                             # Emit Tool Result Signal
                             self.tool_result_signal.emit({
@@ -4502,7 +4505,7 @@ class LLMWorker(ProductWorker):
                             tool_failure_repair_count += 1
                             if tool_failure_repair_count > 2:
                                 self.finished_signal.emit({
-                                    "error": "Tool repair budget exhausted.",
+                                    "error": last_tool_error,
                                     "generated_messages": generated_messages,
                                     "turn_id": self.turn_id,
                                     "request_id": self.request_id,
@@ -4529,6 +4532,7 @@ class LLMWorker(ProductWorker):
                             )
                         else:
                             tool_failure_repair_count = 0
+                            last_tool_error = ""
                         self._checkpoint_generated_ledger(
                             generated_messages,
                             boundary=(

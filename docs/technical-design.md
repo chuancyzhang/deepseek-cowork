@@ -1,6 +1,6 @@
 # DeepSeek Cowork 技术文档
 
-文档适用版本：**5.5.0** · [文档首页](README.md) · [本版说明](releases/5.5.0.md) · [用户手册](user-guide.md) · [企业部署指南](enterprise/deployment.md)
+文档适用版本：**5.5.1** · [文档首页](README.md) · [本版说明](releases/5.5.1.md) · [用户手册](user-guide.md) · [企业部署指南](enterprise/deployment.md)
 
 本文面向开发者和扩展维护者。可以从一次任务在桌面端的入口出发，沿着宿主、Python 服务和持久化记录定位实现。
 
@@ -493,13 +493,33 @@ Remove-Item Env:COWORK_TEST_DESKTOP_SERVICE
 
 ### 1. 确定性打包审计、更新清单与安装器事务
 
-- **单一版本源与出包审计**：`core/app_version.py` 中的 `APP_VERSION` 是唯一代码版本源（升版同步更新 `desktop/package.json`、`desktop/package-lock.json` 根版本、现行文档版本声明及 `docs/releases/版本号.md`，不动历史发布记录）。`desktop/scripts/package.mjs` 组装前端、离线编辑器与冻结 Python 服务后，调用 `scripts/package_release.py` 在隔离目录实测随包 Python 科学计算/图表/文档导入，审计宿主结构、运行时摘要、许可证与空白默认配置（严禁夹带个人配置或退役的 Qt / 旧技能残留，ZIP 顶层目录固定为 `Cowork` 且内部路径控制在 185 个 UTF-16 代码单元以内），最终输出确定性 `cowork-desktop-v版本号-windows-x64.zip` 与 `latest-desktop-windows-x64.json`（其中 `app_layout: "electron"`，`notes` 自动写入对应版本说明全文）。
-- **公共源与企业源更新隔离**：
-  - 个人标准包优先查询公共更新地址（`updates/desktop-windows-x64/latest.json`），网络不可达时回退 GitHub Releases（共享最多 5 次网络重试，版本、字节数与 SHA-256 严格锁定，清单或哈希不符立即中止）。
-  - 企业客户端根据安装目录内的 `enterprise_connection.json` 锁定更新源（免登录检查下载，安装前二次向企业中心确认该推荐版本未被撤下，失败绝不串入公共源）。企业后台离线部署包由 `scripts/package_enterprise.py` 独立构建 Linux `amd64` 镜像并生成 `deployment.json` 与 `SHA256SUMS`。
-  - 管理员上传标准客户端 ZIP 的上限为 `1 GiB`。测试链接由 `web/platform/server/releases.py` 签发，绑定可发布的构建记录，24 小时内有效。测试包通过[独立的安装入口](enterprise/employee-guide.md#更新企业客户端)校验并准备，可重装同版本，不会改动全员推荐版本。
+#### Windows x64 发行文件
+
+版本以 `core/app_version.py` 的 `APP_VERSION` 为准。升版同步更新 `desktop/package.json`、`desktop/package-lock.json` 的根版本、现行文档和[发布记录](releases/index.md)，保留历次版本说明。打包时从 `docs/releases/版本号.md` 读取本次说明写入清单的 `notes`。
+
+| 产物 | 用途 |
+| --- | --- |
+| `cowork-desktop-v版本号-windows-x64.zip` | 含 Python、离线编辑器、DSH 和首次准备工具。用于新安装、旧版迁移、修复及企业后台导入 |
+| `cowork-desktop-update-v版本号-windows-x64.zip` | 5.5.1 之后各版本生成一份，供已安装 5.5.1 或更高版本的用户升级。由更新器读取，无需解压 |
+| `latest-desktop-windows-x64-v2.json` | 同一版本的发现与校验清单。记录平台、版本、发布说明以及每种包的文件名、字节数和 SHA-256。5.5.1 只列完整包 |
+
+`desktop/scripts/package.mjs` 构建前端、离线编辑器、启动器和冻结 Python 服务。随后 `scripts/package_release.py` 验证科学计算、图表和文档导入，核对运行时摘要、许可证、空白配置和 Windows 路径长度。打包完成后在隔离目录还原并逐文件校验，成功后先放置 ZIP，最后替换清单。
+
+#### 生成下一版
+
+1. **保留上一正式版本的标准完整包**。后续构建默认在输出目录中寻找比目标版本低的最高版本。换机器或切换输出目录时，在运行上面的构建命令前用 `$env:COWORK_PREVIOUS_FULL` 指向上一正式版的标准完整 ZIP。不要把未发布候选包混入该目录。缺少基准时构建会停止。
+2. **核对两种包**。在空目录验证首次启动，再用已安装的 5.5.1 和上一版本分别试装同一份增量包。确认更新后的版本、程序文件、DSH 启用和企业归属。完整包以 500 MB 为优化目标，小修复和常规更新分别以 2 MB、10 MB 为参考值。实际大小受累计变更和运行时替换影响，按清单字节数计量。
+3. **分发同一构建**。GitHub 使用 `v版本号` 标签，上传本次清单和它列出的全部 ZIP。公共源把文件放在 `/updates/desktop-windows-x64/`，最后将清单发布为 `latest-v2.json`。旧版清单不能指向新格式。5.5.0 及更早版本按[手册](user-guide.md#检查安装更新与失败恢复)迁移。
+4. **企业分发**。按[管理员指南](enterprise/admin-guide.md#客户端分发)只导入标准完整 ZIP 和新版清单。后台从同一个索引提取增量所需的数据组，追加同一份连接和品牌快照，按企业成品重新计算两份摘要。5.5.1 只生成完整包。离线交付配套企业清单，发布、推荐和撤下以记录为单位。
+
+#### 还原与更新原理
+
+- `scripts/desktop_blocks.py` 通过内容分块、去重和分组压缩生成 ZIP。外层目录固定为 `Cowork`，保留可直接启动的 `deepseek-cowork.exe`。启动器持有安装锁，调用 `scripts/desktop_first_run.py` 构建的独立工具。在同盘暂存目录还原原始文件和内置 DSH ZIP，逐项核对后写入 `desktop-files.json`。首次准备期间需为解压缓存和安装目录同时预留空间，建议在解压 ZIP 后再留出至少 4 GB。异常中断可从相同版本重试。
+- `web/platform/server/desktop_bundle.py` 是打包、首次准备、客户端和企业后台共用的格式实现。每一版只复用 5.5.1 以来各版本在同一路径都有的数据块。曾被修改、删除或恢复的文件会带上无法从所有版本取得的内容。增量包跳过内置 DSH 归档和对应元数据，保留用户环境。适配层与其他程序文件照常更新。
+- 普通版从公共源或 GitHub 的独立 v2 清单中选择包。公共源网络不可达时按原有重试策略改用 GitHub，已选包的版本、大小和摘要保持不变。增量校验失败保留当前安装，用户可以明确选择完整包。企业客户端根据 `enterprise_connection.json` 锁定企业源，以 `package_schema=2` 查询推荐版本，安装前再次确认。企业后台部署包仍由 `scripts/package_enterprise.py` 独立构建。
+
 - **增量准备与独立安装器回滚状态机**：
-  1. `core/desktop_update_payload.py` 对比目标 ZIP 清单与本地现存文件，仅解压准备有差异的文件并持久化缓存（重启后自动核验复用；选择同版本本地 ZIP 则逐项校验修复损坏文件）。
+  1. `core/desktop_update_payload.py` 对比目标清单与本机文件，只在暂存区重建、核验有差异的文件。删除范围取自上次安装清单。重启后核验已准备的更新，原文件缺失时可用完整包修复。
   2. 用户点击“重启并更新”后，宿主生成安装事务 ID，保存全部草稿与恢复副本，关闭新任务入口并启动独立安装器窗口。宿主每 `250 ms` 轮询握手，**最多等待 30 秒确认更新窗口就绪**后才退出旧版（超时或用户取消则安全终止准备进程并恢复旧版使用；更新期间重复启动应用会直接唤回已有更新窗口）。
   3. 握手成功后写入持久 `commit` 并退出主程序；安装器等待主进程完全释放文件（最长 45 秒，全程使用 Windows 扩展路径与独占访问检查），完成备份与原子替换后拉起新版本，通过单实例锁回传校验新窗口与后端服务版本一致后自动清理备份并退出。若新版未能就绪，自动回滚旧版并将诊断原因写入更新页；启动时若发现损坏或属于另一份安装的活动索引，原位改名留证而不阻塞当前恢复，无法自动恢复时保留可见恢复窗口供用户重试或手动确认重装结束旧事务。
 

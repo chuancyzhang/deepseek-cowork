@@ -6,7 +6,7 @@ DeepSeek Cowork 是面向 Windows 的本地桌面 Agent 工作台，把对话提
 
 本项目为个人独立开发项目，与 DeepSeek 官方无隶属关系。
 
-文档适用版本：**5.5.0** · [本版说明](docs/releases/5.5.0.md) · [发布记录](docs/releases/index.md)
+文档适用版本：**5.5.1** · [本版说明](docs/releases/5.5.1.md) · [发布记录](docs/releases/index.md)
 
 ## 核心能力
 
@@ -22,7 +22,7 @@ DeepSeek Cowork 是面向 Windows 的本地桌面 Agent 工作台，把对话提
 
 ## 开始使用
 
-1. 下载并完整解压 `cowork-desktop-v版本号-windows-x64.zip`，在解压后的 `Cowork` 目录中运行 `deepseek-cowork.exe`。
+1. 下载 `cowork-desktop-v版本号-windows-x64.zip`，完整解压到新目录，运行 `Cowork/deepseek-cowork.exe`，等待离线还原完成。从 5.5.0 或更早版本迁移时，先按[升级步骤](docs/user-guide.md#检查安装更新与失败恢复)保留数据。
 2. 首次打开个人版，在欢迎窗口粘贴 DeepSeek API Key，点击“验证并连接”。也可选择其他模型服务、导入设置或连接企业。企业安装包直接点“登录企业账号”。稍后配置时，从首页输入框旁的入口继续。升级安装沿用本机已有配置和聊天记录。
 3. 点击“新建聊天”。处理固定项目时先在输入框下方选择项目（可关联单个或多个本地文件夹），临时任务可直接开始；拖入参考文件并描述你希望得到的成果。
 4. 在对话中跟进执行进度或随时补充要求，完成后点击文件名即可在右侧工作区查看、编辑并保存结果。
@@ -56,7 +56,7 @@ $env:COWORK_PYTHON = (Resolve-Path .venv/Scripts/python.exe).Path
 npm --prefix desktop run package:win
 ```
 
-构建产物位于 `desktop/out/`，包含完整运行目录、发行包 `cowork-desktop-v版本号-windows-x64.zip` 与更新清单 `latest-desktop-windows-x64.json`。本地打包不会自动上传到 [GitHub Releases](https://github.com/chuancyzhang/deepseek-cowork/releases)，代码签名与公开发布独立执行。Apple Silicon Mac 与统信 UOS V25 需在对应目标设备上单独完成发行构建与实机验证。详见[技术文档](docs/technical-design.md#构建与发布)。
+构建产物位于 `desktop/out/`，包含完整运行目录、发行包 `cowork-desktop-v版本号-windows-x64.zip` 与更新清单 `latest-desktop-windows-x64-v2.json`。5.5.1 是起始版本，后续版本另生成一份累计增量包。本地打包不会自动上传到 [GitHub Releases](https://github.com/chuancyzhang/deepseek-cowork/releases)，代码签名与公开发布独立执行。Apple Silicon Mac 与统信 UOS V25 需在对应目标设备上单独完成发行构建与实机验证。详见[技术文档](docs/technical-design.md#构建与发布)。
 
 ## 设计理念
 

@@ -1,7 +1,7 @@
 {
   "name": "cowork-desktop",
   "productName": "DeepSeek Cowork",
-  "version": "5.5.0",
+  "version": "5.5.1",
   "private": true,
   "description": "Local, extensible DeepSeek Cowork desktop",
   "author": "DeepSeek Cowork contributors",

@@ -1,12 +1,17 @@
 # DeepSeek Cowork 文档
 
-文档适用版本：**5.5.0** · [本版说明](releases/5.5.0.md) · [发布记录](releases/index.md) · [项目首页](../README_CN.md)
+文档适用版本：**5.5.1** · [本版说明](releases/5.5.1.md) · [发布记录](releases/index.md) · [项目首页](../README_CN.md)
 
-第一次使用，跟着[用户手册的第一项任务](user-guide.md#开始第一项任务)，把两份方案整理成一张 Excel 对比表。拿到企业安装包后，先按[员工指南](enterprise/employee-guide.md#登录企业)登录，再回到示例。
+**第一次安装或升级到 5.5.1**　Windows x64 请下载完整包并解压到新目录。5.5.1 是接收后续增量更新的起点。已有便携版、准备离线更新或需要修复程序时，先看[选包与恢复](user-guide.md#检查安装更新与失败恢复)。
 
-**从 5.4.8 升级**　默认仍用 Cowork。想用 DeepSeek Harness（DSH），可以在[原对话里切换引擎](user-guide.md#切换执行引擎)。找不到原来的技能、MCP 或插件入口，先查[旧版功能对照](user-guide.md#管理技能连接器与专家)。
+| 从哪里开始 | 推荐阅读顺序 |
+| --- | --- |
+| 个人使用 | [安装并完成第一项任务](user-guide.md#开始第一项任务) → [配置模型](user-guide.md#配置模型与服务) → [选用执行引擎](user-guide.md#切换执行引擎) |
+| 在公司使用 | [获取企业版并登录](enterprise/employee-guide.md#登录企业) → [加入团队](enterprise/employee-guide.md#共同完成任务) → [分享成果](user-guide.md#把做法交给同事) |
+| 负责部署或分发 | [企业版分工](enterprise/README.md) → [部署与升级](enterprise/deployment.md) → [封装、验证和推荐安装包](enterprise/admin-guide.md#客户端分发) |
+| 开发与维护 | [技术设计](technical-design.md) → [构建与发布](technical-design.md#构建与发布) → [版本记录](releases/index.md) |
 
-| 我现在要做什么 | 从这里开始 |
+| 已经在使用，想继续做什么 | 常用入口 |
 | --- | --- |
 | 交付一份文件、跟进几项并行工作 | [完成一项工作](#完成一项工作) · [跨项目查看运行任务](user-guide.md#跨项目查看运行任务) |
 | 连接自己的工具、导入 DSH 插件 | [选择工具或扩展](#选择工具或扩展) |

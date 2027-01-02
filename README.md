@@ -6,7 +6,7 @@ DeepSeek Cowork is a local Windows desktop agent workspace that brings conversat
 
 This is an independent personal project, unaffiliated with DeepSeek.
 
-Documented version: **5.5.0** · [Version notes](docs/releases/5.5.0.md) · [Release history](docs/releases/index.md)
+Documented version: **5.5.1** · [Version notes](docs/releases/5.5.1.md) · [Release history](docs/releases/index.md)
 
 ## Key capabilities
 
@@ -22,7 +22,7 @@ Documented version: **5.5.0** · [Version notes](docs/releases/5.5.0.md) · [Rel
 
 ## Get started
 
-1. Extract the complete `cowork-desktop-vVERSION-windows-x64.zip` archive and launch `deepseek-cowork.exe` inside the extracted `Cowork` folder.
+1. Extract the full `cowork-desktop-vVERSION-windows-x64.zip` archive to a new folder. Launch `Cowork/deepseek-cowork.exe` and let offline setup finish. For 5.5.0 or earlier, keep the old folder and [migrate portable data](docs/user-guide.md#检查安装更新与失败恢复) before first launch.
 2. On first launch, paste your DeepSeek API key and click **Verify and connect**, choose another provider, import settings, or connect to your organization. Enterprise builds start with **Sign in to your organization**. If you skip setup, you can resume it from the chat composer. Upgrades keep your local settings and history.
 3. Start a new chat. Pick a project below the composer when working on existing local folders (single or multi-folder), attach your reference files, and describe what you want produced.
 4. Follow the execution timeline, add follow-up instructions if needed, and click any generated file to inspect, edit, and save it in the right-hand workspace.
@@ -56,7 +56,7 @@ $env:COWORK_PYTHON = (Resolve-Path .venv/Scripts/python.exe).Path
 npm --prefix desktop run package:win
 ```
 
-Packaging outputs the runnable directory, `cowork-desktop-vVERSION-windows-x64.zip`, and `latest-desktop-windows-x64.json` under `desktop/out/`. Local builds are not automatically uploaded to [GitHub Releases](https://github.com/chuancyzhang/deepseek-cowork/releases); code signing and publication are separate steps. Apple Silicon macOS and UOS V25 builds require native packaging and verification on target hardware. See [build and release instructions](docs/technical-design.md#构建与发布).
+Packaging outputs the runnable directory, `cowork-desktop-vVERSION-windows-x64.zip`, and `latest-desktop-windows-x64-v2.json` under `desktop/out/`. Releases after 5.5.1 also produce one cumulative update ZIP. Signing and publishing to [GitHub Releases](https://github.com/chuancyzhang/deepseek-cowork/releases) are separate steps. Apple Silicon macOS and UOS V25 builds require native packaging and verification on target hardware. See [build and release instructions](docs/technical-design.md#构建与发布).
 
 ## Design principles
 

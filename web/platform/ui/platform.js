@@ -826,7 +826,7 @@ function releaseLayout(catalog, selected, deleted=false){
 function releaseFields(item) {
   const size = item.bytes ? (item.bytes / 1024 / 1024).toFixed(1) + " MiB" : "尚未生成";
   return '<div class="admin-detail-head"><h2>' + esc(item.app_version) + '</h2></div><div class="admin-detail-section">' +
-    adminFields([["平台", "Windows " + item.arch], ["包大小", size], ["状态", releaseState(item)],
+    adminFields([["平台", "Windows " + item.arch], ["完整包大小", size], ["状态", releaseState(item)],
       ["创建时间", date(item.created_at)], ["记录标识", item.id.slice(0,8)]]) + '</div>';
 }
 
@@ -840,7 +840,7 @@ function releaseArchiveButton(item, catalog, deleted=false) {
     message(deleted ? "发布记录已恢复。" : "发布记录已删除。", "success");
   }, {danger:!deleted});
 }
-function newRelease(){heading("新建客户端发布","填写程序版本，下一步上传 Windows x64 工作台标准包和更新清单。","/app/releases");content.insertAdjacentHTML("beforeend",'<form class="form" id="release-form"><div class="row"><label>程序版本<input required name="app_version" pattern="[0-9]+\\.[0-9]+\\.[0-9]+" placeholder="例如 5.4.0"></label></div><label>更新说明<textarea name="notes" maxlength="20000"></textarea></label><button class="primary">创建发布记录</button></form>');const form=document.getElementById("release-form");watchForm(form);form.onsubmit=e=>{e.preventDefault();action(async()=>{const result=await api("/admin/client-releases",{method:"POST",body:formData(form)});dirty=false;navigate("/app/releases/"+result.id);});};}
+function newRelease(){heading("新建客户端发布","填写程序版本，下一步上传 Windows x64 工作台标准包和更新清单。","/app/releases");content.insertAdjacentHTML("beforeend",'<form class="form" id="release-form"><div class="row"><label>程序版本<input required name="app_version" pattern="[0-9]+\\.[0-9]+\\.[0-9]+" placeholder="例如 5.5.1"></label></div><label>更新说明<textarea name="notes" maxlength="20000"></textarea></label><button class="primary">创建发布记录</button></form>');const form=document.getElementById("release-form");watchForm(form);form.onsubmit=e=>{e.preventDefault();action(async()=>{const result=await api("/admin/client-releases",{method:"POST",body:formData(form)});dirty=false;navigate("/app/releases/"+result.id);});};}
 async function releaseDetail(id, focus=false){
   const [r,catalog]=await Promise.all([api("/admin/client-releases/"+encodeURIComponent(id)),api("/admin/client-releases")]);
   renderReleaseDetail(r,catalog);
@@ -854,19 +854,35 @@ function renderReleaseDetail(r,catalog) {
     (r.error ? '<div class="note danger">' + esc(r.error) + '</div>' : "") +
     '<div class="admin-record-actions" id="release-actions"></div>');
   if (r.sha256 || (r.connection && Object.keys(r.connection).length)) {
-    pane.insertAdjacentHTML("beforeend", '<details class="section"><summary>文件与企业配置</summary><p class="code">' +
-      esc(r.sha256) + '</p><pre>' + esc(JSON.stringify(r.connection, null, 2)) + '</pre></details>');
+    const digests = Object.entries(r.packages || {full: {sha256: r.sha256}}).map(([kind, item]) =>
+      (kind === "full" ? "完整包" : "增量包") + ' SHA-256<p class="code">' + esc(item.sha256) + '</p>').join("");
+    pane.insertAdjacentHTML("beforeend", '<details class="section"><summary>文件与企业配置</summary>' +
+      (r.sha256 ? digests : "") + '<pre>' + esc(JSON.stringify(r.connection, null, 2)) + '</pre></details>');
   }
   const actions=document.getElementById("release-actions");
   const mutate=async(action,extra={})=>{await api("/admin/client-releases/"+id+"/"+action,{method:"POST",body:{operation_id:operationId(),catalog_revision:catalog.catalog_revision,...extra}});await releaseDetail(id);message("发布目录已更新。","success");};
   if(["draft","failed"].includes(r.state)&&(r.state==="failed"||!["receive","import_pending"].includes(r.stage))){
-    pane.insertAdjacentHTML("beforeend", '<form id="upload-form" class="form admin-detail-section"><label>标准客户端 ZIP（最大 ' + (catalog.max_archive_bytes / 1048576) + ' MiB）<input name="archive" type="file" accept=".zip" required></label><label>更新清单或打包检查报告<input name="report" type="file" accept=".json" required></label><progress id="upload-progress" value="0" max="100" hidden></progress><div class="actions-row"><button class="' +
+    pane.insertAdjacentHTML("beforeend", '<form id="upload-form" class="form admin-detail-section"><label>标准客户端完整 ZIP（最大 ' + (catalog.max_archive_bytes / 1048576) + ' MiB）<input name="archive" type="file" accept=".zip" required></label><label>更新清单或打包检查报告<input name="report" type="file" accept=".json" required></label><progress id="upload-progress" value="0" max="100" hidden></progress><div class="actions-row"><button class="' +
       (r.source_sha256 ? "" : "primary") + '">上传文件</button><button type="button" id="cancel-upload" hidden>取消上传</button></div></form>');
     const form=document.getElementById("upload-form");watchForm(form);form.onsubmit=e=>{e.preventDefault();action(async()=>{const zip=form.elements.archive.files[0],report=form.elements.report.files[0];if(!zip||!report)throw new Error("请选择标准 ZIP 和更新清单或检查报告。");if(zip.size>catalog.max_archive_bytes)throw new Error("客户端 ZIP 超过上传上限（"+(catalog.max_archive_bytes/1048576)+" MiB）。");if(report.size>1024*1024)throw new Error("检查报告超过 1 MiB。");await api("/admin/client-releases/"+id+"/report",{method:"PUT",body:JSON.parse(await report.text())});const progress=document.getElementById("upload-progress"),cancel=document.getElementById("cancel-upload");progress.hidden=false;cancel.hidden=false;form.querySelector("button").disabled=true;try{await new Promise((resolve,reject)=>{const xhr=new XMLHttpRequest();xhr.open("PUT",base+"/api/v1/admin/client-releases/"+id+"/source");xhr.setRequestHeader("X-CSRF-Token",csrf());xhr.upload.onprogress=event=>{if(event.lengthComputable)progress.value=event.loaded/event.total*100;};xhr.onload=()=>{try{resolve(parseApiResponse(xhr.responseText,xhr.status));}catch(error){reject(error);}};xhr.onerror=()=>reject(new Error("上传连接中断，文件选择已保留，请重试。"));xhr.onabort=()=>reject(new Error("上传已取消，可重新上传。"));cancel.onclick=()=>xhr.abort();xhr.send(zip);});dirty=false;await releaseDetail(id);message("源文件已完整接收，可以开始校验与封装。","success");}finally{cancel.hidden=true;form.querySelector("button").disabled=false;}});};
     if(r.source_sha256)actions.append(button("校验并生成企业包",async()=>{await api("/admin/client-releases/"+id+"/prepare",{method:"POST"});await releaseDetail(id);},{primary:true}));
   }
   if(r.state==="processing"||(r.state!=="failed"&&["receive","import_pending"].includes(r.stage))){actions.append(button("取消处理",async()=>{await api("/admin/client-releases/"+id+"/cancel",{method:"POST"});await releaseDetail(id);}));const generation=routeGeneration;releasePoll=setTimeout(()=>{if(generation===routeGeneration)action(()=>releaseDetail(id));},1500);}
-  if(["ready","published"].includes(r.state)){const link=document.createElement("a");link.className="button";link.href=base+"/api/v1/admin/client-releases/"+id+"/download";link.textContent="下载安装包";actions.append(link);const manifest=document.createElement("a");manifest.className="button";manifest.href=base+"/api/v1/admin/client-releases/"+id+"/manifest";manifest.textContent="下载校验清单";actions.append(manifest);}
+  if (["ready", "published"].includes(r.state)) {
+    const root = base + "/api/v1/admin/client-releases/" + id;
+    const addLink = (url, label) => {
+      const link = document.createElement("a");
+      link.className = "button";
+      link.href = root + url;
+      link.textContent = label;
+      actions.append(link);
+    };
+    for (const [kind, item] of Object.entries(r.packages || {full: {size: r.bytes}})) {
+      const label = kind === "full" ? "下载完整包" : "下载增量包";
+      addLink("/download?kind=" + kind, label + " · " + (item.size / 1048576).toFixed(1) + " MiB");
+    }
+    addLink("/manifest", "下载校验清单");
+  }
   if(r.state==="ready"){
     actions.append(button("复制测试链接", async()=>{
       const result=await api("/admin/client-releases/"+id+"/test-link",{method:"POST"});
@@ -894,7 +910,7 @@ function renderReleaseDetail(r,catalog) {
   }
 }
 async function downloads(){
-  const data=await api("/client-releases/recommended");const r=data.release;
+  const data=await api("/client-releases/recommended?package_schema=2");const r=data.release;
   const notes = r?.notes?.trim();
   content.innerHTML=`<section class="download">
     <h1>${esc(platform.branding?.name || platform.platform_name)}</h1>
@@ -902,8 +918,11 @@ async function downloads(){
       <h2>Windows ${esc(r.arch)} · ${esc(r.app_version)}</h2>
       <dl><dt>发布时间</dt><dd>${date(r.published_at)}</dd><dt>文件大小</dt><dd>${(r.bytes/1024/1024).toFixed(1)} MiB</dd></dl>
       ${notes ? `<p>${esc(notes)}</p>` : ""}
-      <a class="button primary" href="${base}/api/v1/client-releases/${r.id}/download">下载企业客户端</a>
-      <p class="help">下载后完整解压，运行 deepseek-cowork.exe。</p>
+      <a class="button primary" href="${base}/api/v1/client-releases/${r.id}/download">下载企业客户端完整包</a>
+      <p class="help">全新安装请解压到新目录，运行 deepseek-cowork.exe，等待首次准备完成。</p>
+      ${r.packages?.incremental ? `<a class="button" href="${base}/api/v1/client-releases/${r.id}/incremental/download">下载增量包 · ${(r.packages.incremental.size / 1048576).toFixed(1)} MiB</a>
+      <p class="help">已安装同一企业的 5.5.1 或更高版本，可在「更新与关于」选择增量 ZIP，无需解压。</p>` : ""}
+      <a href="${base}/api/v1/client-releases/${r.id}/manifest">下载校验清单</a>
     </div>` : empty("暂无可下载版本，请联系管理员发布企业客户端。")}
     <p class="section"><a href="${base}/app" data-route>返回企业平台</a></p>
   </section>`;

@@ -18,6 +18,9 @@ def release_filename(version, target="windows-x64", *, layout="qt"):
 def validate_manifest(data, target="windows-x64", *, layout="qt"):
     if not isinstance(data, dict):
         raise ValueError("更新清单必须是 JSON 对象。")
+    if layout == "electron" and data.get("schema_version") == 2:
+        from web.platform.server.desktop_bundle import validate_manifest as validate_desktop
+        return validate_desktop(data)
     version = data.get("version")
     target_os, arch = target.split("-", 1)
     if (type(data.get("schema_version")) is not int or data["schema_version"] != 1

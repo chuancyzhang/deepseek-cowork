@@ -8,6 +8,7 @@ export type UpdateState = {
   sidebarError?:boolean;
   enterprise?:boolean; test_id?:string;
   updated_version?:string;
+  package_kind?:'full'|'incremental'|''; package_size?:number; offer_full?:boolean;
   recovery_message?:string;
   interrupted_ids?:string[];
   last_install_result?:{phase:string;error?:string}|null;

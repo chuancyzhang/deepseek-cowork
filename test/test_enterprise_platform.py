@@ -1157,6 +1157,55 @@ class PlatformTests(unittest.TestCase):
         return data, {"schema_version": 1, "version": version, "app_layout": "electron", "target_os": "windows", "arch": "x64",
             "filename": f"cowork-desktop-v{version}-windows-x64.zip", "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "notes": "测试更新"}
 
+    def test_v2_single_upload_creates_two_branded_packages_with_one_publication(self):
+        from desktop_bundle_fixture import release
+        from web.platform.server import desktop_bundle as fmt
+        self.web_login()
+        actor = self.client.get("/api/v1/me").json()["member"]["id"]
+        root = Path(self.temp.name)
+        first, _ = release(root, fmt.FIRST)
+        _, manifest = release(root, "5.5.2", previous=first, edit=True)
+        data = (root / manifest["packages"]["full"]["filename"]).read_bytes()
+        releases = self.app.state.releases
+        record = releases.create({"app_version": manifest["version"]}, actor)
+        path = "/api/v1/admin/client-releases/" + record["id"]
+        public = "/api/v1/client-releases/" + record["id"]
+        self.assertEqual(self.client.put(path + "/report", json=manifest, headers=self.headers()).status_code, 200)
+        self.assertEqual(self.client.put(path + "/source", content=data, headers=self.headers()).status_code, 200)
+        releases.process(record["id"], releases.prepare(record["id"], actor))
+        ready = self.client.get(path).json()
+        self.assertEqual(ready["state"], "ready", ready)
+        result = self.client.get(path + "/manifest")
+        self.assertIn(fmt.MANIFEST, result.headers["content-disposition"])
+        self.assertEqual(fmt.validate_manifest(result.json())["packages"], ready["packages"])
+        for kind in ("full", "incremental"):
+            preview = self.client.get(path + "/download?kind=" + kind)
+            self.assertEqual(self.client.get(public + "/" + kind + "/download").status_code, 404)
+            entry = ready["packages"][kind]
+            self.assertEqual(fmt.sha(preview.content), entry["sha256"])
+            self.assertNotEqual(entry["sha256"], manifest["packages"][kind]["sha256"])
+            self.assertEqual(len(preview.content), entry["size"])
+            with zipfile.ZipFile(io.BytesIO(preview.content)) as archive:
+                package = fmt.Bundle(archive)
+                self.assertEqual(package.kind, kind)
+                self.assertEqual(json.loads(package.direct[fmt.CONNECTION]), ready["connection"])
+                self.assertEqual(json.loads(package.direct[fmt.BRAND])["platform_id"], ready["connection"]["platform_id"])
+        response = self.client.post(path + "/publish", headers=self.headers(), json={
+            "operation_id": "publish-v2-packages", "catalog_revision": 0, "recommended": True})
+        self.assertEqual(response.status_code, 200, response.text)
+        recommendation = "/api/v1/client-releases/recommended"
+        self.assertIsNone(self.client.get(recommendation).json()["release"])
+        supplied = self.client.get(recommendation + "?package_schema=2").json()["release"]
+        self.assertEqual(supplied["packages"], ready["packages"])
+        for kind in ("full", "incremental"):
+            download = self.client.get(public + "/" + kind + "/download")
+            self.assertEqual(fmt.sha(download.content), ready["packages"][kind]["sha256"])
+        response = self.client.post(path + "/withdraw", headers=self.headers(), json={
+            "operation_id": "withdraw-v2-packages", "catalog_revision": 1, "replacement_id": "", "reason": "测试"})
+        self.assertEqual(response.status_code, 200, response.text)
+        for kind in ("full", "incremental"):
+            self.assertEqual(self.client.get(public + "/" + kind + "/download").status_code, 404)
+
     def test_desktop_release_import_is_pinned_and_manifest_matches_enterprise_zip(self):
         from unittest.mock import patch
         from web.platform.server import releases as module
@@ -1165,7 +1214,7 @@ class PlatformTests(unittest.TestCase):
         seen = []
         def download(request):
             seen.append(request.url.path)
-            if request.url.path.endswith("/latest/download/latest-desktop-windows-x64.json"):
+            if request.url.path.endswith("/latest/download/latest-desktop-windows-x64-v2.json"):
                 return httpx.Response(200, json=manifest)
             if request.url.path.endswith("/download/v99.0.0/" + manifest["filename"]):
                 return httpx.Response(200, content=data)

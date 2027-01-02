@@ -198,7 +198,7 @@ def test_http_enterprise_download_and_install_plan_bypass_loopback_proxy(tmp_pat
         assert result["release"]["body"] == "企业发布说明"
         assert result["connection"] == connection
         assert state["requests"] == ["/cowork/api/v1/platform-info",
-                                     "/cowork/api/v1/client-releases/recommended?target_os=windows&arch=x64&app_layout=electron",
+                                     "/cowork/api/v1/client-releases/recommended?target_os=windows&arch=x64&app_layout=electron&package_schema=2",
                                      "/cowork/api/v1/client-releases/release-9/download"]
         worker = UpdateWorker("plan", str(tmp_path / "updates"), install, "5.3.0", True, result, connection=connection, layout="electron")
         worker.run()

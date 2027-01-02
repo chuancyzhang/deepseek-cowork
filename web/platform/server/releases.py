@@ -9,12 +9,13 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import time
+import tempfile
 import zipfile
 import httpx
 
 from sqlalchemy import select, update
 
-from . import branding
+from . import branding, desktop_bundle as bundle
 from .database import BrandImage
 from .connection_contract import CONNECTION_FILE, validate_connection
 from .package_policy import DESKTOP_ARCHIVE_ROOT, MAX_DEFAULT_CONFIG_BYTES, validate_default_config
@@ -38,10 +39,19 @@ def normalize_report(report):
     """Accept the build's public manifest as well as its detailed audit report."""
     if not isinstance(report, dict):
         raise PlatformError("incompatible_report", "请选择更新清单或打包检查报告。")
+    if report.get("schema_version") == 2:
+        try:
+            bundle.validate_manifest(report)
+        except ValueError as exc:
+            raise PlatformError("incompatible_report", str(exc)) from exc
+        full = report["packages"]["full"]
+        return {"app_version": report["version"], "app_layout": "electron", "zip_bytes": full["size"],
+                "zip_sha256": full["sha256"], "packages": report["packages"],
+                "supported_connection_schemas": [1], "supported_platform_api_versions": [1]}
     if "schema_version" not in report:
         if report.get("app_layout") != "electron":
             raise PlatformError("incompatible_report", "仅支持 Electron 工作台的更新清单或打包报告。")
-        return report
+        return {key: value for key, value in report.items() if key != "enterprise_packages"}
     version = report.get("version", "")
     if (type(report.get("schema_version")) is not int or report["schema_version"] != 1
             or report.get("app_layout") != "electron" or report.get("target_os") != "windows" or report.get("arch") != "x64"
@@ -138,6 +148,9 @@ def desktop_manifest(item):
     """Offline clients must verify the branded ZIP, never the standard source ZIP."""
     if item.app_layout != "electron":
         raise PlatformError("manifest_unavailable", "旧版客户端使用原打包报告，不提供新版工作台清单。", 404)
+    if packages := (item.report or {}).get("enterprise_packages"):
+        return {"schema_version": 2, "app_layout": "electron", "version": item.app_version,
+                "target_os": item.target_os, "arch": item.arch, "packages": packages, "notes": item.notes}
     return {"schema_version": 1, "app_layout": "electron", "version": item.app_version,
             "target_os": item.target_os, "arch": item.arch,
             "filename": f"cowork-desktop-v{item.app_version}-windows-x64.zip",
@@ -149,6 +162,8 @@ def public_release(item, *, admin=False):
              "arch": item.arch, "notes": item.notes, "recommended": item.recommended, "sha256": item.output_sha256,
              "bytes": item.output_bytes, "published_at": item.published_at, "revision": item.revision}
     value["app_layout"] = item.app_layout
+    if (item.report or {}).get("enterprise_packages"):
+        value["packages"] = item.report["enterprise_packages"]
     if admin:
         value.update(stage=item.stage, error=item.error, created_at=item.created_at,
                      source_sha256=item.source_sha256, source_bytes=item.source_bytes, connection=item.snapshot)
@@ -206,7 +221,7 @@ class Releases:
         """Discovery is bounded; the ZIP URL is pinned to the discovered release tag."""
         try:
             async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
-                async with client.stream("GET", GITHUB_RELEASES + "/latest/download/latest-desktop-windows-x64.json",
+                async with client.stream("GET", GITHUB_RELEASES + "/latest/download/" + bundle.MANIFEST,
                                          headers={"Cache-Control": "no-cache", "User-Agent": "cowork-enterprise-importer"}) as response:
                     response.raise_for_status()
                     content = bytearray()
@@ -232,7 +247,8 @@ class Releases:
         return item, manifest
 
     async def import_github(self, release_id, manifest, actor, generation):
-        url = GITHUB_RELEASES + f"/download/v{manifest['version']}/{manifest['filename']}"
+        full = manifest["packages"]["full"] if manifest.get("schema_version") == 2 else manifest
+        url = GITHUB_RELEASES + f"/download/v{manifest['version']}/{full['filename']}"
         try:
             # Discovery already normalized and persisted this report. Keep the
             # upload's state/generation checks without repeating manifest parsing.
@@ -400,57 +416,20 @@ class Releases:
                         raise PlatformError("brand_asset_missing", "品牌快照图片缺失或已损坏。")
                     additions[f"enterprise-brand/{digest}.png"] = asset.png
                 snapshot, expected_sha, expected_bytes = item.snapshot, item.source_sha256, item.source_bytes
-                layout, version = item.app_layout, item.app_version
+                layout, version, report = item.app_layout, item.app_version, dict(item.report)
             source_path = directory / (expected_sha + ".source.zip")
             if source_path.stat().st_size != expected_bytes or sha256(source_path) != expected_sha:
                 raise PlatformError("checksum_mismatch", "完整源文件摘要复核失败，请重新上传。")
-            expected_files = {}
-            original_inventory = None
             with zipfile.ZipFile(source_path) as source:
-                files = inspect_archive(source, self.settings, layout=layout, version=version)
-                root = files["desktop-release.json"].filename.partition("/")[0]
-                self.stage(release_id, generation, "package")
-                with zipfile.ZipFile(candidate, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as output:
-                    for index, (name, info) in enumerate(files.items()):
-                        if index % 100 == 0:
-                            self.stage(release_id, generation, "package")
-                        if name == "desktop-files.json":
-                            if info.file_size > 16 * 1024 * 1024:
-                                raise PlatformError("invalid_inventory", "文件清单超过大小限制。")
-                            original_inventory = json.loads(source.read(info))
-                            continue
-                        hasher = hashlib.sha256()
-                        with source.open(info) as reader, output.open(info, "w", force_zip64=True) as writer:
-                            for block in iter(lambda: reader.read(1024 * 1024), b""):
-                                hasher.update(block)
-                                writer.write(block)
-                        expected_files[name] = {"size": info.file_size, "sha256": hasher.hexdigest()}
-                    if "desktop-files.json" in files and (
-                        not isinstance(original_inventory, dict) or original_inventory.get("schema_version") != 1
-                        or original_inventory.get("files") != expected_files
-                    ):
-                        raise PlatformError("invalid_inventory", "标准安装包清单与文件内容不一致。")
-                    for name, data in additions.items():
-                        expected_files[name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-                    additions["desktop-files.json"] = encode({"schema_version": 1, "files": expected_files}).encode("utf-8")
-                    if len(additions["desktop-files.json"]) > 16 * 1024 * 1024:
-                        raise PlatformError("invalid_inventory", "企业包文件清单超过更新器上限。")
-                    additions[CONNECTION_FILE] = encode(snapshot).encode("utf-8")
-                    for name, data in additions.items():
-                        output.writestr(root + "/" + name, data)
-                        expected_files[name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-            self.stage(release_id, generation, "recheck")
-            with zipfile.ZipFile(candidate) as output:
-                files = inspect_archive(output, self.settings, enterprise=True, layout=layout, version=version)
-                if set(files) != set(expected_files):
-                    raise PlatformError("output_changed", "封装结果的文件集合不一致。")
-                for name, expected in expected_files.items():
-                    hasher = hashlib.sha256()
-                    with output.open(files[name]) as reader:
-                        for block in iter(lambda: reader.read(1024 * 1024), b""):
-                            hasher.update(block)
-                    if hasher.hexdigest() != expected["sha256"] or files[name].file_size != expected["size"]:
-                        raise PlatformError("output_changed", "封装改变了标准文件内容。")
+                packed = bundle.ROOT + bundle.INDEX in source.namelist()
+            if packed:
+                additions[CONNECTION_FILE] = encode(snapshot).encode("utf-8")
+                report["enterprise_packages"] = self._package_bundles(
+                    source_path, candidate, release_id, generation, version, additions, report)
+            else:
+                if report.get("packages"):
+                    raise PlatformError("incompatible_report", "新版清单与标准包结构不一致。")
+                self._package_flat(source_path, candidate, release_id, generation, version, layout, additions, snapshot)
             result_hash, result_bytes = sha256(candidate), candidate.stat().st_size
             self.stage(release_id, generation, "ready")
             final = directory / (generation + ".enterprise.zip")
@@ -458,12 +437,14 @@ class Releases:
             with self.database.transaction() as db:
                 changed = db.execute(update(ClientRelease).where(ClientRelease.id == release_id,
                     ClientRelease.generation == generation, ClientRelease.state == "processing")
-                    .values(state="ready", stage="ready", output_sha256=result_hash, output_bytes=result_bytes)).rowcount
+                    .values(state="ready", stage="ready", output_sha256=result_hash, output_bytes=result_bytes, report=report)).rowcount
                 if not changed:
                     final.unlink(missing_ok=True)
+                    (directory / (generation + ".incremental.zip")).unlink(missing_ok=True)
                     return
                 self.database.audit(db, "release.ready", target=release_id)
         except Exception as exc:
+            (directory / (generation + ".incremental.zip")).unlink(missing_ok=True)
             reason = exc.message if isinstance(exc, PlatformError) else "校验或封装失败，请检查源文件与服务器存储。"
             with self.database.transaction() as db:
                 db.execute(update(ClientRelease).where(ClientRelease.id == release_id,
@@ -473,6 +454,130 @@ class Releases:
             log.warning("release.failed release=%s reason=%s", release_id, type(exc).__name__)
         finally:
             candidate.unlink(missing_ok=True)
+
+    def _package_flat(self, source_path, candidate, release_id, generation, version, layout, additions, snapshot):
+        expected_files = {}
+        original_inventory = None
+        with zipfile.ZipFile(source_path) as source:
+            files = inspect_archive(source, self.settings, layout=layout, version=version)
+            root = files["desktop-release.json"].filename.partition("/")[0]
+            self.stage(release_id, generation, "package")
+            with zipfile.ZipFile(candidate, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as output:
+                for index, (name, info) in enumerate(files.items()):
+                    if index % 100 == 0:
+                        self.stage(release_id, generation, "package")
+                    if name == "desktop-files.json":
+                        if info.file_size > 16 * 1024 * 1024:
+                            raise PlatformError("invalid_inventory", "文件清单超过大小限制。")
+                        original_inventory = json.loads(source.read(info))
+                        continue
+                    hasher = hashlib.sha256()
+                    with source.open(info) as reader, output.open(info, "w", force_zip64=True) as writer:
+                        for block in iter(lambda: reader.read(1024 * 1024), b""):
+                            hasher.update(block)
+                            writer.write(block)
+                    expected_files[name] = {"size": info.file_size, "sha256": hasher.hexdigest()}
+                if "desktop-files.json" in files and (
+                    not isinstance(original_inventory, dict) or original_inventory.get("schema_version") != 1
+                    or original_inventory.get("files") != expected_files
+                ):
+                    raise PlatformError("invalid_inventory", "标准安装包清单与文件内容不一致。")
+                for name, data in additions.items():
+                    expected_files[name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                additions["desktop-files.json"] = encode({"schema_version": 1, "files": expected_files}).encode("utf-8")
+                if len(additions["desktop-files.json"]) > 16 * 1024 * 1024:
+                    raise PlatformError("invalid_inventory", "企业包文件清单超过更新器上限。")
+                additions[CONNECTION_FILE] = encode(snapshot).encode("utf-8")
+                for name, data in additions.items():
+                    output.writestr(root + "/" + name, data)
+                    expected_files[name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        self.stage(release_id, generation, "recheck")
+        with zipfile.ZipFile(candidate) as output:
+            files = inspect_archive(output, self.settings, enterprise=True, layout=layout, version=version)
+            if set(files) != set(expected_files):
+                raise PlatformError("output_changed", "封装结果的文件集合不一致。")
+            for name, expected in expected_files.items():
+                hasher = hashlib.sha256()
+                with output.open(files[name]) as reader:
+                    for block in iter(lambda: reader.read(1024 * 1024), b""):
+                        hasher.update(block)
+                if hasher.hexdigest() != expected["sha256"] or files[name].file_size != expected["size"]:
+                    raise PlatformError("output_changed", "封装改变了标准文件内容。")
+
+    def _package_bundles(self, source_path, candidate, release_id, generation, version, additions, report):
+        packages = {}
+        self.stage(release_id, generation, "package")
+        with zipfile.ZipFile(source_path) as archive:
+            source = bundle.Bundle(archive)
+            inventory = source.inventory
+            if (source.kind != "full" or source.identity["version"] != version
+                    or not DESKTOP_REQUIRED_FILES <= inventory.keys()
+                    or sum(row["size"] for row in inventory.values()) > self.settings.max_unpacked_bytes):
+                raise PlatformError("incompatible_archive", "请选择对应版本的标准完整包。")
+            if any(bundle.is_brand(name) for name in inventory):
+                raise PlatformError("already_enterprise", "请上传不含企业配置的标准安装包。")
+            self._inspect_blocks(source, candidate.parent, release_id, generation)
+            kinds = ["full", "incremental"] if source.index["delta"] else ["full"]
+            if set(report.get("packages", {})) != set(kinds):
+                raise PlatformError("incompatible_report", "标准包与清单列出的发行包不一致。")
+            for kind in kinds:
+                incremental = kind == "incremental"
+                path = candidate if not incremental else candidate.parent / (generation + ".incremental.zip")
+                self.stage(release_id, generation, "package")
+                bundle.rewrite(archive, path, incremental=incremental, additions=additions)
+                self.stage(release_id, generation, "recheck")
+                with zipfile.ZipFile(path) as output:
+                    branded = bundle.Bundle(output)
+                    expected = bundle.reduced(source.index) if incremental else source.index
+                    if (branded.index != expected or branded.direct != {**source.direct, **additions}
+                            or any(bundle.sha(branded.read(key, bundle.MAX_GROUP + bundle.MIB)) != row[0]
+                                   for key, row in expected["groups"].items())):
+                        raise PlatformError("output_changed", "封装改变了程序文件或品牌配置。")
+                entry = packages[kind] = {"filename": bundle.filename(version, kind),
+                                           "size": path.stat().st_size, "sha256": sha256(path)}
+                if incremental:
+                    entry.update(minimum_version=bundle.FIRST, baseline_id=source.index["baseline_id"])
+                    if report["packages"][kind].get("baseline_id") != entry["baseline_id"]:
+                        raise PlatformError("invalid_inventory", "标准增量包与完整包的数据块清单不一致。")
+        return packages
+
+    def _inspect_blocks(self, source, folder, release_id, generation):
+        # Inspect raw bytes in one anonymous file. No uploaded paths are written or executed.
+        config = "resources/service/_internal/config.json"
+        capability = "resources/service/_internal/enterprise_capabilities.json"
+        if capability not in source.inventory:
+            raise PlatformError("incompatible_archive", "缺少企业接入能力声明。")
+        with tempfile.TemporaryFile(dir=folder) as cache:
+            offsets = source._load(cache, lambda: self.stage(release_id, generation, "validate"), lambda *_: None)
+            for name, row in source.index["files"].items():
+                if name != config and (set(name.casefold().split("/")) & FORBIDDEN_ROOTS
+                                       or PurePosixPath(name).name.casefold() in FORBIDDEN_FILES):
+                    raise PlatformError("private_archive", "标准包包含用户数据或本机配置。")
+                if len(row) == 2:
+                    continue
+                size, hasher, small = 0, hashlib.sha256(), bytearray()
+                for ref in row[2]:
+                    offset, length = offsets[ref.removeprefix("-")]
+                    size += length
+                    if size > row[0]:
+                        raise PlatformError("invalid_inventory", "程序文件大小与索引不符。")
+                    cache.seek(offset)
+                    data = cache.read(length)
+                    hasher.update(data)
+                    if name in (config, capability):
+                        if size > MAX_DEFAULT_CONFIG_BYTES:
+                            raise PlatformError("invalid_inventory", "程序配置过大。")
+                        small.extend(data)
+                if size != row[0] or hasher.hexdigest() != row[1]:
+                    raise PlatformError("invalid_inventory", "程序文件与索引不符。")
+                if name == config:
+                    validate_default_config(small)
+                if name == capability and json.loads(small) != {
+                        "supported_connection_schemas": [1], "supported_platform_api_versions": [1]}:
+                    raise PlatformError("incompatible_archive", "企业接入能力不兼容。")
+            for _, size, refs in source.index["inner"]:
+                if sum(offsets[d][1] for d in refs) != size:
+                    raise PlatformError("invalid_inventory", "内置引擎文件与索引不符。")
 
     def cancel(self, release_id, actor):
         with self.database.transaction() as db:
@@ -527,7 +632,9 @@ class Releases:
                     item.state, item.stage = previous, ""
                 item.recommended = False
             elif action == "publish":
-                if item.state != "ready" or not self.download_path(item).is_file():
+                if (item.state != "ready" or not self.download_path(item).is_file()
+                        or ("incremental" in (item.report or {}).get("enterprise_packages", {})
+                            and not self.download_path(item, "incremental").is_file())):
                     raise PlatformError("not_publishable", "最终包尚未就绪。", 409)
                 item.state, item.published_at = "published", time.time()
                 if payload.get("recommended"):
@@ -566,5 +673,6 @@ class Releases:
             log.info("release.mutated release=%s action=%s actor=%s", release_id, action, actor)
             return result
 
-    def download_path(self, item):
-        return self.directory(item.id) / (item.generation + ".enterprise.zip")
+    def download_path(self, item, kind="full"):
+        suffix = ".incremental.zip" if kind == "incremental" else ".enterprise.zip"
+        return self.directory(item.id) / (item.generation + suffix)

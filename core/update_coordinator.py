@@ -166,12 +166,14 @@ def verify_enterprise_recommendation(result, connection, layout):
     if connection and result.get("update_source") == "online":
         options = {"layout": layout} if layout != "qt" else {}
         current = backend.fetch_enterprise_release(connection, **options)
-        if not current or not backend.same_release_asset(result.get("asset", {}), backend.select_release_asset(current, **options).as_dict()):
+        selected = backend.select_release_asset(
+            current, full=result.get("package_kind") == "full", **options) if current else None
+        if not selected or not backend.same_release_asset(result.get("asset", {}), selected.as_dict()):
             raise backend.UpdaterError("企业推荐版本已变更或撤回，请重新检查更新。")
 
 
 def prepare_online(root, current_version, install_enabled, cancel, emit, retry_delays=RETRY_DELAYS, update_id="", connection=None,
-                   source_config=None, *, layout="qt", install_dir=None, cached=None):
+                   source_config=None, *, layout="qt", install_dir=None, cached=None, full=False):
     """One retry budget across check and download; successful checks do not reset it."""
     result = None
     config = None if connection else (source_config if source_config is not None else backend.community_source_config())
@@ -197,7 +199,10 @@ def prepare_online(root, current_version, install_enabled, cancel, emit, retry_d
                           "source_config": config, "source_name": source, "fallback_reason": fallback_reason}
                 if not result["update_available"]:
                     return result
-                result["asset"] = backend.select_release_asset(release, **layout_options).as_dict()
+                result["asset"] = backend.select_release_asset(release, full=full, **layout_options).as_dict()
+                if kind := result["asset"].get("package_kind"):
+                    result.update(package_kind=kind, package_size=result["asset"]["size"])
+                    update_log(root, "download_selected", update_id=update_id, kind=kind, bytes=result["package_size"])
                 if layout != "qt":
                     result["app_layout"] = layout
                 if cached and backend.same_release_asset(result["asset"], cached.get("asset", {})):
@@ -313,7 +318,7 @@ class UpdateWorker(TaskWorker):
                 cached = None
                 try:
                     # Enterprise caches are reused only after checking the current recommendation.
-                    cached = None if self.connection else load_prepared(self.root, self.current_version, source_config=self.source_config,
+                    cached = None if self.connection or self.payload == "full" else load_prepared(self.root, self.current_version, source_config=self.source_config,
                         **({"layout": self.layout, "cancel": self.cancel} if self.layout != "qt" else {}), **desktop_options)
                     if cached and not cached.get("manual_install"):
                         self.emit_state("ready", message="更新已准备好", result=cached)
@@ -322,6 +327,7 @@ class UpdateWorker(TaskWorker):
                 self.result = prepare_online(self.root, self.current_version, self.install_enabled, self.cancel, self.emit_state,
                                              update_id=self.update_id, connection=self.connection, source_config=self.source_config,
                                              **({"layout": self.layout} if self.layout != "qt" else {}),
+                                             **({"full": True} if self.payload == "full" else {}),
                                              **({**desktop_options, "cached": cached} if desktop_options else {}))
             elif self.operation == "test":
                 self.result = backend.prepare_test_link(self.payload, self.root, self.current_version, self.connection,
@@ -448,7 +454,7 @@ class UpdateCoordinator:
         self.cache_root = os.path.join(self.root, "channels", key)
 
     @_serialized
-    def check(self):
+    def check(self, *, full=False):
         self.automatic_started = True
         if self.worker is None and self.state["phase"] != "installing":
             if self.layout == "electron":
@@ -457,7 +463,10 @@ class UpdateCoordinator:
                 except backend.UpdaterError as exc:
                     self.publish(phase="error", message=str(exc), error=str(exc), result={})
                     return
-                self._start("online")
+                if full:
+                    self._start("online", "full")
+                else:
+                    self._start("online")
                 return
             try:
                 connection = backend.update_connection(self.install_dir)
@@ -494,6 +503,8 @@ class UpdateCoordinator:
                           message="正在准备安装…" if operation == "plan" else "正在检查更新…" if operation == "online" else "正在校验安装包…", percent=-1)
         if operation in {"online", "local", "test"}:
             fields.update(fallback_reason="", source_name=operation if operation != "online" else "")
+            if not self.prepared:
+                fields["result"] = {}
         if operation == "test":
             fields.update(source="local", message="正在检查企业测试链接…")
         self.publish(**fields)

@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 
 import requests
 
+from web.platform.server import desktop_bundle as bundle
+
 from core.app_version import APP_VERSION, compare_versions, is_newer_version
 from core.process_utils import popen_external_program
 from core.env_utils import get_app_data_dir
@@ -100,6 +102,7 @@ class ReleaseAsset:
     size: int = 0
     asset_id: str = ""
     digest: str = ""
+    package_kind: str = ""
 
     def as_dict(self):
         return {
@@ -108,6 +111,7 @@ class ReleaseAsset:
             "size": self.size,
             "id": self.asset_id,
             "digest": self.digest,
+            **({"package_kind": self.package_kind} if self.package_kind else {}),
         }
 
 
@@ -128,7 +132,7 @@ def community_source_config():
             parsed.port
         except ValueError:
             raise UpdaterError("公共更新地址端口无效。") from None
-    config = {"public_base_url": base, "github_releases_url": GITHUB_RELEASES_URL, "manifest_schema": 1}
+    config = {"public_base_url": base, "github_releases_url": GITHUB_RELEASES_URL, "manifest_schema": 2 if is_windows() else 1}
     if not is_windows():
         config["target"] = desktop_target()
     return config
@@ -180,7 +184,11 @@ def fetch_latest_release(timeout=12, *, source=None, source_config=None, layout=
             raise UpdaterError("此平台尚未发布新版工作台安装包。")
         base = config["public_base_url"] + "/updates/desktop-windows-x64"
         github_manifest = config["github_releases_url"] + "/latest/download/latest-desktop-windows-x64.json"
-    url = base + "/latest.json" if source == "public" else github_manifest
+    public_manifest = "/latest.json"
+    if layout == "electron" and config.get("manifest_schema", 2) == 2:
+        github_manifest = config["github_releases_url"] + "/latest/download/" + bundle.MANIFEST
+        public_manifest = "/latest-v2.json"
+    url = base + public_manifest if source == "public" else github_manifest
     try:
         with requests.get(url, headers={"User-Agent": "deepseek-cowork-updater", "Cache-Control": "no-cache"}, timeout=timeout) as response:
             # Compatibility is limited to a genuinely missing attachment.
@@ -199,6 +207,13 @@ def fetch_latest_release(timeout=12, *, source=None, source_config=None, layout=
         if source == "public":
             raise _public_source_error(exc, "公共更新源暂时不可用") from exc
         raise _network_error(exc, "无法读取 GitHub 更新清单") from exc
+    if manifest["schema_version"] == 2:
+        version = manifest["version"]
+        folder = base if source == "public" else config["github_releases_url"] + f"/download/v{version}"
+        assets = [ReleaseAsset(pkg["filename"], folder + "/" + pkg["filename"], pkg["size"], version,
+                               "sha256:" + pkg["sha256"], kind).as_dict()
+                  for kind, pkg in manifest["packages"].items()]
+        return {"tag_name": version, "body": manifest.get("notes", ""), "assets": assets, "source_name": source}
     version, filename = manifest["version"], manifest["filename"]
     asset = ReleaseAsset(filename, base + "/" + filename if source == "public" else config["github_releases_url"] + f"/download/v{version}/{filename}",
                          manifest["size"], version, "sha256:" + manifest["sha256"])
@@ -274,7 +289,7 @@ def fetch_enterprise_release(connection, timeout=12, *, layout="electron"):
         raise UpdaterError("企业更新服务的平台标识与当前连接不一致。")
     if not isinstance(info.get("supported_api_versions"), list) or 1 not in info["supported_api_versions"]:
         raise UpdaterError("企业更新服务协议不兼容，请联系管理员。")
-    response = read("/api/v1/client-releases/recommended?target_os=windows&arch=x64&app_layout=electron")
+    response = read("/api/v1/client-releases/recommended?target_os=windows&arch=x64&app_layout=electron&package_schema=2")
     if "release" not in response:
         raise UpdaterError("企业更新服务缺少推荐版本信息。")
     release = response["release"]
@@ -289,6 +304,15 @@ def fetch_enterprise_release(connection, timeout=12, *, layout="electron"):
             or type(release.get("bytes")) is not int or release["bytes"] <= 0):
         raise UpdaterError("企业推荐版本的发布状态或安装包信息无效。")
     version = release["app_version"]
+    if "packages" in release:
+        try:
+            bundle.validate_manifest({**release, "version": version, "schema_version": 2})
+        except ValueError as exc:
+            raise UpdaterError(str(exc)) from exc
+        assets = [ReleaseAsset(pkg["filename"], base + f"/api/v1/client-releases/{release['id']}/{kind}/download",
+                               pkg["size"], release["id"], "sha256:" + pkg["sha256"], kind).as_dict()
+                  for kind, pkg in release["packages"].items()]
+        return {"tag_name": version, "body": release.get("notes") or "", "assets": assets, "source_name": "enterprise"}
     from core.update_manifest import release_filename
     asset = ReleaseAsset(release_filename(version, layout=layout),
                          base + f"/api/v1/client-releases/{release['id']}/download",
@@ -297,15 +321,17 @@ def fetch_enterprise_release(connection, timeout=12, *, layout="electron"):
             "assets": [asset.as_dict()]}
 
 
-def select_release_asset(release, *, layout="qt"):
+def select_release_asset(release, *, layout="qt", full=False):
     if layout == "electron":
         from core.update_manifest import release_filename
         expected = release_filename(str(release.get("tag_name", "")).lstrip("vV"), layout=layout)
+        if not full and any(a.get("package_kind") == "incremental" for a in release.get("assets", [])):
+            expected = bundle.filename(str(release["tag_name"]).lstrip("vV"), "incremental")
         matches = [item for item in release.get("assets", []) if item.get("name") == expected]
         if len(matches) != 1:
             raise UpdaterError("发布记录缺少唯一的新版工作台安装包。")
         item = matches[0]
-        return ReleaseAsset(item["name"], item["browser_download_url"], item["size"], item.get("id", ""), item.get("digest", ""))
+        return ReleaseAsset(item["name"], item["browser_download_url"], item["size"], item.get("id", ""), item.get("digest", ""), item.get("package_kind", ""))
     if not is_windows():
         from core.update_manifest import release_filename
         version = str(release.get("tag_name") or "").lstrip("vV")
@@ -536,8 +562,8 @@ def cleanup_update_artifacts(target_dir=None, keep_paths=None, progress_callback
     keep = {os.path.abspath(path) for path in (keep_paths or []) if path}
     removed = 0
     patterns = (
-        re.compile(r"^deepseek-cowork.*\.zip$", re.IGNORECASE),
-        re.compile(r"^deepseek-cowork.*\.zip\.download$", re.IGNORECASE),
+        re.compile(r"^(?:deepseek-cowork|cowork-desktop-v|cowork-desktop-update-v).*\.zip$", re.IGNORECASE),
+        re.compile(r"^(?:deepseek-cowork|cowork-desktop-v|cowork-desktop-update-v).*\.zip\.download$", re.IGNORECASE),
     )
     for name in os.listdir(platform_runtime.filesystem_path(target_dir)):
         path = os.path.join(target_dir, name)
@@ -749,12 +775,21 @@ def validate_desktop_staged(staged, version, connection):
     validate_online_package(staged, connection)
 
 
-def desktop_local_sidecar(path, version, size, digest, *, enterprise=False):
+def desktop_local_sidecar(path, version, size, digest, *, enterprise=False, package_kind=None):
     from core.update_manifest import release_filename
     # Test downloads share a folder with unrelated, same-version production manifests.
     stem = release_filename(version, layout="electron")[:-4]
     if enterprise and re.fullmatch(re.escape(stem) + r"-test-[0-9a-f]{8}(?: \([0-9]+\))?\.zip", os.path.basename(path)):
         return "", False
+    if package_kind:
+        sidecar = platform_runtime.filesystem_path(path).parent / bundle.MANIFEST
+        if not sidecar.is_file():
+            return "", False
+        manifest = bundle.validate_manifest(json.loads(sidecar.read_text(encoding="utf-8")))
+        item = manifest["packages"].get(package_kind)
+        if not item or manifest["version"] != version or item["size"] != size or item["sha256"] != digest:
+            raise UpdaterError("本地 ZIP 与配套更新清单不一致，请重新获取对应的更新包和清单。")
+        return manifest.get("notes", ""), True
     sidecar = platform_runtime.filesystem_path(path).parent / "latest-desktop-windows-x64.json"
     notes, verified = "", False
     if sidecar.is_file():
@@ -819,7 +854,7 @@ def prepare_desktop_local(path, root, current_version, connection, cancel, progr
         payload = prepare_payload(root, path, install_dir, current_version, connection, cancel, progress,
                                   update_id=update_id, asset=expected_asset)
         digest = payload["sha256"]
-        asset = ReleaseAsset(f"local-{digest}.zip", "", payload.pop("package_size"), digest, "sha256:" + digest)
+        asset = ReleaseAsset(f"local-{digest}.zip", "", payload["package_size"], digest, "sha256:" + digest)
         result = {**payload, "app_layout": "electron", "update_source": "local", "source_name": "local",
                   "update_available": True, "install_enabled": True, "connection": connection, "asset": asset.as_dict(),
                   "release": {"tag_name": payload["package_version"], "body": payload["package_notes"]},

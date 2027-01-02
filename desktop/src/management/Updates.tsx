@@ -74,6 +74,8 @@ export default function Updates() {
       onClick={()=>void action('updates.end_interrupted',{ids:state.interrupted_ids})}>我已重新解压完整包，结束旧更新</button>}
     {failure&&<p className="inline-error" role="alert">{failure}</p>}
   </section></div>;
+  const packageInfo=state.package_kind&&state.package_size?
+    (state.package_kind==='incremental'?'增量更新':'完整包')+' · '+(state.package_size/1000000).toLocaleString('zh-CN',{maximumFractionDigits:2})+' MB':'';
   const installing=['planning','installing'].includes(state.phase);
   const preparing=!!state.install&&['preparing','ready','cancelling','cleanup_failed'].includes(state.install.phase);
   return <div className="update-settings">
@@ -96,6 +98,7 @@ export default function Updates() {
     <section className="settings-section" aria-live="polite">
       {state.version&&<h3>{state.version}{state.reinstall?' · 重新安装当前版本':''}</h3>}
       {state.source&&<p className="muted">来源：{sources[state.source]||state.source}{state.test_id&&' · '+state.test_id}</p>}
+      {packageInfo&&<p className="muted">{packageInfo}</p>}
       <p role="status">{preparing?(state.install?.error||'正在准备安装，可取消并继续使用当前版本。'):state.message}</p>
       {(state.busy||preparing)&&<progress aria-label="更新准备进度" max={100} value={state.percent>=0?state.percent:undefined}/>}
       {state.last_install_result?.error&&<div className="inline-error" role="alert"><p>{state.last_install_result.error}</p></div>}
@@ -103,6 +106,8 @@ export default function Updates() {
       {state.ready&&<><button className="primary" disabled={!state.can_install||requesting} onClick={()=>void action('update.install')}>{installLabel(state)}</button>
         {state.source==='local'&&<p className="muted">{state.local_manifest_verified?'已核对配套清单，并校验本次需要安装的文件。':'已校验本次需要安装的文件。此包未附配套清单，未验证发布者身份。'}</p>}</>}
       {(failure||state.error)&&<div className="inline-error" role="alert"><p>{failure||(state.source==='test'?'当前版本未变更，可通过「使用测试链接」重试。':'可重新检查更新或选择本地安装包，原有内容已保留。')}</p>
+        {state.offer_full&&<button className="secondary" disabled={requesting||state.busy}
+          onClick={()=>void action('updates.check',{full:true})}>下载完整安装包</button>}
         {state.error&&<details><summary>错误详情</summary><pre>{state.error}</pre></details>}</div>}
     </section>
   </div>;

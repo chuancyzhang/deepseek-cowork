@@ -10,6 +10,7 @@ import uuid
 import zipfile
 
 from core import updater as backend
+from web.platform.server import desktop_bundle as bundle
 from core.enterprise_connection import CONNECTION_FILE, MAX_CONNECTION_BYTES, EnterpriseConfigurationError, check_update_connection, parse_connection
 from core.update_manifest import DESKTOP_FILES_NAME
 
@@ -90,12 +91,14 @@ def _installed_inventory(install_dir):
     return digest, inventory
 
 
-def _compare(install_dir, files, installed, repair, cancel):
-    current = {path.casefold(): info for path, info in backend._collect_app_files(install_dir, cancel).items()}
+def _compare(install_dir, files, installed, repair, cancel, *, preserve=(), current_files=None, legacy=False):
+    current = {path.casefold(): info for path, info in (current_files if current_files is not None else backend._collect_app_files(install_dir, cancel)).items()}
     baseline = {path.casefold(): info for path, info in installed.items()}
     added, modified, deleted = [], [], []
     for path, info in files.items():
         backend.check_cancel(cancel)
+        if path in preserve:
+            continue
         key = path.casefold()
         old = current.get(key)
         if old is None:
@@ -108,7 +111,7 @@ def _compare(install_dir, files, installed, repair, cancel):
             modified.append({"path": path, **info, "before_sha256": digest})
     # Files outside the installed release inventory are user-owned. Installations
     # created before the inventory use the existing app directory as the baseline.
-    removed = (baseline.keys() if baseline else current.keys()) - {path.casefold() for path in files}
+    removed = (current.keys() if legacy and not baseline else baseline.keys()) - {path.casefold() for path in files}
     for key in sorted(removed):
         backend.check_cancel(cancel)
         if key in current:
@@ -161,20 +164,29 @@ def prepare_payload(root, zip_path, install_dir, current_version, connection, ca
                 if any(not name.startswith(prefix) for name in members):
                     raise backend.UpdaterError("安装包包含多个安装目录。")
                 files = {name[len(prefix):]: member for name, member in members.items()}
-                exe_name = next((name for name in backend.DESKTOP_EXE_NAMES if name in files), None)
-                if (not exe_name or not {"resources/app.asar", "resources/service/cowork-service.exe"} <= files.keys()
-                        or any(backend._is_update_excluded(path) for path in files)):
+                packed = bundle.Bundle(archive) if bundle.INDEX in files else None
+                package_kind = packed.kind if packed else "full"
+                incremental = package_kind == "incremental"
+                if asset and asset.get("package_kind") and (not packed or package_kind != asset["package_kind"]):
+                    raise backend.UpdaterError("安装包类型与更新清单不一致。")
+                if incremental and backend.compare_versions(current_version, bundle.FIRST) < 0:
+                    raise backend.UpdaterError("请先使用 5.5.1 或以上版本的完整安装包。")
+                contents = packed.inventory if packed else files
+                exe_name = next((name for name in backend.DESKTOP_EXE_NAMES if name in contents), None)
+                if (not exe_name or not {"resources/app.asar", "resources/service/cowork-service.exe"} <= contents.keys()
+                        or any(backend._is_update_excluded(path) for path in contents)):
                     raise backend.UpdaterError("安装包缺少必要资源或包含用户数据。")
                 release = backend.validate_desktop_identity(json.loads(_read_entry(archive, files["desktop-release.json"], 16384)))
                 if "runtime_exe" in release and (release["runtime_exe"] != "cowork-app.exe" or
-                        "cowork-app.exe" not in files or exe_name != "deepseek-cowork.exe"):
+                        "cowork-app.exe" not in contents or exe_name != "deepseek-cowork.exe"):
                     raise backend.UpdaterError("安装包缺少新版启动入口或内部应用。")
                 target_version = release["version"]
                 comparison = backend.compare_versions(target_version, current_version)
                 if comparison < 0 or (version is not None and target_version != version.lstrip("vV")):
                     raise backend.UpdaterError("安装包版本低于当前版本或与发布信息不一致。")
                 notes, verified = ("", False) if asset else backend.desktop_local_sidecar(
-                    zip_path, target_version, before.st_size, digest, enterprise=bool(connection))
+                    zip_path, target_version, before.st_size, digest, enterprise=bool(connection),
+                    package_kind=package_kind if packed else None)
                 connection_data = _read_entry(archive, files[CONNECTION_FILE], MAX_CONNECTION_BYTES) if CONNECTION_FILE in files else None
                 candidate = parse_connection(connection_data) if connection_data is not None else None
                 check_update_connection(connection, candidate)
@@ -182,11 +194,18 @@ def prepare_payload(root, zip_path, install_dir, current_version, connection, ca
                     raise backend.UpdaterError("普通版需要标准安装包，企业安装包请在对应的企业版使用。")
                 backend._emit(progress, "正在比较需要更新的文件…", -1)
                 compared = time.monotonic()
-                inventory = _inventory(archive, files, cancel)
-                if connection_data is not None:
-                    inventory[CONNECTION_FILE] = {"size": len(connection_data), "sha256": hashlib.sha256(connection_data).hexdigest()}
                 base_build, installed = _installed_inventory(install_dir)
-                plan = _compare(install_dir, inventory, installed, comparison == 0, cancel)
+                current_files = backend._collect_app_files(install_dir, cancel)
+                if packed:
+                    inventory, inventory_bytes = packed.installed_files(installed)
+                else:
+                    inventory = _inventory(archive, files, cancel)
+                    if connection_data is not None:
+                        inventory[CONNECTION_FILE] = {"size": len(connection_data), "sha256": hashlib.sha256(connection_data).hexdigest()}
+                plan = _compare(install_dir, inventory, installed, bool(packed) or comparison == 0, cancel,
+                                preserve=(bundle.DSH, bundle.DSH_META) if incremental else (), current_files=current_files, legacy=not packed)
+                update_log(root, "package_selected", update_id=update_id, kind=package_kind, size=before.st_size,
+                           version=target_version, embedded=bool(packed))
                 writes = plan["added"] + plan["modified"]
                 if comparison > 0 and not (writes or plan["deleted"]):
                     raise backend.UpdaterError("安装包文件与当前版本相同，无法升级。")
@@ -196,27 +215,33 @@ def prepare_payload(root, zip_path, install_dir, current_version, connection, ca
                 native_stage.mkdir(parents=True)
                 owns_stage = True
                 backend.platform_runtime.filesystem_path(source_dir).mkdir()
-                count, copied, percent = 0, 0, -1
-                write_bytes = max(1, summary["write_bytes"])
-                backend._emit(progress, "正在准备变更文件…", 0)
+                if packed:
+                    paths = sorted((item["path"] for item in writes), key=lambda name: name == bundle.DSH)
+                    packed.restore(backend.platform_runtime.filesystem_path(source_dir), paths, inventory_bytes,
+                                   original=current_files, check=lambda: backend.check_cancel(cancel),
+                                   progress=lambda text, percent: backend._emit(progress, text, percent))
+                else:
+                    count, copied, percent = 0, 0, -1
+                    write_bytes = max(1, summary["write_bytes"])
+                    backend._emit(progress, "正在准备变更文件…", 0)
 
-                def advance(amount):
-                    nonlocal copied, percent
-                    copied += amount
-                    done = int(copied * 100 / write_bytes)
-                    if done != percent:
-                        percent = done
-                        backend._emit(progress, f"正在准备变更文件（{count}/{len(writes)}）…", done)
+                    def advance(amount):
+                        nonlocal copied, percent
+                        copied += amount
+                        done = int(copied * 100 / write_bytes)
+                        if done != percent:
+                            percent = done
+                            backend._emit(progress, f"正在准备变更文件（{count}/{len(writes)}）…", done)
 
-                for item in writes:
-                    backend.check_cancel(cancel)
-                    destination = backend.platform_runtime.filesystem_path(source_dir / item["path"])
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    with archive.open(files[item["path"]]) as source, destination.open("xb") as output:
-                        if _copy_digest(source, cancel, output, advance) != item["sha256"]:
-                            raise backend.UpdaterError("安装包文件校验失败：" + item["path"])
-                    count += 1
-                backend._emit(progress, f"已准备变更文件（{count}/{len(writes)}）", 100)
+                    for item in writes:
+                        backend.check_cancel(cancel)
+                        destination = backend.platform_runtime.filesystem_path(source_dir / item["path"])
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        with archive.open(files[item["path"]]) as source, destination.open("xb") as output:
+                            if _copy_digest(source, cancel, output, advance) != item["sha256"]:
+                                raise backend.UpdaterError("安装包文件校验失败：" + item["path"])
+                        count += 1
+                backend._emit(progress, f"已准备变更文件（{len(writes)}/{len(writes)}）", 100)
             after = os.fstat(package.fileno())
             if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
                 raise backend.UpdaterError("安装包在准备期间发生变化，请重新选择。")
@@ -224,13 +249,13 @@ def prepare_payload(root, zip_path, install_dir, current_version, connection, ca
         plan_path = stage / "plan.json"
         atomic_json(plan_path, plan)
         update_log(root, "changes_staged", update_id=update_id, elapsed_ms=round((time.monotonic() - started) * 1000),
-                   files=len(writes), bytes=copied)
+                   files=len(writes), bytes=summary["write_bytes"])
         plan_digest = backend._hash_file(plan_path, cancel)
         published = True
         return {"stage_id": identity, "install_dir": install_dir, "staged_app_dir": str(source_dir), "exe_name": exe_name,
                 "change_plan_path": str(plan_path), "change_plan_sha256": plan_digest,
                 "change_summary": summary, "base_build": base_build, "sha256": digest,
-                "package_size": before.st_size, "package_version": target_version, "package_notes": notes,
+                "package_kind": package_kind, "package_size": before.st_size, "package_version": target_version, "package_notes": notes,
                 "manifest_verified": verified}
     except zipfile.BadZipFile as exc:
         raise backend.UpdaterError("更新包已损坏，请重新获取完整 ZIP。") from exc

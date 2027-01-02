@@ -155,7 +155,10 @@ class DesktopUpdates:
                 "recovery_message": self._recovery_message(),
                 "interrupted_ids": sorted(identity for identity, issue in self.pending_recovery.items() if issue),
                 "identity": identity, "source": result.get("source_name") or state.get("source_name") or "",
-                "reinstall": bool(version) and compare_versions(version, APP_VERSION) == 0,
+                "reinstall": ready and bool(version) and compare_versions(version, APP_VERSION) == 0,
+                "package_kind": result.get("package_kind", ""), "package_size": result.get("package_size", 0),
+                "offer_full": state.get("phase") == "error" and state.get("source") == "online"
+                              and result.get("package_kind") == "incremental",
                 "notes": release_notes_text(result.get("release", {}).get("body", "")),
                 "packaged": self.packaged, "local_manifest_verified": result.get("manifest_verified", False),
                 "install": self._attempt_snapshot(), "last_install_result": self.last_install_result,
@@ -493,7 +496,10 @@ class DesktopUpdates:
                 if (self.attempt and self.attempt["phase"] not in {"failed", "cancelled", "committed"}) or self.coordinator.snapshot()["phase"] in {"planning", "installing"}:
                     raise ValueError("正在准备安装，请稍候。")
                 if method == "updates.check":
-                    self.coordinator.check()
+                    if p.get("full") is True:
+                        self.coordinator.check(full=True)
+                    else:
+                        self.coordinator.check()
                 elif method == "updates.test_link":
                     if not self.packaged or not self.coordinator.connection:
                         raise ValueError("请在完整企业客户端中使用测试链接。")

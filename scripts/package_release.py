@@ -20,6 +20,8 @@ sys.path.insert(0, str(ROOT))
 
 from core.app_version import APP_VERSION  # noqa: E402
 from core.update_manifest import DESKTOP_FILES_NAME  # noqa: E402
+from scripts import desktop_blocks  # noqa: E402
+from web.platform.server import desktop_bundle as bundle  # noqa: E402
 from web.platform.server.package_policy import (  # noqa: E402
     DESKTOP_ARCHIVE_ROOT as ARCHIVE_ROOT,
     MAX_DEFAULT_CONFIG_BYTES, validate_default_config,
@@ -61,6 +63,7 @@ WECOM_CLI_VERSION = "1.3.4"
 WECOM_CLI_SHA256 = "10EC26B4C867945422BBC18604820F534C62814909ABFD6F548BEB77A628D484"
 
 REQUIRED_PATHS = (
+    "cowork-prepare.exe",
     "deepseek-cowork.exe",
     "cowork-app.exe",
     "resources/app.asar",
@@ -489,58 +492,12 @@ def audit_distribution(dist_dir: Path) -> dict:
     }
 
 
-def _zip_info(archive_name: str) -> zipfile.ZipInfo:
-    info = zipfile.ZipInfo(archive_name, date_time=FIXED_ZIP_TIMESTAMP)
-    info.compress_type = zipfile.ZIP_DEFLATED
-    info.external_attr = 0o100644 << 16
-    info.create_system = 3
-    return info
-
-
-def create_deterministic_zip(dist_dir: Path, output_path: Path) -> str:
-    dist_dir = dist_dir.resolve()
-    output_path = output_path.resolve()
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp_name = tempfile.mkstemp(
-        prefix=f".{output_path.name}.",
-        suffix=".tmp",
-        dir=output_path.parent,
-    )
-    os.close(handle)
-    temp_path = Path(temp_name)
-    try:
-        with zipfile.ZipFile(
-            temp_path,
-            "w",
-            compression=zipfile.ZIP_DEFLATED,
-            compresslevel=9,
-            allowZip64=True,
-        ) as archive:
-            files = [path for path in _relative_files(dist_dir)
-                     if not _is_python_cache(path) and path.as_posix().casefold() != DESKTOP_FILES_NAME]
-            inventory = {}
-            for relative, archive_name in _release_entries(files):
-                file_digest = hashlib.sha256()
-                size = 0
-                with (dist_dir / relative).open("rb") as source:
-                    with archive.open(_zip_info(archive_name), "w", force_zip64=True) as destination:
-                        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                            destination.write(chunk)
-                            file_digest.update(chunk)
-                            size += len(chunk)
-                inventory[relative.as_posix()] = {"size": size, "sha256": file_digest.hexdigest()}
-            manifest = json.dumps({"schema_version": 1, "files": inventory}, ensure_ascii=False, separators=(",", ":"))
-            archive.writestr(_zip_info(f"{ARCHIVE_ROOT}/{DESKTOP_FILES_NAME}"), manifest.encode("utf-8"))
-        os.replace(temp_path, output_path)
-    except Exception:
-        temp_path.unlink(missing_ok=True)
-        raise
-
-    digest = hashlib.sha256()
-    with output_path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def create_deterministic_zip(dist_dir: Path, output_path: Path, *, release_dir=None) -> str:
+    files = [p for p in _relative_files(dist_dir)
+             if not _is_python_cache(p) and p.as_posix().casefold() != DESKTOP_FILES_NAME]
+    paths = [relative.as_posix() for relative, _ in _release_entries(files)]
+    prior = desktop_blocks.previous_index(release_dir or output_path.parent, APP_VERSION)
+    return desktop_blocks.write(dist_dir, paths, output_path, APP_VERSION, prior)
 
 
 def package_release(
@@ -556,30 +513,33 @@ def package_release(
     notes = notes_path.read_text(encoding="utf-8")
     report = audit_distribution(dist_dir)
     output_path = output_path.resolve()
-    candidate_path = output_path.with_name(f".{output_path.name}.candidate-{os.getpid()}")
-    candidate_path.unlink(missing_ok=True)
-    try:
-        report["zip_sha256"] = create_deterministic_zip(dist_dir, candidate_path)
-        report["zip_bytes"] = candidate_path.stat().st_size
-        report["zip_mb"] = round(report["zip_bytes"] / 1024 / 1024, 2)
-        os.replace(candidate_path, output_path)
-    finally:
-        candidate_path.unlink(missing_ok=True)
-    report["zip_path"] = str(output_path)
-    manifest = {"schema_version": 1, "app_layout": "electron", "version": APP_VERSION, "target_os": "windows", "arch": "x64",
-                                  "filename": output_path.name, "size": report["zip_bytes"],
-                                  "sha256": report["zip_sha256"], "notes": notes}
-    manifest_path = output_path.with_name("latest-desktop-windows-x64.json")
-    handle, temporary = tempfile.mkstemp(prefix=".latest-", suffix=".tmp", dir=output_path.parent)
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            json.dump(manifest, stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, manifest_path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path = output_path.with_name(bundle.MANIFEST)
+    with tempfile.TemporaryDirectory(prefix="candidate-", dir=output_path.parent) as candidate:
+        full = Path(candidate) / output_path.name
+        create_deterministic_zip(dist_dir, full, release_dir=output_path.parent)
+        packages = {"full": desktop_blocks.package_info(full, APP_VERSION, "full")}
+        paths = [full]
+        with zipfile.ZipFile(full) as archive:
+            index = bundle.read_index(archive.read(bundle.ROOT + bundle.INDEX))
+            if index["delta"]:
+                update = Path(candidate) / bundle.filename(APP_VERSION, "incremental")
+                bundle.rewrite(archive, update, incremental=True)
+                with zipfile.ZipFile(update) as delta:
+                    bundle.Bundle(delta)
+                packages["incremental"] = desktop_blocks.package_info(
+                    update, APP_VERSION, "incremental", index["baseline_id"])
+                paths.append(update)
+        manifest = bundle.validate_manifest(dict(schema_version=2, app_layout="electron", version=APP_VERSION,
+                                                 target_os="windows", arch="x64", packages=packages, notes=notes))
+        info = packages["full"]
+        report.update(zip_path=str(output_path), zip_sha256=info["sha256"], zip_bytes=info["size"],
+                      zip_mb=round(info["size"] / (1024 * 1024), 2), packages=packages)
+        sidecar = Path(candidate) / bundle.MANIFEST
+        sidecar.write_bytes(bundle.encode(manifest))
+        # Make the discovery manifest visible only after both archives were verified.
+        for file in [*paths, sidecar]:
+            os.replace(file, output_path.parent / file.name)
     report["update_manifest_path"] = str(manifest_path)
 
     if report_path is not None:
@@ -604,7 +564,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--report",
         type=Path,
-        help="Optional audit report path; routine packaging only emits the ZIP and update manifest.",
+        help="Optional audit report path; routine packaging emits the release ZIPs and update manifest.",
     )
     parser.add_argument(
         "--audit-only",
@@ -625,7 +585,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.output,
                 args.report,
             )
-    except PackageAuditError as exc:
+    except (PackageAuditError, ValueError, OSError, zipfile.BadZipFile) as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 1
 
@@ -636,8 +596,9 @@ def main(argv: list[str] | None = None) -> int:
             f"({component['files']} files)"
         )
     if not args.audit_only:
-        print(f"[OK] ZIP: {report['zip_mb']:.2f} MB")
-        print(f"[OK] SHA-256: {report['zip_sha256']}")
+        for kind, package in report["packages"].items():
+            print(f"[OK] {kind} ZIP: {package['filename']} ({package['size'] / 1_000_000:.2f} MB)")
+            print(f"[OK] SHA-256: {package['sha256']}")
         if args.report is not None:
             print(f"[OK] Report: {args.report.resolve()}")
         print(f"[OK] Update manifest: {report['update_manifest_path']}")

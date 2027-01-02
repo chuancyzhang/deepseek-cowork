@@ -184,6 +184,61 @@ internal static class UpdateLauncher {
             && String.Equals(Path.GetFileName(receipt),"opened.json",StringComparison.OrdinalIgnoreCase)
             && SameDirectory(Path.GetDirectoryName(receipt),root);
     }
+    private static void FirstRun() {
+        string folder=Path.Combine(Install,".cowork-setup");
+        if(!Directory.Exists(folder)) return;
+        string helper=Path.Combine(folder,"prepare.exe");
+        CheckLocal(helper,Install);
+        CheckLocal(Path.Combine(folder,"index.xz"),Install);
+        if(!File.Exists(helper) || !File.Exists(Path.Combine(folder,"index.xz")))
+            throw new InvalidDataException("首次安装文件不完整。"+Reinstall);
+        var start=new ProcessStartInfo(helper);
+        start.WorkingDirectory=folder; start.CreateNoWindow=true; start.UseShellExecute=false;
+        start.RedirectStandardOutput=true; start.StandardOutputEncoding=Encoding.UTF8;
+        using(var window=new Form {Text="正在准备 Cowork",Width=420,Height=132,ControlBox=false,
+                FormBorderStyle=FormBorderStyle.FixedDialog,StartPosition=FormStartPosition.CenterScreen})
+        using(var label=new Label {Text="正在校验本地安装包…",Left=20,Top=16,Width=360,Height=30})
+        using(var bar=new ProgressBar {Left=20,Top=50,Width=360,Height=15,Style=ProgressBarStyle.Marquee})
+        using(var process=new Process {StartInfo=start}) {
+            window.Controls.Add(label);window.Controls.Add(bar);
+            string status="", failure="";
+            int percent=0;
+            process.OutputDataReceived+=(sender,e)=>{
+                if(String.IsNullOrEmpty(e.Data)) return;
+                var fields=e.Data.Split(new char[]{'|'},2);
+                int value;
+                if(fields.Length!=2 || !Int32.TryParse(fields[0],out value)) return;
+                lock(process.StartInfo) {
+                    if(value<0) failure=fields[1];
+                    else { status=fields[1];percent=Math.Min(100,value); }
+                }
+            };
+            window.Show();
+            process.Start();process.BeginOutputReadLine();
+            while(!process.WaitForExit(100)) {
+                lock(start) {
+                    if(status!="") { label.Text=status;bar.Style=ProgressBarStyle.Continuous;bar.Value=percent; }
+                }
+                Application.DoEvents();
+            }
+            process.WaitForExit();
+            window.Close();
+            if(process.ExitCode!=0 || !File.Exists(Path.Combine(Install,"desktop-files.json")))
+                throw new IOException(failure!=""?failure:"首次准备未完成，请重新打开应用。"+Reinstall);
+        }
+        // Only consume this package's files. A partial cleanup must not run an old
+        // bootstrap over a subsequently upgraded application.
+        string done=Path.Combine(Install,".cowork-setup-done-"+Guid.NewGuid().ToString("N"));
+        Directory.Move(folder,done);
+        try {
+            foreach(var path in Directory.GetFiles(done)) {
+                if(Regex.IsMatch(Path.GetFileName(path),@"^(prepare\.exe|index\.xz|(base|new|dsh)-\d{4}\.xz)$"))
+                    File.Delete(path);
+            }
+            Directory.Delete(done);
+        } catch(IOException e) { Trace.TraceWarning("清理安装文件失败："+e.Message); }
+          catch(UnauthorizedAccessException e) { Trace.TraceWarning("清理安装文件失败："+e.Message); }
+    }
     private static void Dispatch(string[] args) {
         string key;
         using (SHA256 hash=SHA256.Create()) key=BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(Install.ToLowerInvariant()))).Replace("-","");
@@ -256,6 +311,7 @@ internal static class UpdateLauncher {
                     }
                     if(active!=null && !Pending(phase)) File.Delete(Index);
                 }
+                if(root==null) FirstRun();
                 StartApp(args,null,staleIndex);
             } finally { if(lease!=null) lease.Dispose(); if(owned) gate.ReleaseMutex(); }
         }

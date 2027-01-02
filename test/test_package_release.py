@@ -26,6 +26,14 @@ class PackageReleaseTests(unittest.TestCase):
     WECOM_FIXTURE = b"wecom-cli-fixture"
 
     def setUp(self):
+        # These fixtures model the first v2 release even after the next version bump.
+        notes = (ROOT / "docs/releases" / f"{package_release.APP_VERSION}.md").read_text(encoding="utf-8")
+        fixture_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        release_notes = fixture_root / "docs/releases" / f"{package_release.bundle.FIRST}.md"
+        release_notes.parent.mkdir(parents=True)
+        release_notes.write_text(notes, encoding="utf-8")
+        self.enterContext(patch.object(package_release, "ROOT", fixture_root))
+        self.enterContext(patch.object(package_release, "APP_VERSION", package_release.bundle.FIRST))
         self.fixture_hashes = {
             package_release.BROWSER_SKILL_CLI_ARCHIVE: hashlib.sha256(
                 self.CLI_FIXTURE
@@ -69,6 +77,12 @@ class PackageReleaseTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             if relative == "desktop-release.json":
                 path.write_text(json.dumps({"schema_version": 1, "app_layout": "electron", "target": "windows-x64", "runtime_exe": "cowork-app.exe", "version": package_release.APP_VERSION}))
+            elif relative.endswith("/dsh-runtime.zip"):
+                with zipfile.ZipFile(path, "w") as bundle:
+                    entry = zipfile.ZipInfo("package.json", (2020, 1, 1, 0, 0, 0))
+                    entry.compress_type = zipfile.ZIP_DEFLATED
+                    entry.create_system = 0
+                    bundle.writestr(entry, b"{}")
             elif relative.startswith("resources/service/_internal/ripgrep_env/"):
                 path.write_bytes(self.rg_fixtures[path.name])
             elif relative == "resources/service/_internal/enterprise_capabilities.json":
@@ -343,12 +357,37 @@ class PackageReleaseTests(unittest.TestCase):
             saved = json.loads(report_path.read_text(encoding="utf-8"))
             self.assertEqual(saved["zip_sha256"], report["zip_sha256"])
             self.assertEqual(saved["zip_bytes"], output.stat().st_size)
-            manifest = json.loads((root / "latest-desktop-windows-x64.json").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["sha256"], hashlib.sha256(output.read_bytes()).hexdigest())
-            self.assertEqual(manifest["size"], output.stat().st_size)
-            self.assertEqual(manifest["filename"], output.name)
+            manifest = json.loads((root / "latest-desktop-windows-x64-v2.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["schema_version"], 2)
+            self.assertEqual(manifest["packages"]["full"]["sha256"], hashlib.sha256(output.read_bytes()).hexdigest())
+            self.assertEqual(manifest["packages"]["full"]["size"], output.stat().st_size)
+            self.assertEqual(manifest["packages"]["full"]["filename"], output.name)
             self.assertEqual(manifest["version"], package_release.APP_VERSION)
-            self.assertEqual(manifest["notes"], (ROOT / "docs/releases" / f"{package_release.APP_VERSION}.md").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["notes"], (package_release.ROOT / "docs/releases" / f"{package_release.APP_VERSION}.md").read_text(encoding="utf-8"))
+
+    def test_later_release_uses_prior_full_and_writes_one_cumulative_update(self):
+        fmt = package_release.bundle
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, COWORK_PREVIOUS_FULL=""):
+            root = Path(temp_dir)
+            dist = self._create_minimal_dist(root)
+            initial = root / fmt.filename(fmt.FIRST, "full")
+            with self.assertRaisesRegex(ValueError, "COWORK_PREVIOUS_FULL"):
+                package_release.desktop_blocks.previous_index(root, "5.5.2")
+            package_release.package_release(dist, initial)
+            notes = root / "docs/releases/5.5.2.md"
+            notes.parent.mkdir(parents=True)
+            notes.write_text("second release", encoding="utf-8")
+            identity = json.loads((dist / fmt.IDENTITY).read_bytes())
+            (dist / fmt.IDENTITY).write_bytes(fmt.encode({**identity, "version": "5.5.2"}))
+            with patch.object(package_release, "APP_VERSION", "5.5.2"), patch.object(package_release, "ROOT", root):
+                report = package_release.package_release(dist, root / fmt.filename("5.5.2", "full"))
+            manifest = fmt.validate_manifest(json.loads((root / fmt.MANIFEST).read_bytes()))
+            self.assertEqual(manifest["packages"], report["packages"])
+            self.assertEqual(manifest["notes"], "second release")
+            self.assertEqual(len(list(root.glob("*-update-*.zip"))), 1)
+            update = manifest["packages"]["incremental"]
+            self.assertEqual(update["sha256"], fmt.file_hash(root / update["filename"]))
+            self.assertEqual(update["minimum_version"], fmt.FIRST)
 
     def test_packaging_entrypoint_succeeds_without_optional_report(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -359,7 +398,7 @@ class PackageReleaseTests(unittest.TestCase):
                 code = package_release.main(["--dist-dir", str(dist), "--output", str(output)])
             self.assertEqual(code, 0)
             self.assertTrue(output.is_file())
-            self.assertTrue((root / "latest-desktop-windows-x64.json").is_file())
+            self.assertTrue((root / "latest-desktop-windows-x64-v2.json").is_file())
             self.assertNotIn("Report:", stdout.getvalue())
 
     def test_failed_archive_write_preserves_existing_release(self):
@@ -386,7 +425,7 @@ class PackageReleaseTests(unittest.TestCase):
                 package_release.package_release(root, root / "wrong.zip", root / "report.json")
             with patch.object(package_release, "ROOT", root), self.assertRaisesRegex(package_release.PackageAuditError, "notes"):
                 package_release.package_release(root, root / f"cowork-desktop-v{package_release.APP_VERSION}-windows-x64.zip", root / "report.json")
-            self.assertFalse((root / "latest-desktop-windows-x64.json").exists())
+            self.assertFalse((root / "latest-desktop-windows-x64-v2.json").exists())
 
 
 if __name__ == "__main__":

@@ -171,6 +171,54 @@ def test_public_download_failure_switches_to_pinned_github_zip(tmp_path):
     assert seen[-1] == "/github/download/v99.0.0/" + manifest["filename"]
 
 
+def test_checking_current_version_and_explicit_full_retry_after_delta_failure(tmp_path, monkeypatch):
+    from desktop_bundle_fixture import release
+    from scripts.desktop_first_run import expand
+    from web.platform.server import desktop_bundle as fmt
+
+    first, starting = release(tmp_path, fmt.FIRST)
+    with zipfile.ZipFile(tmp_path / starting["packages"]["full"]["filename"]) as archive:
+        archive.extractall(tmp_path)
+    install = tmp_path / "Cowork"
+    expand(install, lambda *_: None)
+    monkeypatch.setenv("COWORK_DESKTOP_INSTALL_DIR", str(install))
+    monkeypatch.setattr(updater, "update_connection", lambda path: None)
+    monkeypatch.setattr(updater, "is_windows", lambda: True)
+    state = SimpleNamespace(lock=threading.RLock(), update_preparing=False, update_requests={})
+    service = SimpleNamespace(config=SimpleNamespace(data_dir=str(tmp_path)), state=state,
+        store=SimpleNamespace(active_runs=lambda: []), jobs=SimpleNamespace(active={}), publish=lambda *_: None, closing=False)
+    updates = DesktopUpdates(service)
+    updates.coordinator.current_version = fmt.FIRST
+    release_info = {"tag_name": fmt.FIRST, "body": "", "assets": []}
+    monkeypatch.setattr(updater, "fetch_latest_release", lambda **kw: release_info)
+    updates.dispatch("updates.check", {})
+    wait(updates.coordinator)
+    assert updates.snapshot()["phase"] == "current"
+    assert not updates.snapshot()["reinstall"]
+
+    _, metadata = release(tmp_path, "5.5.2", previous=first, edit=True)
+    assets = [updater.ReleaseAsset(row["filename"], "https://example.invalid/" + row["filename"],
+              row["size"], "test", "sha256:" + row["sha256"], kind).as_dict()
+              for kind, row in metadata["packages"].items()]
+    release_info.update(tag_name=metadata["version"], assets=assets)
+    (install / "resources/app.asar").write_bytes(b"damaged")
+    requested = []
+    def download(asset, **kwargs):
+        requested.append(asset["package_kind"])
+        return str(tmp_path / asset["name"])
+    monkeypatch.setattr(updater, "download_asset", download)
+    updates.dispatch("updates.check", {})
+    wait(updates.coordinator)
+    assert requested == ["incremental"]
+    assert updates.snapshot()["offer_full"] and updates.snapshot()["phase"] == "error"
+    assert (install / "resources/app.asar").read_bytes() == b"damaged"
+    updates.dispatch("updates.check", {"full": True})
+    wait(updates.coordinator)
+    assert requested == ["incremental", "full"]
+    assert updates.snapshot()["ready"] and updates.snapshot()["package_kind"] == "full"
+    assert updates.snapshot()["package_size"] == metadata["packages"]["full"]["size"]
+
+
 def test_network_retry_budget_is_shared_and_validation_is_not_retried(tmp_path, monkeypatch):
     calls = []
     def fetch(**options):

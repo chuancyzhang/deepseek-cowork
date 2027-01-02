@@ -784,25 +784,29 @@ def create_app(settings=None, *, transport=None):
         actor = principal(request, admin=True)
         return releases.mutate(release_id, action, await read_json(request, 16384), actor["id"])
 
-    def download(release_id, *, preview=False, manifest=False):
+    def download(release_id, *, preview=False, manifest=False, kind="full"):
         with database.transaction() as db:
             item = db.get(ClientRelease, release_id)
             if not item or item.app_layout != "electron" or item.state not in ({"ready", "published"} if preview else {"published"}):
                 raise PlatformError("release_unavailable", "此版本尚未发布或已撤下。", 404)
-            path = releases.download_path(item)
-            if not path.is_file() or path.stat().st_size != item.output_bytes:
+            metadata = desktop_manifest(item)
+            entry = metadata.get("packages", {"full": metadata}).get(kind)
+            if entry is None:
+                raise PlatformError("package_unavailable", "此版本未提供该安装包。", 404)
+            path = releases.download_path(item, kind)
+            if not path.is_file() or path.stat().st_size != entry["size"]:
                 raise PlatformError("release_file_missing", "发布文件不完整，请联系管理员。", 503)
             if manifest:
-                return JSONResponse(desktop_manifest(item), headers={
-                    "Content-Disposition": 'attachment; filename="latest-desktop-windows-x64.json"'})
-            filename = f"cowork-desktop-v{item.app_version}-windows-x64.zip"
-            return FileResponse(path, media_type="application/zip", filename=filename,
-                                headers={"X-Content-SHA256": item.output_sha256})
+                suffix = "-v2" if metadata["schema_version"] == 2 else ""
+                return JSONResponse(metadata, headers={
+                    "Content-Disposition": f'attachment; filename="latest-desktop-windows-x64{suffix}.json"'})
+            return FileResponse(path, media_type="application/zip", filename=entry["filename"],
+                                headers={"X-Content-SHA256": entry["sha256"]})
 
     @app.get("/api/v1/admin/client-releases/{release_id}/download")
-    def preview_download(release_id: str, request: Request):
+    def preview_download(release_id: str, request: Request, kind: str = "full"):
         principal(request, admin=True)
-        return download(release_id, preview=True)
+        return download(release_id, preview=True, kind=kind)
 
     @app.get("/api/v1/admin/client-releases/{release_id}/manifest")
     def preview_manifest(release_id: str, request: Request):
@@ -810,14 +814,21 @@ def create_app(settings=None, *, transport=None):
         return download(release_id, preview=True, manifest=True)
 
     @app.get("/api/v1/client-releases/recommended")
-    def recommended(target_os: str = "windows", arch: str = "x64", app_layout: str = "electron"):
+    def recommended(target_os: str = "windows", arch: str = "x64", app_layout: str = "electron",
+                    package_schema: int = 1):
         if app_layout != "electron":
             raise PlatformError("unsupported_client", "企业中心仅支持 Electron 工作台，请下载当前企业客户端。", 410)
         with database.transaction() as db:
             item = db.scalar(select(ClientRelease).where(ClientRelease.state == "published", ClientRelease.recommended,
                                                         ClientRelease.target_os == target_os, ClientRelease.arch == arch,
                                                         ClientRelease.app_layout == app_layout))
+            if item and (item.report or {}).get("enterprise_packages") and package_schema != 2:
+                return {"release": None}
             return {"release": public_release(item) if item else None}
+
+    @app.get("/api/v1/client-releases/{release_id}/{kind}/download")
+    def public_package(release_id: str, kind: str):
+        return download(release_id, kind=kind)
 
     @app.get("/api/v1/client-releases/{release_id}/download")
     def public_download(release_id: str):

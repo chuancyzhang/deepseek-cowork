@@ -14,6 +14,7 @@ const call = <T = any,>(method: string, params?: any) => window.cowork.call<T>(m
 export type TaskView = { section: 'calls' | 'agents' | 'context'; callId?: string; runId?: string; agentId?: string; scroll?: Record<string, number>; open?: Record<string, boolean>; drafts?: Record<string, {text: string; messageId?: string; submitted?: string}> };
 type Props = { cid: string; conversation: Conversation; value: TaskView; change: (value: Partial<TaskView>) => void; error: (message: string) => void; openReview?: (id: string) => void; openFile?: (path: string) => void; videoTasks?: ReactNode };
 const stringify = (value: any) => typeof value === 'string' ? value : JSON.stringify(value ?? null, null, 2);
+const childCallKey=(run:string,id:string)=>JSON.stringify([run,id]);
 const mediaSnapshot = (item: any) => ['media_create', 'media_task'].includes(item?.name) && Boolean(item?.result?.task_id);
 const callStatus = (item: any) => mediaSnapshot(item) ? '已返回' : toolStatuses[item?.status] || statuses[item?.status] || '';
 
@@ -102,18 +103,19 @@ export default function TaskWorkspace({ openReview, openFile = () => {}, cid, co
   const childCalls = useMemo(()=>{
     const calls=new Map<string,any>();
     for (const message of projected) {
-      for (const tool of message.tool_calls || []) calls.set(tool.id,{...calls.get(tool.id),id:tool.id,name:tool.function?.name || tool.name,arguments:tool.function?.arguments ?? tool.arguments,
+      const key=(id:string)=>childCallKey(message.meta?.turn_id,id);
+      for (const tool of message.tool_calls || []) calls.set(key(tool.id),{...calls.get(key(tool.id)),id:tool.id,run_id:message.meta?.turn_id,name:tool.function?.name || tool.name,arguments:tool.function?.arguments ?? tool.arguments,
         status:message.meta?.turn_id===child?.summary?.run_id && ['running','queued','stopping'].includes(child?.summary?.status) ? 'running' : 'unknown'});
-      if (message.role==='tool' && message.tool_call_id) calls.set(message.tool_call_id,{id:message.tool_call_id,name:message.meta?.tool_name || '工具调用',...calls.get(message.tool_call_id),
+      if (message.role==='tool' && message.tool_call_id) calls.set(key(message.tool_call_id),{id:message.tool_call_id,run_id:message.meta?.turn_id,name:message.meta?.tool_name || '工具调用',...calls.get(key(message.tool_call_id)),
         result:message.result_obj ?? message.content,error:message.result_obj?.error,status:message.result_obj?.status || (message.result_obj?.error ? 'failed' : 'completed')});
     }
     for (const event of child?.activity || []) {
-      const data=event.payload || event,item=calls.get(data.tool_call_id);
+      const data=event.payload || event,item=calls.get(childCallKey(event.run_id||data.run_id,data.tool_call_id));
       if (item && data.event_type==='tool_result' && typeof data.duration==='number') item.elapsed_ms=data.duration*1000;
     }
-    return [...calls.values()];
+    return calls;
   },[projected,child]);
-  const selected = (agentsOnly ? childCalls : snapshot?.calls)?.find((item: any) => item.id === value.callId);
+  const selected = agentsOnly ? childCalls.get(value.callId || '') : snapshot?.calls?.find((item: any) => item.id === value.callId);
   const selectedAgent = child?.summary;
   const agentId = value.agentId || '';
   const draft = value.drafts?.[agentId] || {text: ''};
@@ -144,7 +146,7 @@ export default function TaskWorkspace({ openReview, openFile = () => {}, cid, co
     {failure && <div className="inline-error" role="alert">{failure}<button onClick={() => setRevision(previous => previous + 1)}><RefreshCw size={13}/>重试</button></div>}
     <div className="task-scroll" ref={scroll} onScroll={event => { const top = event.currentTarget.scrollTop; change({scroll: {...value.scroll, [route]: top}}); }}>
       {value.section === 'calls' && !value.callId && videoTasks}
-      {!snapshot && !failure ? <div className="loading"><LoaderCircle size={18} className="spin"/>正在读取任务…</div> : value.callId ? selected ? <div className="call-detail">{reviewId(selected.result) && openReview && <button className="primary" onClick={()=>openReview!(reviewId(selected.result)!)}>打开草稿审阅</button>}{selected.error && <p className="run-error">{toolErrorText(selected.error)}</p>}{selected.name==='parallel_tools' ? parallelDetails(selected) : <>{disclosure('arguments:' + selected.id, '参数', selected.arguments)}{!agentsOnly && <ToolOutputDetail key={cid+':'+runId+':'+selected.id} cid={cid} runId={runId} callId={selected.id} running={['running','queued','stopping'].includes(snapshot?.run?.status)}/>}{mediaSnapshot(selected) && <p className="muted">以下为调用返回时的记录。最新进度请看聊天中的任务卡。</p>}{disclosure('result:' + selected.id, mediaSnapshot(selected) ? '调用返回时的结果' : '返回值', selected.result ?? '尚未收到结果', true)}</>}{disclosure('info:' + selected.id, '运行信息', {id: selected.id, run_id: snapshot.run?.id, started_at: selected.started_at, elapsed_ms: selected.elapsed_ms, waits: selected.waits})}</div> : <p className="task-empty">尚未找到这次调用的记录。<button onClick={() => setRevision(previous => previous + 1)}>重新读取</button></p> : value.agentId ? <>
+      {!snapshot && !failure ? <div className="loading"><LoaderCircle size={18} className="spin"/>正在读取任务…</div> : value.callId ? selected ? <div className="call-detail">{reviewId(selected.result) && openReview && <button className="primary" onClick={()=>openReview!(reviewId(selected.result)!)}>打开草稿审阅</button>}{selected.error && <p className="run-error">{toolErrorText(selected.error)}</p>}{selected.name==='parallel_tools' ? parallelDetails(selected) : <>{disclosure('arguments:' + selected.id, '参数', selected.arguments)}{!agentsOnly && <ToolOutputDetail key={cid+':'+runId+':'+selected.id} cid={cid} runId={runId} callId={selected.id} running={['running','queued','stopping'].includes(snapshot?.run?.status)}/>}{mediaSnapshot(selected) && <p className="muted">以下为调用返回时的记录。最新进度请看聊天中的任务卡。</p>}{disclosure('result:' + selected.id, mediaSnapshot(selected) ? '调用返回时的结果' : '返回值', selected.result ?? '尚未收到结果', true)}</>}{disclosure('info:' + selected.id, '运行信息', {id: selected.id, run_id: selected.run_id || snapshot.run?.id, started_at: selected.started_at, elapsed_ms: selected.elapsed_ms, waits: selected.waits})}</div> : <p className="task-empty">尚未找到这次调用的记录。<button onClick={() => setRevision(previous => previous + 1)}>重新读取</button></p> : value.agentId ? <>
         {selectedAgent?.control_error && <div className="inline-error">{selectedAgent.control_error}</div>}
         {selectedAgent?.last_error && <p className="run-error">{toolErrorText(selectedAgent.last_error)}</p>}
         {child?.has_more && <button className="load-history" disabled={busy} onClick={async () => {
@@ -155,7 +157,7 @@ export default function TaskWorkspace({ openReview, openFile = () => {}, cid, co
         }}>更早的消息</button>}
         <div className="child-conversation">{groups.map(group=>{
           const message=group.messages[0], lastRun=message.meta?.turn_id===selectedAgent?.run_id;
-          const action=(action:string,item:Message)=>{if(action==='tool')change({callId:item.tool_call_id});};
+          const action=(action:string,item:Message)=>{if(action==='tool'&&item.tool_call_id)change({callId:childCallKey(item.meta?.turn_id,item.tool_call_id)});};
           return group.assistant ? <AssistantTurn key={group.id} messages={group.messages} cid={cid} active={false} readOnly onAction={action} onFile={openFile}
             activeRun={lastRun && childRunning ? selectedAgent.run_id : undefined} stopped={lastRun && selectedAgent?.status==='interrupted'} statusLabel={selectedAgent?.status==='stopping' ? '正在停止' : '正在处理'}
             timing={lastRun ? {id:selectedAgent.run_id,start:selectedAgent.started_at || undefined,end:childRunning ? undefined : selectedAgent.finished_at || undefined,thinking:{}} : undefined}/>

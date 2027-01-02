@@ -135,6 +135,29 @@ def current_output():
     return task.output
 
 
+def _browser_preview(page):
+    # The tail of a JSON string can lose both the observation token and the
+    # controls at the top of the page. Keep whole records, including false states.
+    preview = {key: page[key] for key in ('ok', 'tab_id', 'page_version', 'frame_id', 'viewport', 'note') if key in page}
+    text = page.get('text', '')
+    preview['text'] = text.encode('utf-8')[:4096].decode('utf-8', errors='ignore')
+    elements = preview['elements'] = []
+    budget = RESULT_BYTES - len(json.dumps(preview, ensure_ascii=False).encode())
+    for element in page['elements']:
+        item = {k: v for k, v in element.items() if v is not None and v != ''}
+        budget -= len(json.dumps(item, ensure_ascii=False).encode()) + 2
+        if budget < 0:
+            break
+        elements.append(item)
+    truncated = dict(page.get('truncated') or {})
+    if len(elements) < len(page['elements']):
+        truncated['elements'] = True
+    if len(preview['text']) < len(text):
+        truncated['text'] = True
+    preview['truncated'] = truncated
+    return preview
+
+
 def compact_result(result):
     """Archive oversized ordinary results, keeping control/discovery protocols intact."""
     if isinstance(result, dict) and any(key in result for key in
@@ -144,7 +167,8 @@ def compact_result(result):
     if len(text.encode('utf-8')) <= 32768:
         return result
     from core.tool_tasks import current_tool_task
-    existing_output = getattr(current_tool_task(), 'output', None)
+    task = current_tool_task()
+    existing_output = getattr(task, 'output', None)
     output = current_output()
     if output is None:
         return result
@@ -155,7 +179,20 @@ def compact_result(result):
     summary = {key: bounded(value, 2048) if isinstance(value, str) else value
                for key, value in (result.items() if isinstance(result, dict) else [])
                if isinstance(value, (str, int, float, bool)) and key not in {'content', 'stdout', 'stderr'}}
-    return {**summary, 'content': bounded(text, RESULT_BYTES), 'result_truncated': True,
+    page = result.get('observation', result) if isinstance(result, dict) else None
+    if (task.name in ('browser_observe', 'browser_action', 'browser_file') and isinstance(page, dict)
+            and page.get('page_version') and isinstance(page.get('elements'), list)):
+        preview = _browser_preview(page)
+        if page is result:
+            summary.update(preview)
+        else:
+            summary['observation'] = preview
+        for key in ('preparation', 'unresolved_action', 'reconciled_action', 'dialog', 'wait'):
+            if key in result:
+                summary[key] = result[key]
+    else:
+        summary['content'] = bounded(text, RESULT_BYTES)
+    return {**summary, 'result_truncated': True,
             'output_ref': str(output.path),
             'output_note': '返回值较长，正文已独立保存。可使用 text_file_read 按 next_offset 分段读取日志。',
             'output_incomplete': output.meta['incomplete']}

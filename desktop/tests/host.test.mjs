@@ -33,6 +33,8 @@ test('browser presentation opens once without overriding selection, closed panel
   host.set('navigation:selected','a');host.set('navigation:route','chat');
   host.set('runs',{a:{id:'r'},b:{id:'s'}});
   const event={event:'browser_opened',conversation_id:'a',run_id:'r',data:{tab_id:'web'}};
+  assert.equal(presentOpenedBrowser(host,{...event,data:{tab_id:'child-web',agent_id:'child'}},initial),false);
+  assert.equal(host.get(host.sessionKey('workspaceOpen','a'),false),false);
   assert.equal(presentOpenedBrowser(host,event,initial),true);
   assert.equal(host.get(host.sessionKey('workspaceOpen','a')),true);
   assert.equal(host.get(host.sessionKey('workspaceView','a')).selected,'workbench:web');

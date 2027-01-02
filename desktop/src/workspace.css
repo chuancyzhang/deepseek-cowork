@@ -62,6 +62,25 @@
 .process-step .thinking>div{border:0;padding:4px 0 0;font-size:inherit;line-height:1.75}
 .stage-text{color:var(--muted);min-height:28px;padding-block:2px}
 .stage-text p{margin:0 0 6px}
+.with-browser .stage-text{color:var(--chat-text,var(--text));padding-block:6px}
+.browser-process-heading,.browser-step{display:flex;align-items:center;gap:7px}
+.browser-process-heading .icon-button{margin-inline-start:auto;color:var(--muted)}
+.browser-process-heading .rotated{transform:rotate(90deg)}
+.browser-controls .browser-origin{min-width:0;max-width:min(44%,16em);gap:5px;font-size:inherit}
+.browser-origin svg{flex:none}
+.browser-origin span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.browser-steps{border-inline-start:1px solid var(--line);padding-inline-start:12px;margin:2px 0 8px 3px}
+.browser-step{width:100%;justify-content:flex-start;text-align:start;min-height:28px;color:var(--muted);padding:3px 4px;overflow-wrap:anywhere}
+.browser-step svg{flex-shrink:0}
+.browser-step>svg:last-child{margin-inline-start:auto;opacity:0}
+.browser-step:is(:hover,:focus-visible)>svg:last-child{opacity:1}
+.browser-step[aria-busy=true]{color:var(--chat-text,var(--text))}
+.browser-reposition{display:inline-flex;color:var(--muted)}
+.browser-step.error-text{color:var(--error);min-width:0}
+.browser-step:hover,.browser-step:focus-visible{color:var(--chat-text,var(--text));background:var(--hover)}
+.browser-steps p{margin:0 4px 6px 25px;overflow-wrap:anywhere}
+.browser-last-preview{display:block;width:100%;max-width:300px;padding:0;margin:6px 0 10px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.browser-last-preview img{display:block;width:100%;max-height:180px;object-fit:cover;object-position:top}
 .process-tool{
   min-height:28px;max-width:100%;padding:3px 4px 3px 0;justify-content:flex-start;flex-wrap:wrap;gap:4px 7px;
   text-align:start;color:var(--muted);font-size:calc(13px * var(--font-scale,1));border-radius:5px;

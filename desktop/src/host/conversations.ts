@@ -6,7 +6,7 @@ import type {WorkspaceView} from '../Workspace';
 
 export function presentOpenedBrowser(store:HostStore,event:HostEvent,initial:()=>WorkspaceView) {
   const cid=event.conversation_id;
-  if(event.event!=='browser_opened' || !cid || !event.run_id || !event.data?.tab_id)return false;
+  if(event.event!=='browser_opened' || !cid || !event.run_id || !event.data?.tab_id || event.data.agent_id)return false;
   const run=store.get<Record<string,Run>>('runs',{})[cid];
   if(run && run.id!==event.run_id)return false;
   const owner=event.owner_conversation_id||cid;

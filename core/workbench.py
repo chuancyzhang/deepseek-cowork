@@ -163,6 +163,7 @@ class WorkbenchRequest:
 
 
 class WorkbenchBridge:
+    _browser_actions = frozenset({'observe', 'navigate', 'browser_action', 'browser_read', 'browser_wait', 'browser_file'})
 
     def __init__(self):
         self.requested = EventSource()
@@ -177,7 +178,12 @@ class WorkbenchBridge:
         if action == "creation_preview":
             # Isolated previews are coordinated per design session in Electron.
             return self._guarded_call(action, arguments, context, timeout)
-        # Serialize desktop actions, including asynchronous JavaScript callbacks.
+        # Electron's DesktopBrowser already serializes input per conversation and
+        # tab. Waiting on one page must not block unrelated pages in the daemon.
+        if not self.available and (action in self._browser_actions or
+                                   (action == 'open' and (arguments or {}).get('kind') == 'web')):
+            return self._guarded_call(action, arguments, context, timeout)
+        # The in-process workbench shares a single desktop surface.
         from .execution_authorization import current_authorization
         auth = current_authorization(context)
         deadline = time.monotonic() + timeout
@@ -200,7 +206,7 @@ class WorkbenchBridge:
         auth = current_authorization(context)
         browser = getattr(auth, "_browser_state", {})
         internal = browser.get("snapshot", {}).get("backend") == INTERNAL
-        is_web = action in {"observe", "navigate", "browser_action", "browser_read", "browser_wait", "browser_file"} or (action == "open" and arguments.get("kind") == "web")
+        is_web = action in self._browser_actions or (action == "open" and arguments.get("kind") == "web")
         if action == "list":
             is_web = internal
         if action == "close" and auth and self.available:

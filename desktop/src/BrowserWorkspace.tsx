@@ -4,7 +4,7 @@ import type { WorkbenchTab } from './Workspace';
 import {useHostField} from './host/context';
 const call = <T = any,>(method: string, params?: any) => window.cowork.call<T>(method, params);
 
-export default function BrowserWorkspace({ cid, tab, obscured, navigatorSide, error, refresh }: { cid: string; tab: WorkbenchTab; obscured: boolean; navigatorSide: 'left' | 'right'; error: (message: string) => void; refresh: () => Promise<void> }) {
+export default function BrowserWorkspace({ source, cid, tab, obscured, navigatorSide, error, refresh }: { source?: React.ReactNode; cid: string; tab: WorkbenchTab; obscured: boolean; navigatorSide: 'left' | 'right'; error: (message: string) => void; refresh: () => Promise<void> }) {
   const [navigationOverlay] = useHostField('navigation:overlay',false);
   const [sidebarOverlay] = useHostField('sidebar:overlay', false);
   const [imageOverlay] = useHostField('chat:image-overlay', false);
@@ -51,7 +51,7 @@ export default function BrowserWorkspace({ cid, tab, obscured, navigatorSide, er
       <button className="icon-button" title="前往" disabled={busy || !address || !human}><ArrowRight size={16}/></button>
       <button type="button" className="icon-button" title="刷新页面" disabled={busy || !human} onClick={() => void command('reload')}><RefreshCw size={14}/></button>
     </form>
-    <div className="browser-controls"><button className="secondary" disabled={busy} onClick={() => void action('workbench.control',{owner:human?'available':'human'})}>{human?<Play size={13}/>:<Hand size={13}/>} {human?'交还 AI':'接管网页'}</button><span role="status">{tab.status==='loading'?'正在载入…':tab.status==='failed'?'加载失败，可刷新重试':human?'由你操作':'AI 可操作'}</span>
+    <div className="browser-controls">{source}<button className="secondary" disabled={busy} onClick={() => void action('workbench.control',{owner:human?'available':'human'})}>{human?<Play size={13}/>:<Hand size={13}/>} {human?'交还 AI':'接管网页'}</button><span role="status">{tab.status==='loading'?'正在载入…':tab.status==='failed'?'加载失败，可刷新重试':''}</span>
       <button className="icon-button" title="查找网页内容" disabled={!human} onClick={() => {setFind(!find);if(find) void command('stop_find');}}><Search size={14}/></button>
       <button className="icon-button" title="缩小网页" disabled={!human || info.zoom<=.25} onClick={() => void command('zoom',{value:Math.max(.25,info.zoom-.1)})}><ZoomOut size={14}/></button>
       <button className="browser-zoom" title="恢复网页缩放" disabled={!human} onClick={() => void command('zoom',{value:1})}>{Math.round(info.zoom*100)}%</button>

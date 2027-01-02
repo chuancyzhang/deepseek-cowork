@@ -51,7 +51,7 @@ export function childMessages(child: any): Message[] {
     for (const event of activity) {
       const data = event.payload || event;
       if ((event.run_id || data.run_id) !== runId || !data.tool_call_id) continue;
-      const key = data.event_type + ':' + data.tool_call_id;
+      const key = runId + ':' + data.event_type + ':' + data.tool_call_id;
       if (seen.has(key)) continue;
       seen.add(key);
       const meta = {turn_id:runId,tool_name:data.tool_name};

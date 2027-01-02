@@ -31,13 +31,16 @@ class DesktopWorkbench:
     def changed(self, cid):
         self.s.publish({"event": "workbench_changed", "conversation_id": cid})
 
-    def snapshot(self, cid):
+    def snapshot(self, cid, *, browser_sources=False):
         with self.lock:
             tabs = []
             for tab in self.store.list(cid):
                 if tab.id in self.terminals:
                     tab.status = self.terminals[tab.id].status
-                tabs.append(tab.snapshot())
+                info = tab.snapshot()
+                if browser_sources and tab.kind == "web" and tab.view_state.get("browser_source"):
+                    info["browser_source"] = tab.view_state["browser_source"]
+                tabs.append(info)
             return {"ok": True, "tabs": tabs, "active_tab_id": self.store.active.get(cid, "")}
 
     def open_terminal(self, cid, args, human=False):
@@ -84,10 +87,10 @@ class DesktopWorkbench:
             if method == "workbench.profiles":
                 return [{"id": item["id"], "name": item["name"]} for item in terminal_profiles()]
             if method == "workbench.list":
-                result = self.snapshot(cid)
+                result = self.snapshot(cid, browser_sources=True)
                 if p.get("include_side_chats"):
                     for chat in self.s.conversations.side_list(cid):
-                        for tab in self.snapshot(chat["id"])["tabs"]:
+                        for tab in self.snapshot(chat["id"], browser_sources=True)["tabs"]:
                             result["tabs"].append({**tab, "conversation_id":chat["id"]})
                 return result
             if method == "workbench.open":
@@ -135,7 +138,7 @@ class DesktopWorkbench:
         if action in {'observe', 'navigate', 'browser_action', 'browser_read', 'browser_wait', 'browser_file'} or (action == 'open' and args.get('kind') == 'web') or (action == 'close' and self.store.get(cid, args.get('tab_id')).kind == 'web'):
             if not internal:
                 raise WorkbenchError('browser_backend_changed', '本轮使用外部浏览器，不能自动切换为内置网页。')
-            result = self.browser.execute(cid, action, args, {**identity, 'token': claim['token']})
+            result = self.browser.execute(cid, action, args, {**identity, 'token': claim['token'], 'agent_id': claim.get('agent_id', '')})
             screenshot = result.pop('screenshot', None)
             if screenshot:
                 if not claim.get('model_supports_vision'):

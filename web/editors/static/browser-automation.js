@@ -42,7 +42,7 @@
     const root=refs.get(target.within);
     if(!root?.isConnected)throw Error('限定区域已失效');return root;
   }
-  function find(target={}) {
+  function find(target={},visibleOnly=false) {
     if(target.element_id){const el=refs.get(String(target.element_id));return el?.isConnected?[el]:[];}
     const root=roots(target), nodes=all(root);
     if(target.selector)return nodes.filter(el=>el.matches(target.selector));
@@ -51,7 +51,9 @@
       if(target.name&&nameOf(el)!==target.name)return false;
       if(target.label&&![...(el.labels||[])].some(label=>textOf(label)===target.label)&&el.getAttribute('aria-label')!==target.label)return false;
       if(target.text&&textOf(el)!==target.text)return false;
-      return true;
+      // A hidden copy in another panel is absent from observations. Keep
+      // offscreen controls, as well as explicit selectors and node references.
+      return !visibleOnly||visible(el);
     });
     return [];
   }
@@ -59,17 +61,18 @@
   function ambiguous(found) {
     const candidates=found.slice(0,12).map(el=>{
       const item={id:ref(el),role:roleOf(el),name:nameOf(el).slice(0,180)};
-      const region=el.parentElement?.closest('form,section,dialog,fieldset,[role="form"],[role="dialog"],[role="region"],[role="group"]');
+      const region=el.parentElement?.closest('tr,[role="row"],form,section,dialog,fieldset,[role="form"],[role="dialog"],[role="region"],[role="group"],[role="tabpanel"],[role="tablist"]');
       if(region){
         item.within=ref(region);
-        item.region_name=(ariaName(region)||region.title||region.querySelector(':scope > :is(legend,h1,h2,h3,h4,h5,h6)')?.textContent||'').trim().slice(0,100);
+        item.region_name=(ariaName(region)||region.title||region.querySelector(':scope > :is(legend,h1,h2,h3,h4,h5,h6)')?.textContent||
+          (roleOf(region)==='row'?textOf(region):'')).trim().slice(0,100);
       }
       return item;
     });
     return {...fail('ambiguous_target','匹配到 '+found.length+' 个目标，请限定所在区域或使用元素引用。'),candidates};
   }
-  function unique(target) {
-    let found;try{found=find(target);}catch(e){return fail('invalid_target',e.message);}
+  function unique(target,visibleOnly=false) {
+    let found;try{found=find(target,visibleOnly);}catch(e){return fail('invalid_target',e.message);}
     if(!found.length)return {...fail('element_unavailable','目标不存在，请重新观察。'),candidates:[]};
     if(found.length>1)return ambiguous(found);
     return {ok:true,el:found[0]};
@@ -113,8 +116,12 @@
       if(!r||paintState(el)!==r.paint||rectOf(el).some((v,i)=>Math.abs(v-r.rect[i])>.5))return stale('coordinate_target_changed');
     } else if(action==='key'&&!args.target&&!args.element_id) {
       el=document.activeElement;if(el!==snapshot.focus)return stale('focus_changed');
-    } else {const target=targetOf(args),m=unique(target);if(!m.ok)return m;el=m.el;requireObserved=Boolean(target.element_id);}
+    } else {const target=targetOf(args),m=unique(target,action!=='upload');if(!m.ok)return m;el=m.el;requireObserved=Boolean(target.element_id);}
     if(!el?.isConnected)return fail('element_unavailable','原节点已被替换，请重新观察。');
+    if(args.stable_id&&refs.get(args.stable_id)!==el)return stale('target_replaced');
+    // Virtualized tables may recycle the very same download button for another row.
+    const row=el.closest('tr,[role="row"]');
+    if(row&&(requireObserved||args.target?.within||args.target?.selector)&&snapshot.records.has(row)&&snapshot.records.get(row).signature!==signature(row))return stale('row_changed');
     if(el.matches(':disabled,[aria-disabled="true"]'))return fail('element_disabled','目标已禁用。');
     const record=snapshot.records.get(el);
     // Semantic targets explicitly re-resolve; refs always bind the observed node.
@@ -155,12 +162,12 @@
     return {ok:true,status:matches?'verified':'dispatched',value_matches:matches,actual_value:actual.slice(0,1000),note:matches?'':'页面可能格式化了输入；请核对实际值，不要重复提交。'};};
   window.coworkRead = (args={}) => {
     const limit=Math.max(1,Math.min(200,Number(args.limit)||50));let nodes;
-    try{nodes=args.target?find(args.target):[document.body];}catch(e){return fail('invalid_target',e.message);}
+    try{nodes=args.target?find(args.target,true):[document.body];}catch(e){return fail('invalid_target',e.message);}
     const mode=args.mode||'text';let rows;
     if(mode==='table')rows=nodes.flatMap(n=>[...(n.matches('tr')?[n]:n.querySelectorAll('tr'))]).map(row=>[...row.querySelectorAll('th,td')].map(cell=>textOf(cell).slice(0,1000)));
     else if(mode==='list')rows=nodes.flatMap(n=>[...(n.matches('li')?[n]:n.querySelectorAll('li'))]).map(textOf);
     else if(mode==='form')rows=nodes.flatMap(n=>n.matches('input,select,textarea,[contenteditable=true]')?[n]:all(n).filter(el=>el.matches('input,select,textarea,[contenteditable=true]'))).map(el=>({id:ref(el),role:roleOf(el),name:nameOf(el),value:valueOf(el),checked:Boolean(el.checked),disabled:Boolean(el.disabled)}));
-    else rows=nodes.map(n=>({id:ref(n),text:textOf(n),...(mode==='attributes'?{attributes:Object.fromEntries([...n.attributes].filter(a=>['id','name','href','type','role','aria-label','title'].includes(a.name)).map(a=>[a.name,a.value]))}:{})}));
+    else rows=nodes.map(n=>({id:ref(n),text:textOf(n),...(mode==='attributes'?{attributes:Object.fromEntries([...n.attributes].filter(a=>['id','name','href','type','role','aria-label','aria-selected','aria-expanded','title'].includes(a.name)).map(a=>[a.name,a.value]))}:{})}));
     let remaining=24000,truncated=rows.length>limit;const result=[];
     const bounded=value=>{
       if(typeof value==='string'){const text=value.slice(0,Math.max(0,remaining));remaining-=text.length+2;if(text.length<value.length)truncated=true;return text;}
@@ -176,7 +183,7 @@
   window.coworkCondition = (condition={}) => {
     if(condition.state==='load')return {ok:true,matched:document.readyState==='complete'};
     if(condition.state==='url')return {ok:true,matched:condition.equals!==undefined?location.href===condition.equals:location.href.includes(String(condition.includes||''))};
-    let nodes;try{nodes=find(condition.target||{});}catch(e){return fail('invalid_target',e.message);}
+    let nodes;try{nodes=find(condition.target||{},condition.state==='visible');}catch(e){return fail('invalid_target',e.message);}
     if(condition.state==='hidden'||condition.state==='detached')return {ok:true,matched:condition.state==='detached'?!nodes.length:!nodes.some(visible)};
     if(nodes.length>1)return ambiguous(nodes);
     const el=nodes[0];if(!el)return {ok:true,matched:false};

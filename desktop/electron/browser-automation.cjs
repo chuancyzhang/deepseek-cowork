@@ -4,6 +4,8 @@ const {nativeImage} = require('electron');
 const fs = require('node:fs/promises');
 const delay = ms => new Promise(resolve => setTimeout(resolve,ms));
 const failure = (status,error,extra={}) => ({ok:false,status,error,executed:false,...extra});
+const movable = new Set(['click','double_click','hover','check','type','fill','select']);
+const sameHit = (a,b) => a.element_id===b.element_id && Math.abs(a.x-b.x)<=.5 && Math.abs(a.y-b.y)<=.5;
 class BrowserAutomation {
   constructor(host){this.host=host;this.sessions=new WeakSet();}
   command(item,method,args={},sessionId){return item.view.webContents.debugger.sendCommand(method,args,sessionId||undefined);}
@@ -73,13 +75,16 @@ class BrowserAutomation {
     const frames=await this.frames(item),selected=args.frame_id||[...frames.values()].find(f=>!f.parent)?.id;
     const value=await this.call(item,selected,'coworkObserve',args);
     await this.check(request,item);if(epoch!==item.revision)throw Error('页面已跳转，请重新观察。');
-    const version=randomUUID(),entry={epoch,control,frame:selected,dom:value.dom_version,document:value.document_id};
+    const version=randomUUID(),entry={epoch,control,agent:request.agent_id,run:request.run_id,frame:selected,dom:value.dom_version,document:value.document_id};
     item.observations.set(version,entry);while(item.observations.size>24)item.observations.delete(item.observations.keys().next().value);
     const result={...value,ok:true,tab_id:item.id,page_version:version,frame_id:selected,owner:item.owner,
       frames:[...frames.values()].map(f=>({id:f.id,parent_id:f.parent,url:f.url})),new_tabs:item.popups.splice(0)};
     delete result.dom_version;
-    if(args.baseline){const prior=item.observations.get(args.baseline);if(prior?.summary&&prior.document===entry.document&&prior.summary===JSON.stringify([value.text,value.elements])){result.unchanged=true;result.baseline=args.baseline;delete result.text;delete result.elements;}}
     entry.summary=JSON.stringify([value.text,value.elements]);
+    const prior=args.baseline&&item.observations.get(args.baseline);
+    if(prior&&prior.agent===entry.agent&&prior.run===entry.run&&prior.control===control&&prior.document===entry.document&&prior.summary===entry.summary){
+      result.unchanged=true;result.baseline=args.baseline;delete result.text;delete result.elements;
+    }
     if(args.screenshot&&args.screenshot!=='none'){
       try{
         if(frames.get(selected)?.parent)throw Error('框架截图请在顶层页面获取，坐标统一使用顶层视口。');
@@ -103,7 +108,7 @@ class BrowserAutomation {
   }
   observation(request,item,args){
     const entry=item.observations.get(args.page_version);
-    if(!entry||entry.epoch!==item.revision||entry.control!==(request.tab.control_revision||0))throw Error('观察凭证已失效，请重新观察并核对目标。');
+    if(!entry||entry.run!==request.run_id||entry.agent!==request.agent_id||entry.epoch!==item.revision||entry.control!==(request.tab.control_revision||0))throw Error('观察凭证已失效，请重新观察并核对目标。');
     if(args.frame_id&&args.frame_id!==entry.frame)throw Error('观察凭证不属于此框架。');
     if(['click_at','drag_at'].includes(args.action)){
       const image=item.screenshots.get(args.screenshot_id);
@@ -169,6 +174,7 @@ class BrowserAutomation {
       const props={key:key==='Space'?' ':key,modifiers,windowsVirtualKeyCode:code};
       await send('Input.dispatchKeyEvent',{type:'keyDown',...props,...(!modifiers&&key==='Enter'?{text:'\r'}:{})});await send('Input.dispatchKeyEvent',{type:'keyUp',...props});return;
     }
+    this.host.highlight(item,point);
     if(action==='hover'){await send('Input.dispatchMouseEvent',{type:'mouseMoved',...point});return;}
     if(action==='drag'||action==='drag_at'){
       const end=action==='drag_at'?{x:args.to_x,y:args.to_y}:await this.coordinates(item,entry.frame,args.destination);
@@ -178,6 +184,42 @@ class BrowserAutomation {
     }
     const count=action==='double_click'?2:1;
     for(let n=1;n<=count;n++){await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:n});await send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:n});}
+  }
+  // Only re-query before dispatch. References stay bound to their original node;
+  // a semantic locator can re-match a replacement, but must settle on one node.
+  async waitForTarget(request,item,entry,operation){
+    const {action,target}=operation;
+    const canMove=movable.has(action);
+    const semantic=canMove && target && !target.element_id && !target.selector && (target.role||target.label||target.name||target.text);
+    const deadline=Date.now()+Math.min(3000,Math.max(0,Number(operation.timeout_ms)||1000));
+    let previous, scrolled=false, moved=false;
+    for(;;){
+      await this.check(request,item);
+      this.observation(request,item,operation);
+      const hit=await this.call(item,entry.frame,'coworkAct',{...operation,action:'validate',target_action:action});
+      if(hit.ok){
+        if(!canMove||hit.x===undefined)return hit;
+        if(previous&&sameHit(previous,hit)){
+          if(moved||scrolled)this.host.diagnostic('browser_target_settled',{request_id:request.id,tab_id:item.id,action,scrolled,moved});
+          return {...hit,scrolled,moved};
+        }
+        if(previous){
+          moved=true;
+          if(Date.now()>=deadline)return failure('element_moving','目标仍在移动，尚未操作。请等待目标稳定后重新观察。');
+        }
+        previous=hit;
+        await delay(40);
+        continue;
+      }
+      if(Date.now()>=deadline)return hit;
+      previous=undefined;
+      if(canMove&&!scrolled&&hit.status==='outside_viewport'){
+        const reveal=await this.call(item,entry.frame,'coworkAct',{...operation,action:'scroll_into_view',target_action:'scroll_into_view'});
+        if(!reveal.ok)return reveal;
+        scrolled=true;
+      }else if(!['element_obscured','element_disabled'].includes(hit.status)&&!(semantic&&hit.status==='element_unavailable'))return hit;
+      await delay(75);
+    }
   }
   async action(request,item,args,index=0){
     request.lastReceipt=null;
@@ -189,10 +231,8 @@ class BrowserAutomation {
     const entry=this.observation(request,item,args),operation={...args,dom_version:entry.dom};
     const supported=['click','double_click','hover','check','fill','type','key','select','scroll','scroll_into_view','click_at','drag','drag_at','upload'];
     if(!supported.includes(args.action))return failure('unsupported','不支持的网页操作。');
-    const deadline=Date.now()+Math.min(3000,Math.max(0,Number(args.timeout_ms)||1000));let checked;
-    do{await this.check(request,item);this.observation(request,item,args);checked=await this.call(item,entry.frame,'coworkAct',{...operation,action:'validate',target_action:args.action});
-      if(checked.ok)break;if(!['element_obscured','element_disabled'].includes(checked.status)||Date.now()>=deadline)return checked;await delay(75);
-    }while(true);
+    const checked=await this.waitForTarget(request,item,entry,operation);
+    if(!checked.ok)return checked;
     if(args.action==='check'){
       if(!['checkbox','radio'].includes(checked.type))return failure('unsupported','目标不是勾选控件。');
       if(checked.checked===Boolean(args.checked))return {ok:true,status:'verified',executed:false};
@@ -219,15 +259,22 @@ class BrowserAutomation {
       }
     }
     // Check a stable hit point twice; never retry a side effect.
-    if(checked.x!==undefined){await delay(40);const next=await this.call(item,entry.frame,'coworkAct',{...operation,action:'validate',target_action:args.action});if(!next.ok)return next;
-      if(Math.abs(next.x-checked.x)>.5||Math.abs(next.y-checked.y)>.5)return failure('element_moving','目标仍在移动，请等待后重新观察。');}
+    if(!movable.has(args.action)&&checked.x!==undefined){await delay(40);const next=await this.call(item,entry.frame,'coworkAct',{...operation,action:'validate',target_action:args.action});if(!next.ok)return next;
+      if(!sameHit(checked,next))return failure('element_moving','目标仍在移动，请等待后重新观察。');}
     const native=['click','double_click','hover','check','type','key','click_at','drag','drag_at'].includes(args.action);
     if(native&&checked.x!==undefined)await this.coordinates(item,entry.frame,checked);
-    if(native){const prepared=await this.call(item,entry.frame,'coworkAct',{...operation,action:'prepare_native',target_action:args.action});if(!prepared.ok)return prepared;checked=prepared;}
     if(args.action==='upload'&&!checked.multiple&&args.files.length>1)return failure('invalid_files','此文件框只允许一个文件');
     let result;
     await this.dispatch(request,item,args.action,index);
-    try{await this.check(request,item);this.observation(request,item,args);}
+    try{
+      await this.check(request,item);this.observation(request,item,args);
+      if(native){
+        const final=await this.call(item,entry.frame,'coworkAct',{...operation,action:'prepare_native',target_action:args.action,stable_id:checked.element_id});
+        if(!final.ok)return this.receipt(request,{...final,effect_state:'not_dispatched'});
+        if(!sameHit(checked,final)||args.action==='check'&&checked.checked!==final.checked)
+          return this.receipt(request,failure('target_changed','操作前目标发生变化，尚未执行。请重新观察。',{effect_state:'not_dispatched'}));
+      }
+    }
     catch(error){return this.receipt(request,{ok:false,status:'failed',effect_state:'not_dispatched',error:error.message});}
     try{
       if(native){result=await this.effect(item,async()=>{await this.native(item,args.action,args,checked,entry);return {ok:true,status:'dispatched'};});}
@@ -236,8 +283,9 @@ class BrowserAutomation {
         if(!remote.objectId)throw Error('上传目标已失效');
         try{await this.command(item,'DOM.setFileInputFiles',{objectId:remote.objectId,files:args.files},remote.sessionId);result={ok:true,status:'dispatched',files:args.files};}
         finally{await this.command(item,'Runtime.releaseObject',{objectId:remote.objectId},remote.sessionId).catch(()=>{});}
-      }else result=await this.effect(item,()=>this.call(item,entry.frame,'coworkAct',operation));
+      }else result=await this.effect(item,()=>this.call(item,entry.frame,'coworkAct',{...operation,stable_id:checked.element_id}));
       if(result.ok&&!result.suspended&&args.action==='fill'){await delay(80);await this.check(request,item);result=await this.call(item,entry.frame,'coworkVerifyFill',{...operation,element_id:checked.element_id});}
+      if(checked.scrolled||checked.moved)result.preparation={scrolled:checked.scrolled,moved:checked.moved};
       if(!result.ok&&result.executed===false){result.effect_state='not_dispatched';request.dispatched=true;}
       result=await this.receipt(request,result);
     }catch(error){result=await this.receipt(request,{ok:false,status:'unknown',error:error.message});}

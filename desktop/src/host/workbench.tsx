@@ -392,6 +392,26 @@ export function useWorkbenchController() {
   messageActionRef.current = async (action, message) => {
     const id = selectedId.current;
     const navigationSequence = ++agentNavigationSequence.current;
+    if(action==='browser'){
+      const source=message.meta?.browser_cid,tab=message.meta?.browser_tab;
+      const {workspaceOpen:wasOpen,workspaceView:{selected}}=stateRef.current;
+      const current=()=>selectedId.current===id && agentNavigationSequence.current===navigationSequence &&
+        stateRef.current.workspaceOpen===wasOpen && stateRef.current.workspaceView.selected===selected && host.get('navigation:route','chat')==='chat';
+      try {
+        const {tabs}=await call('workbench.list',{conversation_id:id,include_side_chats:true});
+        if(!current())return;
+        if(!tabs.some((t:any)=>t.id===tab && t.kind==='web' && (t.conversation_id||id)===source))
+          throw Error('这个网页已关闭，仍可查看原操作详情。');
+        if(selected.startsWith('review:')||selected.startsWith('side-review:'))await saveView(id);
+        if(!current())return;
+        await call('workbench.activate',{conversation_id:source,tab_id:tab});
+        if(current()){
+          setWorkspaceOpen(true);
+          changeWorkspace({selected:'workbench:'+tab});
+        }
+      }catch(failure){if(current())error((failure as Error).message)}
+      return;
+    }
     if (action === 'history-source') {
       const ref:HistorySource=message.meta?.history_source;
       await switchConversation(ref.conversation_id,{kind:'history',ref,origin:message.meta?.origin_chat,

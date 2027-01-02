@@ -73,6 +73,8 @@ class DesktopBrowser:
                         raise ValueError('弹出页面的来源无效。')
                     url = 'about:blank' if p['url'] == 'about:blank' else self.url(p['url'])
                     tab = self.w.store.open(cid, 'web', title='新网页', url=url, status='loading')
+                    if parent.view_state.get('browser_source'):
+                        tab.view_state['browser_source'] = parent.view_state['browser_source']
                     self.w.store.set_owner(cid, tab.id, parent.owner)
                 self.w.changed(cid)
                 return {'tab': tab.snapshot()}
@@ -199,13 +201,23 @@ class DesktopBrowser:
                     raise ValueError('不支持的导航操作。')
                 if navigation == 'url':
                     arguments['url'] = tab.url if tab.path and args.get('url') == tab.url else self.url(args.get('url'))
+            # UI metadata only. An agent name must never come from page content or tool arguments.
+            agent_id = (identity or {}).get('agent_id', '')
+            if identity and (tab.view_state.get('browser_source') or {}).get('agent_id', '') != agent_id:
+                agent = self.w.s.storage.get_agent(agent_id) if agent_id else None
+                if agent and agent['conversation_id'] == cid:
+                    tab.view_state['browser_source'] = {'agent_id': agent_id, 'name': agent.get('name') or '子代理'}
+                else:
+                    tab.view_state.pop('browser_source', None)
             key = uuid.uuid4().hex
             request = {'event': threading.Event(), 'cid': cid, 'tab_id': tab.id, 'revision': tab.control_revision,
                        'identity': identity, 'deadline': time.monotonic() + 25, 'result': None}
             with self.lock:
                 self.pending[key] = request
             self.w.changed(cid)
-            self.w.s.publish({'event': 'browser_host', 'data': {'id': key, 'conversation_id': cid, 'action': action, 'tab': tab.snapshot(), 'arguments': arguments}})
+            self.w.s.publish({'event': 'browser_host', 'data': {'id': key, 'conversation_id': cid,
+                              'run_id': (identity or {}).get('run_id'), 'agent_id': agent_id,
+                              'action': action, 'tab': tab.snapshot(), 'arguments': arguments}})
         try:
             while not request['event'].wait(.15):
                 if time.monotonic() >= request['deadline']:
@@ -219,7 +231,7 @@ class DesktopBrowser:
                 result['reconciled_action'] = reconciled
             if result.get('ok') and action == 'open' and identity:
                 self.w.s.publish({'event': 'browser_opened', 'conversation_id': cid,
-                                  'run_id': identity.get('run_id'), 'data': {'tab_id': tab.id}})
+                                  'run_id': identity.get('run_id'), 'data': {'tab_id': tab.id, 'agent_id': agent_id}})
                 log.info('browser_opened session=%s run=%s tab=%s', cid, identity.get('run_id'), tab.id)
             if result.get('ok') and action == 'close':
                 with self.w.lock:

@@ -363,6 +363,104 @@ def test_browser_resolution_placeholder_never_resolves_or_replays_input(tmp_path
         ledger.close()
 
 
+def test_browser_wait_only_serializes_its_own_tab(tmp_path):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from core.browser_backend import bind_run, finish_run
+    from core.chat_storage import ChatStorage
+    from core.desktop_workbench import DesktopWorkbench
+    from core.execution_authorization import ExecutionAuthorization
+    from core.runtime_ledger import RuntimeLedger
+    from core.workbench import WorkbenchBridge
+
+    bridge = WorkbenchBridge()
+    auth = ExecutionAuthorization('chat', 'run', False, str(tmp_path))
+    bind_run(SimpleNamespace(config_path=tmp_path / 'config.json', get={}.get), auth, worker=True)
+    ledger = RuntimeLedger(ChatStorage(str(tmp_path / 'history.sqlite')))
+    service = SimpleNamespace(ledger=ledger, request_agent=Mock(return_value={'status': 'ok'}))
+    workbench = DesktopWorkbench(service)
+    slow, fast = (workbench.store.open('chat', 'web').id for _ in range(2))
+    started = threading.Event()
+    held = []
+
+    def respond(event):
+        if event['event'] != 'browser_host':
+            return
+        data = event['data']
+        if data['action'] == 'browser_wait':
+            held.append(data['id'])
+            started.set()
+        else:
+            workbench.dispatch('browser.host_result', {'id': data['id'], 'result': {'ok': True}})
+
+    service.publish = respond
+    bridge.remote_routes[('chat', 'run')] = lambda action, args, *_: workbench.browser.execute(
+        'chat', action, args, {'run_id': 'run'})
+    context = {'execution_authorization': auth}
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            waiting = pool.submit(bridge.call, 'browser_wait', {'tab_id': slow}, context)
+            try:
+                assert started.wait(2)
+                same = pool.submit(bridge.call, 'observe', {'tab_id': slow}, context)
+                other = pool.submit(bridge.call, 'observe', {'tab_id': fast}, context)
+                assert other.result(timeout=2)['ok']
+                assert not same.done()
+            finally:
+                if held:
+                    workbench.dispatch('browser.host_result', {'id': held[0], 'result': {'ok': True}})
+            assert waiting.result(timeout=2)['ok'] and same.result(timeout=2)['ok']
+    finally:
+        finish_run(auth)
+        ledger.close()
+
+
+def test_browser_source_is_scoped_to_ui_and_follows_the_controlling_agent(tmp_path):
+    from core.chat_storage import ChatStorage
+    from core.desktop_workbench import DesktopWorkbench
+    from core.runtime_ledger import RuntimeLedger
+
+    storage = ChatStorage(str(tmp_path / 'history.sqlite'))
+    service = SimpleNamespace(ledger=RuntimeLedger(storage), storage=Mock(), request_agent=Mock(return_value={'status': 'ok'}))
+    service.storage.get_agent.return_value = {'conversation_id': 'chat', 'name': '核对表格'}
+    workbench = DesktopWorkbench(service)
+    events = []
+
+    def respond(event):
+        if event['event'] == 'browser_opened':
+            events.append(event)
+        if event['event'] == 'browser_host':
+            workbench.dispatch('browser.host_result', {'id': event['data']['id'], 'result': {'ok': True}})
+
+    service.publish = respond
+
+    def request(action, arguments, agent_id=''):
+        return workbench.agent_request({'session_id': 'chat', 'run_id': 'run'}, {
+            'token': 'token', 'agent_id': agent_id, 'action': action, 'arguments': arguments,
+            'policy': {'browser_backend': {'backend': 'internal'}}})
+
+    def tabs():
+        return workbench.dispatch('workbench.list', {'conversation_id': 'chat'})['tabs']
+
+    try:
+        opened = request('open', {'kind': 'web', 'url': 'https://example.test'}, 'child')
+        tab = opened['tab']
+        assert 'browser_source' not in tab and 'browser_source' not in request('list', {})['tabs'][0]
+        assert events[0]['data'] == {'tab_id': tab['id'], 'agent_id': 'child'}
+        source = {'agent_id': 'child', 'name': '核对表格'}
+        assert tabs()[0]['browser_source'] == source
+        target = {'conversation_id': 'chat', 'tab_id': tab['id']}
+        workbench.dispatch('browser.host_popup', {**target, 'url': 'https://example.test/results'})
+        assert tabs()[1]['browser_source'] == source
+        workbench.dispatch('workbench.control', {**target, 'owner': 'human'})
+        returned = workbench.dispatch('workbench.control', {**target, 'owner': 'available'})
+        assert returned['control_revision'] > tab['control_revision']
+        request('observe', {'tab_id': tab['id'], 'agent_id': 'spoofed'})
+        assert 'browser_source' not in tabs()[0] and tabs()[1]['browser_source'] == source
+    finally:
+        service.ledger.close()
+
+
 def test_builtin_browser_image_uses_conversation_attachment_pipeline(tmp_path):
     import base64
     import io

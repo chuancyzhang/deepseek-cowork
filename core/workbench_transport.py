@@ -52,6 +52,7 @@ def handle_host_request(data):
             request.started = True
             request.host_token = uuid.uuid4().hex
             return {"status": "ok", "action": request.action, "arguments": request.arguments,
+                    "agent_id": request.context.get("current_agent_id", "") if request.context.get("is_subagent") else "",
                     "token": request.host_token, "policy": current_authorization(request.context).runtime_snapshot(),
                     "model_supports_vision": bool(request.context.get("model_supports_vision")),
                     "model_api_protocol": str(request.context.get("model_api_protocol") or ""),

@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState, type ReactNode} from 'react';
-import {BookOpen, Check, ChevronRight, CircleAlert, Clock, ExternalLink, FileText, Folder, Image as ImageIcon, Layers, RefreshCw, Search, Square, Wrench} from 'lucide-react';
+import {BookOpen, Check, ChevronRight, CircleAlert, Clock, ExternalLink, FileText, Folder, Globe, Image as ImageIcon, Layers, RefreshCw, Search, Square, Wrench} from 'lucide-react';
 import {useDisclosure} from './host/context';
 import {formatDuration} from './runtime';
 import ImageAttachments from './ImageAttachment';
@@ -15,7 +15,7 @@ const preview = (text:string) => new TextDecoder().decode(new TextEncoder().enco
 type SourceLink = (name:string,result:any)=>ReactNode;
 function ParallelToolItem({row,scope,cid,onFile,sourceLink}:{sourceLink:SourceLink;row:ParallelToolRow;scope:string;cid:string;onFile:(path:string)=>void}) {
   const [expanded,setExpanded]=useDisclosure<boolean>(scope+':'+row.index,false);
-  const icons:Record<string,typeof Wrench>={file:FileText,document:FileText,folder:Folder,search:Search,image:ImageIcon,history:BookOpen};
+  const icons:Record<string,typeof Wrench>={file:FileText,document:FileText,folder:Folder,search:Search,image:ImageIcon,history:BookOpen,browser:Globe};
   const Icon=icons[row.kind] || Wrench;
   const StateIcon=row.failed?CircleAlert:row.status==='ok'?Check:row.status==='cancelled'?Square:Clock;
   const documentRender=row.name==='document_render';

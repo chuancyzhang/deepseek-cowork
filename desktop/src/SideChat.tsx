@@ -50,7 +50,7 @@ function BackgroundQuestions({query,initial}: {query:Record<string,string>;initi
 
 export default function SideChat({owner,tab,controls,openFile,onTask,onReview,onMain,confirm,error}:{
   owner:Conversation;tab:SideTab;controls:SideControls;openFile:(path:string)=>Promise<void>;
-  onTask:(id:string,agent:boolean,callId?:string,runId?:string)=>void;onReview:(id:string)=>void;onMain:()=>void;
+  onTask:(id:string,agent:boolean,callId?:string,runId?:string,agentId?:string)=>void;onReview:(id:string)=>void;onMain:()=>void;
   confirm:(title:string,detail:string,choices:string[])=>Promise<number>;error:(message:string)=>void;
 }){
   const id=tab.id,host=useHost(),{drafts}=controls,entry=useDraft(drafts,id);
@@ -172,7 +172,8 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,on
     }
     const review=reviewId(message.result_obj||message.content);
     if(kind==='tool'&&review)onReview(review);
-    else if(kind==='tool'||kind==='agent')onTask(id,kind==='agent',message.tool_call_id,message.meta?.turn_id);
+    else if(kind==='tool')onTask(id,false,message.tool_call_id,message.meta?.request_id||message.meta?.turn_id||message.meta?.ui_turn_id);
+    else if(kind==='agent')onTask(id,true,undefined,undefined,message.meta?.ui_agent_target);
   }
   const feed=useRef<HTMLDivElement>(null),following=useRef(true),focused=useRef<HistoryBack|null>(null);
   useEffect(()=>{
@@ -218,7 +219,7 @@ export default function SideChat({owner,tab,controls,openFile,onTask,onReview,on
       </div>}
       {current?.has_more&&Number(current.ledger_start)>(snapshot?.count||0)&&<button onClick={()=>setLimit(n=>n+80)}>载入较早消息</button>}
       {!visible.length&&!tab.created&&<MessageSquare className="side-empty" size={22}/>}
-      {visible.map(g=>g.assistant?<AssistantTurn key={g.id} cid={id} openChat={openChat} messages={g.messages} questions={g.questions} {...turns.forGroup(g)} showProcessingLabel readOnly onAction={action} onFile={p=>void openFile(p).catch(e=>error(e.message))}/>:<MessageBubble key={g.id} cid={id} message={g.messages[0]} active={active} readOnly onAction={action} onFile={p=>void openFile(p).catch(e=>error(e.message))}/>)}
+      {visible.map(g=>g.assistant?<AssistantTurn key={g.id} cid={id} openChat={openChat} messages={g.messages} questions={g.questions} {...turns.forGroup(g)} showProcessingLabel readOnly allowAgents onAction={action} onFile={p=>void openFile(p).catch(e=>error(e.message))}/>:<MessageBubble key={g.id} cid={id} message={g.messages[0]} active={active} readOnly onAction={action} onFile={p=>void openFile(p).catch(e=>error(e.message))}/>)}
       {active&&!turns.activeGroup&&<RunStatus label={turns.runLabel}/>}
       {turns.userStopped&&!turns.stoppedGroup&&<RunStatus label="已停止"/>}
     </div>

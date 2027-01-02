@@ -16,7 +16,7 @@ let parent, host, server;
 const deadline = setTimeout(() => { console.error('browser fixture timeout'); app.exit(1); }, 50000);
 app.whenReady().then(async () => {
   const submissions = [], diagnostics = [], downloadRequests = [], results = new Map();
-  let sequence = 0, rejected = false, rejectAfterReceipt = false, rejectAfterDispatch = false;
+  let sequence = 0, rejected = false, rejectAfterReceipt = false, rejectAfterDispatch = false, moveAfterDispatch = false;
   const receipts=new Map(),unresolved=new Map(),requestTabs=new Map();
   const inspection=new Set(['scroll','scroll_into_view','hover']);
   server = http.createServer((req, res) => {
@@ -55,6 +55,7 @@ app.whenReady().then(async () => {
       if(unresolved.has(tab_id)&&!inspection.has(args.action))throw Error('unknown action must be reconciled');
       const receipt_id=args.id+':'+args.step;receipts.set(args.id,{receipt_id,tab_id,action:args.action,effect_state:'pending'});
       if(!inspection.has(args.action))unresolved.set(tab_id,receipt_id);
+      if(moveAfterDispatch)await wc.executeJavaScript("document.querySelector('#count').style.transform='translateX(15px)'");
       if(rejectAfterDispatch)rejected=true;return {ok:true,receipt_id};
     }
     if(method==='browser.host_receipt'){const current=receipts.get(args.id);assert(current);receipts.set(args.id,{...current,...args.result});
@@ -70,10 +71,10 @@ app.whenReady().then(async () => {
   const item = host.create('first', {id:'first-tab', owner:'agent', url}), wc = item.view.webContents;
   const other = host.create('second', {id:'second-tab', owner:'agent', url});
   await other.view.webContents.loadURL(url);
-  const request = async (action, args = {}, target = item) => {
+  const request = async (action, args = {}, target = item, agent_id, control_revision=0, run_id='current') => {
     const id = String(++sequence);
     requestTabs.set(id,target.id);
-    await host.handle({id, action, conversation_id:target.cid, tab:{id:target.id, owner:target.owner}, arguments:args});
+    await host.handle({id, action, run_id, agent_id, conversation_id:target.cid, tab:{id:target.id, owner:target.owner,control_revision}, arguments:args});
     return results.get(id);
   };
   const observe = async () => {
@@ -118,6 +119,10 @@ app.whenReady().then(async () => {
   await host.show(surface);
   assert.equal(host.inputShield.getVisible(), true);
   const {result:shown} = await observe();
+  assert.equal((await request('browser_action',{action:'hover',page_version:shown.page_version,
+    element_id:shown.elements.find(el=>el.tag==='button').id})).ok,true);
+  await until(()=>host.inputShield.webContents.executeJavaScript("!!document.querySelector('i')?.style.left"));
+  assert.equal(await wc.executeJavaScript("document.querySelector('i')"),null,'indicator must not edit the page');
   assert.equal((await request('browser_action', {action:'fill', element_id:shown.elements.find(el => el.tag === 'input').id,
     page_version:shown.page_version, text:'visible-enter'})).status, 'verified');
   const {result:focused} = await observe();
@@ -150,8 +155,63 @@ app.whenReady().then(async () => {
   host.capture = capture;
   // Extended workflows verify DOM effects and actual file results, not only receipts.
   item.owner='agent';await wc.loadURL(url+'advanced');
+  // A layout change moves a semantic target below the fold. During the
+  // resulting scroll the page replaces the node while an unrelated clock runs.
+  await wc.executeJavaScript(`window.farClicks=0;
+    const far=document.querySelector('#far');far.setAttribute('onclick','window.farClicks++');
+    window.addEventListener('scroll',()=>far.replaceWith(far.cloneNode(true)),{once:true});
+    window.clockTimer=setInterval(()=>document.querySelector('#clock').textContent=Date.now(),15);true`);
+  const beforeMove=await request('observe');
+  const farTarget={role:'button',name:'Far'};
+  const moved=await request('browser_action',{action:'click',target:farTarget,page_version:beforeMove.page_version});
+  assert.equal(moved.status,'dispatched',JSON.stringify(moved));
+  assert(moved.preparation.scrolled);
+  assert.equal(await wc.executeJavaScript('window.farClicks'),1);
+  await wc.executeJavaScript(`clearInterval(window.clockTimer);window.anim=document.querySelector('#far').animate(
+    [{transform:'translateX(0px)'},{transform:'translateX(300px)'}],{duration:800,iterations:Infinity});true`);
+  const moving=await request('browser_action',{action:'click',target:farTarget,page_version:moved.observation.page_version,timeout_ms:160});
+  assert.equal(moving.status,'element_moving',JSON.stringify(moving));
+  assert.equal(moving.executed,false);
+  assert.equal(await wc.executeJavaScript('window.farClicks'),1);
+  await wc.executeJavaScript(`window.anim.cancel();document.body.insertAdjacentHTML('afterbegin',
+    '<table><tr><td>A</td><td><button>Export</button></td></tr><tr><td>B</td><td><button>Export</button></td></tr></table>')`);
+  const table=await request('observe');
+  const rowTarget={role:'button',name:'Export'};
+  const ambiguous=await request('browser_action',{action:'click',target:rowTarget,page_version:table.page_version});
+  assert.equal(ambiguous.status,'ambiguous_target');
+  assert.match(ambiguous.candidates[0].region_name,/A/);
+  await wc.executeJavaScript("document.querySelector('td').textContent='C'");
+  const recycled=await request('browser_action',{action:'click',target:{...rowTarget,within:ambiguous.candidates[0].within},page_version:table.page_version});
+  assert.equal(recycled.status,'stale_page');assert.equal(recycled.executed,false);
+  await wc.executeJavaScript(`document.body.innerHTML='<div role="tablist" aria-label="成绩"><button role="tab" aria-selected="false" onclick="this.setAttribute(&quot;aria-selected&quot;,&quot;true&quot;)">分项</button></div><div role="tablist" aria-label="题面" hidden><button role="tab">分项</button></div>'`);
+  const tabs=await request('observe'),part={role:'tab',name:'分项'};
+  assert.equal(tabs.elements.filter(el=>el.role==='tab').length,1);
+  assert.equal((await request('browser_wait',{condition:{state:'visible',target:part}})).ok,true);
+  assert.equal((await request('browser_action',{action:'click',target:part,page_version:tabs.page_version})).status,'dispatched');
+  const selected=await request('browser_read',{mode:'attributes',target:part});
+  assert.equal(selected.rows.length,1);
+  assert.equal(selected.rows[0].attributes['aria-selected'],'true');
+  await wc.executeJavaScript("document.querySelector('[hidden]').hidden=false");
+  const both=await request('browser_action',{action:'click',target:part,page_version:tabs.page_version});
+  assert.equal(both.status,'ambiguous_target');
+  assert.deepEqual(both.candidates.map(c=>c.region_name),['成绩','题面']);
+  await wc.loadURL(url+'advanced');
   const semantic=await request('observe');assert.equal(semantic.image_status,'not_requested');assert.equal(semantic.screenshot,undefined);
   const countRef=semantic.elements.find(el=>el.name==='Count').id;
+  const child=await request('observe',{},item,'first-child');
+  for(const [agent,revision,run] of [['second-child',0],['first-child',2],['first-child',0,'next']]){
+    const foreign=await request('browser_action',{action:'click',element_id:countRef,page_version:child.page_version},item,agent,revision,run);
+    assert.equal(foreign.ok,false);
+    assert.match(foreign.error,/观察凭证已失效/);
+  }
+  moveAfterDispatch=true;
+  const changed=await request('browser_action',{action:'click',element_id:countRef,page_version:semantic.page_version});
+  moveAfterDispatch=false;
+  assert.equal(changed.effect_state,'not_dispatched');
+  assert.equal(changed.status,'target_changed');
+  assert.equal(unresolved.size,0);
+  assert.equal(await wc.executeJavaScript("document.querySelector('#result').textContent"),'Count 0');
+  await wc.executeJavaScript("document.querySelector('#count').style.transform=''");
   const missingVersion=await request('browser_action',{action:'click',element_id:countRef,page_version:'',steps:[]});
   assert.equal(missingVersion.status,'missing_page_version');assert.equal(missingVersion.executed,false);
   assert.equal((await request('browser_action',{action:'batch',page_version:semantic.page_version})).status,'invalid_batch');

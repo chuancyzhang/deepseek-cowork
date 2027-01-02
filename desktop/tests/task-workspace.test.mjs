@@ -19,6 +19,7 @@ import {createRoot} from 'react-dom/client';
 import TaskWorkspace from ${modulePath('TaskWorkspace.tsx')};
 import Workspace,{emptyWorkspace} from ${modulePath('Workspace.tsx')};
 import MessageBubble,{AssistantTurn} from ${modulePath('MessageBubble.tsx')};
+import {BrowserNavigation} from ${modulePath('BrowserProcess.tsx')};
 import {MessageProjection,messageGroups,turnTimings} from ${modulePath('runtime.ts')};
 import {parallelSubcallProgress,parallelProgressKey} from ${modulePath('parallelTools.ts')};
 import {StoreContext} from ${modulePath('host/context.tsx')};
@@ -184,6 +185,8 @@ function DocumentPreview(){
 }
 function Fixture(){const [collapse,setCollapse]=useState(false);window.collapsePreview=setCollapse;const [document,setDocument]=useState(false);window.documentPreview=()=>{window.documentMode=true;setDocument(true);};const [parallel,setParallel]=useState(false);window.parallelPreview=()=>{window.parallelMode=true;setParallel(true);};const [stream,setStream]=useState(false);window.streamingPreview=()=>{window.streamMode=true;setStream(true);};const [context,setContext]=useState(false),[subtasks,setSubtasks]=useState(false),[history,setHistory]=useState(null),[cid,setCid]=useState('c'),[view,setView]=useState(()=>JSON.parse(localStorage.getItem('view')||'null')||{section:'calls'});
 window.historyPreview=full=>setHistory({full});window.subtasksPreview=()=>setSubtasks(true);window.contextPreview=()=>{window.contextMode=true;setSubtasks(false);setHistory(null);setContext(true);setView({section:'context',runId:'historical'});};
+const [browser,setBrowser]=useState(false);window.browserPreview=()=>{window.documentMode=false;window.browserMode=true;setBrowser(true)};
+if(browser)return <BrowserPreview/>;
 if(collapse)return <CollapsePreview/>;
 if(document)return <DocumentPreview/>;
 if(parallel)return <ParallelPreview/>;
@@ -193,9 +196,53 @@ if(subtasks)return <SubtasksPreview/>;
 if(history)return <StoreContext.Provider value={store}><HistoryPreview full={history.full} loadOlder={()=>setHistory({full:true})}/></StoreContext.Provider>;
 return <StoreContext.Provider value={store}><button id="switch" onClick={()=>setCid(cid==='c'?'other':'c')}>切换会话</button><TaskWorkspace cid={cid} conversation={{id:cid,meta:{},run:{id:cid==='c'?'r':'other',status:'completed'}}} value={view} change={patch=>setView(prior=>{const next={...prior,...patch};localStorage.setItem('view',JSON.stringify(next));return next;})} error={message=>{throw Error(message);}}/>
 <AssistantTurn cid="c" active={false} onAction={()=>{}} onFile={()=>{}} messages={[{id:'a',role:'assistant',tool_calls:[{id:'call',function:{name:'browser_skill_cli'}},{id:media.id,function:{name:media.name}}]},{id:'t',role:'tool',tool_call_id:'call',result_obj:result},{id:'mt',role:'tool',tool_call_id:media.id,result_obj:media.result},{id:'answer',role:'assistant',content:'已保存的最终回复'}]}/></StoreContext.Provider>;}
+const beforeBrowser=window.cowork.call;
+window.cowork.call=async(method,p)=>{
+  if(window.browserMode){
+    if(method==='file.open'){window.previewRequest=p;return {payload:{url:landscape}}}
+    if(method==='file.release_preview'){window.previewReleased=true;return}
+    if(method==='workbench.list')return {tabs:[{id:'web',kind:'web',conversation_id:'side',title:'成绩榜',url:'https://example.test/',owner:'agent',browser_source:{agent_id:'runtime',name:'核对成绩'}}]};
+    if(method==='browser.command'||method==='browser.surface')return {ok:true,zoom:1};
+    if(method==='conversation.get')return {id:p.conversation_id,meta:{}};
+    if(method==='agent.get'){window.childRequest=p;return {summary:{...agents[0],name:'核对成绩',status:'running'},messages:[{id:'child-run:assistant',role:'assistant',content:''}],activity:[{run_id:'child-run',sequence:1,payload:{event_type:'tool_call',tool_call_id:'verify',tool_name:'browser_read',tool_args:{mode:'table',tab_id:'web'}}}]}}
+  }
+  return beforeBrowser(method,p)
+};
+function BrowserPreview(){
+  const [scene,setScene]=useState({cid:'main',visible:'workbench:web'}),[view,setView]=useState({...emptyWorkspace(),navigatorMode:'closed',selected:'workbench:web'});
+  window.browserScene=patch=>setScene(prev=>({...prev,...patch}));
+  const {cid,visible,preview,failed,workspace}=scene;
+  const invoke=(id,name,args,result)=>[{id:'m-'+id,role:'assistant',meta:{turn_id:'radar'},tool_calls:[{id,function:{name,arguments:JSON.stringify(args)}}]},
+    ...(result?[{id:'r-'+id,role:'tool',tool_call_id:id,meta:{turn_id:'radar'},result_obj:result}]:[])];
+  const messages=[
+    ...invoke('open','browser_open',{kind:'web',url:'https://codexradar.com/#iq'},{tab:{id:'web'}}),
+    ...invoke('observe','browser_observe',{tab_id:'web'},{page_version:'v1',elements:[{id:'e30',name:'另 4 条 ↓'}]}),
+    ...invoke('expand','browser_action',{tab_id:'web',action:'click',page_version:'v1',element_id:'e30'},{ok:true}),
+    {id:'stage',role:'assistant',meta:{turn_id:'radar',ui_reply_kind:'stage'},content:'公告展开后，成绩区移到了屏幕下方。我会核对选中的分项和对应的成绩表。'},
+    ...invoke('select','browser_action',{action:'click',tab_id:'web',target:{role:'tab',name:'秦始皇'}},{ok:true,preparation:{scrolled:true}}),
+    ...(preview?invoke('preview','browser_observe',{tab_id:'web'},{content_parts:[{type:'input_image',path:'recorded.png'}]}):[]),
+    ...invoke('read','browser_read',{tab_id:'web',mode:'table'},failed?{ok:false,status:'failed',error:'页面已刷新，请重新核对成绩表。'}:null)];
+  const no=async()=>{};
+  return <StoreContext.Provider value={store}><BrowserNavigation.Provider value={{visible:workspace?view.selected:visible,open:(cid,id)=>{window.webJump=[cid,id];setView(prev=>({...prev,selected:'workbench:'+id}))}}}>
+    {workspace?<div style={{display:'flex',height:'100vh','--workspace-width':'100%'}}><Workspace conversation={{id:'main',meta:{}}} value={view} change={patch=>setView(prev=>({...prev,...patch}))}
+      expanded={false} expand={no} close={no} obscured={false} dark={false} editors={[]} fileTree={{files:[]}} fileContent={null} libraryContent={null} selectFile={no} openFile={no}
+      closeFile={no} refreshFiles={no} createDocument={no} preserve={no} openReview={no} registerEditorFlush={()=>{}} error={message=>{throw Error(message)}} confirm={async()=>1}/></div>
+    :<main className="browser-fixture" style={{maxWidth:640,padding:24,margin:'0 auto',background:'var(--bg)',color:'var(--text)'}}>
+      <AssistantTurn key={cid} cid={cid} messages={messages} active={!failed} activeRun={failed?undefined:'radar'} timing={{id:'radar',start:now-20,end:failed?now:undefined,thinking:{}}}
+        onFile={no} readOnly={cid!=='main'} allowAgents onAction={(action,message)=>window.browserDetail=[action,message.tool_call_id]}/>
+    </main>}
+  </BrowserNavigation.Provider></StoreContext.Provider>
+}
 createRoot(document.getElementById('root')).render(<Fixture/>);`);
     await writeFile(path.join(data,'index.html'),'<meta charset="utf-8"><div id="root"></div><script type="module" src="./entry.tsx"></script>');
-    await build({configFile:false,root:data,base:'./',logLevel:'silent',resolve:{alias:{react:path.join(desktop,'node_modules/react'),'react-dom':path.join(desktop,'node_modules/react-dom')}},esbuild:{jsx:'automatic'},build:{outDir:path.join(data,'dist'),rollupOptions:{input:path.join(data,'index.html')}}});
+    await build({configFile:false,root:data,base:'./',logLevel:'silent',plugins:[{name:'task-fixture-host',enforce:'pre',
+      load(id){if(id.replaceAll('\\','/')===path.join(desktop,'src/host/Host.tsx').replaceAll('\\','/'))return `
+        import {PluginRegistry} from ${modulePath('plugins/registry.ts')};
+        const registry=new PluginRegistry();
+        export function useWorkbench(){return {registry}}
+        export function useOptionalWorkbench(){return null}
+      `;}
+    }],resolve:{alias:{react:path.join(desktop,'node_modules/react'),'react-dom':path.join(desktop,'node_modules/react-dom')}},esbuild:{jsx:'automatic'},build:{outDir:path.join(data,'dist'),rollupOptions:{input:path.join(data,'index.html')}}});
     const env={...process.env,COWORK_TASK_TEST_DATA:data,TEMP:data,TMP:data};delete env.ELECTRON_RUN_AS_NODE;
     const child=spawn(require('electron'),[path.join(directory,'task-workspace.fixture.cjs')],{env,windowsHide:true,stdio:['ignore','pipe','pipe']});
     let output='';child.stdout.on('data',chunk=>output+=chunk);child.stderr.on('data',chunk=>output+=chunk);

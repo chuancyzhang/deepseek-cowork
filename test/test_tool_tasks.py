@@ -894,6 +894,32 @@ class ToolOutputTest(unittest.TestCase):
         self.assertEqual(reader.result['next_offset'],3)
         self.assertIn('中文',reader.result['content'])
 
+    def test_large_browser_result_retains_actionable_observation_and_receipt(self):
+        manager = ToolTaskManager('session', 'run', output_root=self.root)
+        page = {'ok': True, 'page_version': 'version', 'tab_id': 'tab', 'frame_id': 'frame',
+                'text': '成绩视图' + '很多行' * 3000, 'truncated': {'scan': False},
+                'elements': [{'id': f'e{i}', 'name': '分项', 'role': 'tab', 'selected': 'false',
+                              'checked': False, 'expanded': None} for i in range(320)]}
+        for action in ('browser_observe', 'browser_action'):
+            payload = page if action == 'browser_observe' else {
+                'observation': page, 'status': 'unknown', 'executed': True,
+                'unresolved_action': {'receipt_id': 'pending'}, 'preparation': {'scrolled': True}}
+            task, _ = manager.submit(action, action, {}, action, lambda: payload)
+            self.assertTrue(task.done.wait(3))
+            result = task.result
+            self.assertTrue(result['result_truncated'])
+            self.assertLess(len(json.dumps(result, ensure_ascii=False).encode()), 20000)
+            if action == 'browser_action':
+                self.assertEqual(result['unresolved_action']['receipt_id'], 'pending')
+                self.assertTrue(result['preparation']['scrolled'])
+                result = result['observation']
+            self.assertEqual(result['page_version'], 'version')
+            self.assertEqual(result['elements'][0]['id'], 'e0')
+            self.assertIs(result['elements'][0]['checked'], False)
+            self.assertTrue(result['text'].startswith('成绩视图'))
+            self.assertEqual(result['truncated'], {'scan': False, 'elements': True, 'text': True})
+        self.assertEqual(len(page['elements']), 320)
+
     def test_output_rpc_rejects_another_conversation_and_pages_without_history(self):
         from types import SimpleNamespace
         from core.desktop_conversations import ConversationActions

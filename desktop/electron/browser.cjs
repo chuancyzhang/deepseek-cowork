@@ -170,7 +170,10 @@ class BrowserHost {
   }
   hide() {
     this.surfaceRevision++;
-    this.inputShield?.setVisible(false);
+    if(this.inputShield?.getVisible()){
+      this.inputShield.setVisible(false);
+      this.drawPointer(null);
+    }
     if (this.visible) { this.park(this.visible.view); this.visible = null; }
   }
   park(view) {
@@ -191,12 +194,37 @@ class BrowserHost {
     view.setBounds({ x: 0, y: 0, width, height });
     background.showInactive();
   }
+  drawPointer(point) {
+    // Draw only on our own transparent input shield. The page, hit-test and
+    // captures used for coordinate verification are never modified.
+    const wc=this.inputShield?.webContents;
+    if(!wc||wc.isDestroyed())return;
+    void wc.executeJavaScript('window.flash?.('+JSON.stringify(point)+')').catch(error=>
+      this.diagnostic('browser_pointer_failed',{error:error.message}));
+  }
+  highlight(item,point) {
+    if(this.visible!==item||item.owner!=='agent'||!this.inputShield?.getVisible())return;
+    const zoom=item.view.webContents.getZoomFactor()/this.inputShield.webContents.getZoomFactor();
+    this.drawPointer({x:point.x*zoom,y:point.y*zoom});
+  }
   shield(window, item) {
     if (item.owner === 'human') return;
     if (!this.inputShield) {
       this.inputShield = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
       this.inputShield.setBackgroundColor('#00000000');
-      const html = '<!doctype html><meta charset="utf-8"><html style="background:transparent"><body style="margin:0;cursor:default" aria-label="AI 正在控制网页，请先接管"></body></html>';
+      const html = `<!doctype html><meta charset="utf-8"><style>
+        body{margin:0;overflow:hidden;cursor:default}
+        i{position:fixed;transform:translate(-50%,-50%);width:22px;height:22px;border:2px solid #2371d6;
+          border-radius:50%;box-shadow:0 0 0 2px white;opacity:0}
+        </style><body aria-label="AI 正在控制网页，请先接管"><i></i><script>
+        const dot=document.querySelector('i');
+        window.flash=point=>{
+          dot.getAnimations().forEach(animation=>animation.cancel());
+          if(!point)return;
+          dot.style.left=point.x+'px';dot.style.top=point.y+'px';
+          dot.animate([{opacity:1},{opacity:1,offset:0.45},{opacity:0}],550);
+        };
+        </script>`;
       void this.inputShield.webContents.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
     }
     this.inputShield.setBounds(item.view.getBounds());

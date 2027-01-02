@@ -5,6 +5,7 @@ import {mergeWindowEvents, contextRecoveryForRun, displayMessages, mergeEvents, 
 import { UsageProjection, generationRates } from '../src/usageMetrics.ts';
 import { conversationFiles } from '../src/attachments.ts';
 import {agentRecords, childMessages} from '../src/subagents.ts';
+import {browserGroups,browserTitle,activeBrowserTasks} from '../src/browserActivity.ts';
 import {parallelSubcallProgress,parallelProgressKey,parallelToolRows,parallelPreview,toolRunId} from '../src/parallelTools.ts';
 
 test('unconfirmed guidance stays visible on its own turn without changing saved messages',()=>{
@@ -43,6 +44,43 @@ test('parallel preview preserves text and image structure and resolves request i
   assert.equal(toolRunId({meta:{request_id:'request',turn_id:'turn'}}),'request');
   assert.equal(toolRunId({meta:{request_id:'',turn_id:'turn'}}),'turn');
   assert.equal(toolRunId({meta:{turn_id:'turn'}},'timing','active'),'timing');
+});
+
+test('browser steps preserve tab and run boundaries, pending effects and private input',()=>{
+  const call=(id,name,args,result,run='run')=>[
+    {id:'call-'+id,role:'assistant',meta:{turn_id:run},tool_calls:[{id,function:{name,arguments:JSON.stringify(args)}}]},
+    {id:'result-'+id,role:'tool',tool_call_id:id,result_obj:result},
+  ];
+  const target={tab_id:'tab',page_version:'v',action:'fill',text:'private value',element_id:'e3'};
+  const messages=[
+    ...call('open','browser_open',{kind:'web',url:'https://example.test/a?key=secret'},{tab:{id:'tab'}}),
+    ...call('view','browser_observe',{tab_id:'tab'},{page_version:'v',elements:[{id:'e3',name:'产品名称'}]}),
+    ...call('fill','browser_action',target,{value_matches:false}),
+    ...call('switch','browser_action',{...target,tab_id:'other'},{ok:false,status:'incomplete',executed:true,error:'等待下载超时'}),
+    ...call('retry','browser_action',target,{ok:true},'next'),
+    ...call('terminal','browser_open',{kind:'terminal'},{tab:{id:'shell'}}),
+  ];
+  const original=structuredClone(messages);
+  const rows=browserGroups(messages,replyParts(messages).results,false,'');
+  const steps=rows.get('open').steps;
+  assert.equal(rows.get('fill'),null);
+  assert.deepEqual(steps.map(s=>s.title),['打开网页 example.test','查看网页','填写「产品名称」']);
+  assert.match(steps[2].issue,/核对/);
+  assert.equal(rows.get('switch').steps[0].title,'填写');
+  assert.match(rows.get('switch').steps[0].issue,/下载超时.*避免重复提交/);
+  assert.equal(rows.get('retry').steps[0].title,'填写');
+  assert.equal(rows.has('terminal'),false);
+  assert.equal(browserGroups(messages,replyParts(messages).results,true,'run',new Set(['fill'])).has('fill'),false);
+  assert.equal(browserTitle('browser_file',{operation:'download',path:'/home/private/明细.csv'}),'下载「明细.csv」');
+  assert.deepEqual(messages,original);
+});
+
+test('only an active child browser action of the current parent is displayed',()=>{
+  const event=(run_id,event_type,agent_id='child')=>({type:'agent_state',run_id,data:{agent_id,runtime_status:'running',event_type,tool_name:'browser_action',tool_args:{action:'click',target:{role:'tab',name:'分项'}}}});
+  const events=[event('prior','tool_call','old'),event('parent','tool_call'),event('prior','tool_result')];
+  assert.deepEqual([...activeBrowserTasks(events,'parent')],[['child','点击「分项」']]);
+  assert.equal(activeBrowserTasks([...events,event('parent','tool_result')],'parent').size,0);
+  assert.equal(activeBrowserTasks(events).size,0);
 });
 
 test('collaboration records preserve exact targets, failed calls and historical result shapes',()=>{

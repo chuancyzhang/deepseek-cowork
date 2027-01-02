@@ -1,5 +1,6 @@
 import type {Message, RuntimeEvent} from './types';
 import {objectValue} from './subagents.ts';
+import {browserTitle} from './browserActivity.ts';
 
 export type ParallelSubcallProgress = {index:number; name:string; status:string; duration:number; preview:string; preview_truncated?:boolean; error?:string};
 export type SubcallProgress = Record<number, ParallelSubcallProgress>;
@@ -68,7 +69,8 @@ export function parallelToolRows(argumentsValue:any,resultValue:any,progress:Sub
   const indices=[...new Set([...calls.map((_:any,index:number)=>index),...results.keys(),...Object.keys(progress).map(Number)])].sort((a,b)=>a-b);
   return indices.map(index=>{
     const call=calls[index] || {},final=results.get(index),live=progress[index],name=final?.name || live?.name || call.name || '工具调用';
-    const parameters=objectValue(call.args),action=historyTools.get(name) || actions[name] || {title:name,kind:'tool'};
+    const parameters=objectValue(call.args),browser=browserTitle(name,parameters);
+    const action=browser?{title:browser,kind:'browser'}:historyTools.get(name) || actions[name] || {title:name,kind:'tool'};
     const paths=[...new Set(['path','file_path','filename','file'].flatMap(key=>typeof parameters[key]==='string'?[parameters[key]]:[]))];
     const images=(final?.result?.content_parts || []).filter((part:any)=>part.type==='input_image' && typeof part.path==='string')
       .map((part:any)=>({path:part.path,name:part.name || part.path.split(/[\\/]/).pop()}));

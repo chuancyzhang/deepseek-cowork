@@ -17,6 +17,7 @@ import Sidebar from '../Sidebar';
 import {useApps} from './useApps';
 import {SidebarApps} from './AppNavigation';
 import MessageBubble, {AssistantTurn, GenerationTaskStatus, RunStatus, ShareAnswer} from '../MessageBubble';
+import {BrowserNavigation} from '../BrowserProcess';
 import {activeReview} from '../reviews';
 import {WindowRow} from '../HistoryWindow';
 import HistoryEditor from '../HistoryEditor';
@@ -73,6 +74,10 @@ export default function BuiltinWorkbench({embedded=false}:{embedded?:boolean}) {
     messages, questions, editor, registry,
   } = useWorkbench();
   const openChat = useCallback((peer_id:string)=>onMessageAction('peer',{id:'',role:'user',meta:{peer_id}}),[onMessageAction]);
+  const browserNavigation=useMemo(()=>({
+    visible:workspaceOpen?workspaceView.selected:'',
+    open:(cid:string,tab:string)=>onMessageAction('browser',{id:'',role:'tool',meta:{browser_cid:cid,browser_tab:tab}}),
+  }),[workspaceOpen,workspaceView.selected,onMessageAction]);
   const sidebarTools = useCallback((target: HTMLDivElement | null) => {host.set('navigation:sidebarTools', target);}, [host]);
   const sidebarTasks = useCallback((target: HTMLDivElement | null) => {host.set('navigation:sidebarTasks', target);}, [host]);
   const [homeEditor] = useHostField('home:open', false);
@@ -351,6 +356,7 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
       onUpdateDetails={() => void openSettings('update')} onAppearanceSettings={() => void openSettings('appearance')}
       onRoute={next => void goRoute(next)} onProject={() => void addProject()}
       onProjectAction={(action, project) => void projectAction(action, project)} onAction={(action, item) => void conversationAction(action, item)} onMore={moreConversations} hasMore={hasMoreConversations}/>}
+    <BrowserNavigation.Provider value={browserNavigation}>
     <main style={{'--workspace-width': (workspaceView.width || 46) + '%'} as React.CSSProperties} className={`main-shell ${route === 'chat' && workspaceOpen ? 'chat-workspace' : ''} ${workspaceExpanded && route === 'chat' ? 'workspace-expanded' : ''}`}><header className="app-header"><div className="header-title">{route !== 'chat' && <button className="back-link" onClick={() => void goRoute('chat')}><ArrowLeft size={16}/>返回聊天</button>}
       {route === 'chat' && current && historyOrigin === current.id && <button className="back-link" onClick={() => {
         host.set('management:tab:favorites','schedule_history');void goRoute('favorites');
@@ -541,6 +547,7 @@ return <div className={`app-shell ${sidebar&&!embedded ? '' : 'sidebar-hidden'}`
         onReference={addLibraryReference} useEnterpriseCapability={useEnterpriseCapability} openEnterpriseAccount={() => goRoute('enterprise')}/></Suspense>}
       </PluginSlot>
     </main>
+    </BrowserNavigation.Provider>
 
     {historyUndo && <div className="undo-toast" role="status"><span>历史已更新</span><button onClick={async () => {
       try { const value = await call<Conversation>('history.undo', { conversation_id: historyUndo.conversationId, undo: historyUndo.token, receipt_only:true });

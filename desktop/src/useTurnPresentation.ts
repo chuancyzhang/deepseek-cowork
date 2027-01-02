@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
-import { isActive, isUserStopped, TurnTimings, type MessageGroup } from './runtime';
+import { EventSelection, isActive, isUserStopped, TurnTimings, type MessageGroup } from './runtime';
+import {activeBrowserTasks} from './browserActivity';
 import type { Run, RuntimeEvent } from './types';
 
 /** Identify the one reply that owns the live indicator and the last duration of each turn. */
@@ -19,6 +20,10 @@ export function useTurnPresentation(
   }, [groups]);
 
   const active = isActive(run?.status);
+  const childSelection=useMemo(()=>new EventSelection(e=>e.type==='agent_state'&&
+    (e.data?.event_type==='tool_call'||e.data?.event_type==='tool_result'||e.data?.runtime_status!=='running')),[cid]);
+  const childEvents=childSelection.read(events);
+  const browserTasks=useMemo(()=>activeBrowserTasks(childEvents,active?run?.id:undefined),[childEvents,active,run?.id]);
   const ownsRun = (group: MessageGroup) => !!run && group.assistant &&
     group.messages.some(message => (message.meta?.turn_id || message.meta?.ui_turn_id) === run.id);
   const pendingGroup = active && pendingRequestId ? groups.find(group => group.questions?.some(question =>
@@ -35,6 +40,7 @@ export function useTurnPresentation(
     const turn = meta?.turn_id || meta?.ui_turn_id;
     return {
       active, timing: timings.get(turn), statusLabel: runLabel,
+      browserTasks: browserTasks.size && ownsRun(group) ? browserTasks : undefined,
       activeRun: group.id === activeGroup ? run?.id : undefined,
       interactionRun: active ? run?.id : undefined,
       stopped: group.id === stoppedGroup, showDuration: lastGroupForTurn.get(turn) === group.id,

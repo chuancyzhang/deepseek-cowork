@@ -6,6 +6,8 @@ import ReactMarkdown, {type Components, type UrlTransform} from 'react-markdown'
 import remarkGfm from 'remark-gfm';
 import { Blocks, Star, FileOutput, Presentation, FileSpreadsheet, BookOpen, Check, ChevronDown, ChevronUp, ChevronRight, CircleHelp, Copy, ExternalLink, FileText, GitBranch, PanelRightOpen, Image as ImageIcon, LoaderCircle, MessageSquare, MoreHorizontal, Pencil, RefreshCw, Sparkles, Trash2, Users, Wrench } from 'lucide-react';
 import {agentRecords, agentTools} from './subagents';
+import {browserGroups} from './browserActivity';
+import {BrowserProcess} from './BrowserProcess';
 import type { FileReference, Message, TurnFile } from './types';
 import {FileSummary} from './WorkspaceChanges';
 import {LinkedText,useMarkdownChats} from './ChatLinks';
@@ -328,6 +330,7 @@ const MessageBubble = memo(function MessageBubble({ message, onAction, onFile, o
 export default MessageBubble;
 
 const toolTitles = new Map([
+  ['browser_tabs', '查看工作区标签页'],
   ['computer_windows', '查找桌面窗口'],
   ['computer_observe', '查看窗口内容'],
   ['computer_action', '操作桌面软件'],
@@ -395,12 +398,12 @@ class ProcessScrollAnchor extends Component<{open: boolean; runId?:string; child
   render() {return <section className="assistant-turn" data-notice-run={this.props.runId} ref={this.section}>{this.props.children}</section>;}
 }
 
-export const AssistantTurn = memo(function AssistantTurn({messages, cid, active, onAction, onFile, openChat, timing, activeRun, interactionRun = activeRun, showDuration = true, showProcessingLabel = false, stopped = false, statusLabel = '正在处理', questions = [], onInteractionDone = () => {}, reviewTask, onHistory, onHistoryRetry, readOnly = false, videoFiles, videoTasks, parallelProgress}: {
-  messages: Message[]; cid: string; active: boolean; onAction: (action: string, message: Message) => void; onFile: (path: string) => void; timing?: TurnTiming; activeRun?: string; interactionRun?: string; showDuration?: boolean; showProcessingLabel?: boolean; stopped?: boolean; statusLabel?: string; questions?: QuestionRecord[]; onInteractionDone?: (requestId: string) => void; reviewTask?: ReviewSummary; onHistory?: (files: TurnFile[], selected?: string) => void; onHistoryRetry?: () => void; readOnly?: boolean;
+export const AssistantTurn = memo(function AssistantTurn({messages, cid, active, onAction, onFile, openChat, timing, activeRun, interactionRun = activeRun, showDuration = true, showProcessingLabel = false, stopped = false, statusLabel = '正在处理', questions = [], onInteractionDone = () => {}, reviewTask, onHistory, onHistoryRetry, readOnly = false, allowAgents = !readOnly, browserTasks, videoFiles, videoTasks, parallelProgress}: {
+  messages: Message[]; cid: string; active: boolean; onAction: (action: string, message: Message) => void; onFile: (path: string) => void; timing?: TurnTiming; activeRun?: string; interactionRun?: string; showDuration?: boolean; showProcessingLabel?: boolean; stopped?: boolean; statusLabel?: string; questions?: QuestionRecord[]; onInteractionDone?: (requestId: string) => void; reviewTask?: ReviewSummary; onHistory?: (files: TurnFile[], selected?: string) => void; onHistoryRetry?: () => void; readOnly?: boolean; allowAgents?:boolean; browserTasks?:ReadonlyMap<string,string>;
   openChat?: (id:string)=>void;
   videoFiles?: ReadonlyMap<string, unknown>; videoTasks?: ReactNode; parallelProgress?:ParallelProgress;
 }) {
-  const {answer, results, hasProcess: messageProcess} = replyParts(messages);
+  const {answer, results, hasProcess: messageProcess} = useMemo(()=>replyParts(messages),[messages]);
   function sourceLink(name:string, result:any) {
     const source = historySource(name,result);
     if (!source || !openChat) return null;
@@ -447,7 +450,12 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
   </>;
   const expert = messages.find(message => message.meta?.conversation_agent?.name || message.meta?.ui_conversation_agent?.name);
   const callIds = new Set(messages.flatMap(message => message.tool_calls || []).map(tool => tool.id));
-  const collaboration = readOnly ? [] : agentRecords(messages, results);
+  // Interactive calls keep their original row so an outstanding request is never folded away.
+  const interactions=questions.length?questions:undefined;
+  const browsers = useMemo(()=>browserGroups(messages,results,running,timing?.id||activeRun||'',
+    interactions&&new Set(interactions.map(q=>q.callId))),[messages,results,running,timing?.id,activeRun,interactions]);
+  const collaboration = allowAgents ? agentRecords(messages, results) : [];
+  const liveBrowser=collaboration.find(item=>browserTasks?.has(item.target));
   const agentNames = [...new Set(collaboration.map(item=>item.name).filter(Boolean))];
   const agentTitle = agentNames.length ? agentNames.slice(0,3).join('、') + (agentNames.length > 3 ? ' 等子任务' : '') : '子任务协作';
   function questionRow(question: QuestionRecord) {
@@ -462,13 +470,18 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
     const failed = !interrupted && Boolean(result?.meta?.failed || resultObject?.error || ['failed', 'error', 'partial_error', 'denied'].includes(resultObject?.status));
     // Waiting updates the original invocation; its protocol records remain in history/details.
     if (toolName === 'wait_tool') return null;
-    if (!readOnly && agentTools.has(toolName)) {
+    if (browsers.has(tool.id)) {
+      const group=browsers.get(tool.id);
+      return group ? <BrowserProcess key={tool.id} cid={cid} group={group} running={running}
+        details={step=>onAction('tool',{...step.message,tool_call_id:step.id})}/> : null;
+    }
+    if (allowAgents && agentTools.has(toolName)) {
       if (tool.id !== collaboration[0]?.callId) return null;
-      return <div className="process-step agent-step" data-reading-key={'tool:'+tool.id} key={tool.id}><Users className="timeline-node" size={14} aria-hidden="true"/><Disclosure stateKey={cid+':agents:'+tool.id} kind="thinking agent-process" title={<>{agentTitle}{collaboration.some(item=>item.failed) && <small className="error-text">有调用失败</small>}</>}>
+      return <div className="process-step agent-step" data-reading-key={'tool:'+tool.id} key={tool.id}><Users className="timeline-node" size={14} aria-hidden="true"/><Disclosure stateKey={cid+':agents:'+message.id+':'+tool.id} kind="thinking agent-process" title={<>{liveBrowser?<><LoaderCircle size={13} className="spin"/>{liveBrowser.name} · {browserTasks?.get(liveBrowser.target)}</>:agentTitle}{collaboration.some(item=>item.failed) && <small className="error-text">有调用失败</small>}</>}>
         <div className="agent-process-records">{collaboration.map(item=><div className="agent-process-record" key={item.key}>
           <button className="process-tool" onClick={()=>onAction(item.failed ? 'tool' : 'agent', {...item.message,tool_call_id:item.callId,meta:{...item.message.meta,ui_agent_target:item.target}})}>
             <span>{item.verb}{item.name ? ' '+item.name : '子任务'}</span>{item.failed && <small className="process-tool-state" data-failed>失败</small>}<ChevronRight size={13} aria-hidden="true"/>
-          </button>{item.text && <p className="agent-process-text" title={item.text}>{item.text}</p>}{item.failed && <p className="error-text">{processError(item.error)}</p>}
+          </button>{item.text && <p className="agent-process-text" title={item.text}>{item.verb==='启动'&&browserTasks?.get(item.target)||item.text}</p>}{item.failed && <p className="error-text">{processError(item.error)}</p>}
         </div>)}</div>
       </Disclosure></div>;
     }
@@ -527,7 +540,10 @@ export const AssistantTurn = memo(function AssistantTurn({messages, cid, active,
         : <button className="process-summary" aria-expanded={open} onClick={() => setExpanded(!open)}>
           {summary}<ChevronRight size={13} className={open ? 'rotated' : ''} aria-hidden="true"/>
         </button>}
-      {hasProcess && open && <div className="process-timeline">{messages.map(message => <div key={message.id} id={message !== answer ? 'message-' + message.id : undefined}>
+      {!open && Array.from(browsers.values()).map(group=>group?.latest && group.steps.at(-1)?.issue ?
+        <BrowserProcess key={group.steps[0].id} cid={cid} group={group} running={running} summaryOnly
+          details={step=>onAction('tool',{...step.message,tool_call_id:step.id})}/> : null)}
+      {hasProcess && open && <div className={'process-timeline'+(browsers.size?' with-browser':'')}>{messages.map(message => <div key={message.id} id={message !== answer ? 'message-' + message.id : undefined}>
       {!!message.reasoning_content && <div className="process-step" data-reading-key={'thinking:'+message.id}><Sparkles className="timeline-node" size={14}/><Disclosure stateKey={cid + ':' + message.id} kind="thinking" title={<>深度思考{thoughtDuration(message)}</>}><div className="markdown"><Markdown text={message.reasoning_content} streaming={message.live} onFile={onFile} cid={cid}/><button className="text-link" onClick={() => void window.cowork.call('clipboard.write', {text: message.reasoning_content})}>复制思考原文</button></div></Disclosure></div>}
       {message !== answer && message.role === 'assistant' && messageText(message.content) && <div className="process-step stage-text" data-reading-key={'stage:'+message.id}><FileText className="timeline-node" size={14}/><Markdown text={messageText(message.content)} openChat={openChat} streaming={message.live} onFile={onFile} files={message.file_references} previewScope={cid+':'+message.id} cid={cid}/></div>}
       {message.tool_calls?.map(tool => toolRow(message, tool, results.get(tool.id)))}

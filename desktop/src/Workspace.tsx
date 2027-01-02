@@ -19,14 +19,14 @@ import SideChat,{type SideControls} from './SideChat';
 import {newSideTab,showSideTab,updateSideTabs,type SideTab} from './sideChats';
 
 const call = <T = any,>(method: string, params?: any) => window.cowork.call<T>(method, params);
-export type WorkbenchTab = { conversation_id?:string; id: string; kind: string; title: string; cwd: string; url?: string; owner: string; control_revision: number; status: string };
+export type WorkbenchTab = { conversation_id?:string; browser_source?:{agent_id:string;name:string}; id: string; kind: string; title: string; cwd: string; url?: string; owner: string; control_revision: number; status: string };
 type NavigatorPanel = 'tabs' | 'files';
 export type WorkspaceView = {
   // Only the docked panel persists. Floating panels belong to the mounted workspace.
   navigatorMode: NavigatorPanel | 'closed' | 'floating';
   navigatorSide: 'left' | 'right';
   creationPlan?: import('./plugins/creation/designPlan').DesignPlan;
-  sideTabs?:SideTab[]; sideDetail?:{id:string;title?:string;section:"calls"|"agents";callId?:string;runId?:string}; sideReviews?:{cid:string;id:string}[]; selected: string; newOpen: boolean; tasksOpen: boolean; tasksPinned: boolean; fileQuery: string; task: TaskView; agentsOpen?: boolean; agents?: TaskView; width?: number; changesOpen?: boolean; fileHistory?: {files: TurnFile[]; selected: string}; libraryOpen?: boolean; teamFile?:TeamFile; reviewOpen?: string[]; reviewClosed?: string[]; reviewEdits?: Record<string, ReviewEdit>; browserPresentedRun?: string; browserPresentationSuppressed?: boolean };
+  sideTabs?:SideTab[]; sideDetail?:TaskView & {id:string;title?:string}; sideReviews?:{cid:string;id:string}[]; selected: string; newOpen: boolean; tasksOpen: boolean; tasksPinned: boolean; fileQuery: string; task: TaskView; agentsOpen?: boolean; agents?: TaskView; width?: number; changesOpen?: boolean; fileHistory?: {files: TurnFile[]; selected: string}; libraryOpen?: boolean; teamFile?:TeamFile; reviewOpen?: string[]; reviewClosed?: string[]; reviewEdits?: Record<string, ReviewEdit>; browserPresentedRun?: string; browserPresentationSuppressed?: boolean };
 export const emptyWorkspace = (): WorkspaceView => ({ selected: 'new', newOpen: false, navigatorMode: 'tabs', navigatorSide: 'left', tasksOpen: false, tasksPinned: false, fileQuery: '', task: { section: 'calls' } });
 export function restoreWorkspace(saved: Partial<WorkspaceView> & {filesOpen?:boolean;filesPinned?:boolean} = {}): WorkspaceView {
   const {filesOpen, filesPinned, ...view} = saved;
@@ -141,9 +141,11 @@ export default function Workspace(props: Props) {
     };
   }, [floating, filesOpen]);
   const current = useRef(props); current.current = props;
+  const tabRequest=useRef(0);
   const refresh = useCallback(async () => {
-    try { const result = await call('workbench.list', { conversation_id: cid,include_side_chats:true }); if (alive.current) { setTabs(result.tabs); setLoadError(''); } }
-    catch (failure) { if (alive.current) setLoadError((failure as Error).message); }
+    const version=++tabRequest.current;
+    try { const result = await call('workbench.list', { conversation_id: cid,include_side_chats:true }); if (alive.current&&tabRequest.current===version) { setTabs(result.tabs); setLoadError(''); } }
+    catch (failure) { if (alive.current&&tabRequest.current===version) setLoadError((failure as Error).message); }
   }, [cid]);
   useEffect(() => {
     alive.current = true; void refresh();
@@ -152,6 +154,25 @@ export default function Workspace(props: Props) {
     return () => { alive.current = false; unsubscribe(); };
   }, [cid, refresh]);
   const selectedTab = tabs.find(tab => 'workbench:' + tab.id === value.selected);
+  function openSideTask(id:string,agent:boolean,callId?:string,runId?:string,agentId?:string){
+    change({selected:'side-detail',sideDetail:{...(value.sideDetail?.id===id?value.sideDetail:{}),
+      id,title:sideTabs.find(t=>t.id===id)?.title,section:agent?'agents':'calls',callId,runId,agentId}});
+  }
+  function changeSideTask({drafts,...patch}:Partial<TaskView>){
+    // Agent ids are unique. Keep unsent text with the other protected drafts,
+    // not in the transient layout of the currently selected side tab.
+    change({sideDetail:{...value.sideDetail!,...patch},
+      ...(drafts?{agents:{section:'agents' as const,...value.agents,drafts}}:{})});
+  }
+  function browserSource(tab:WorkbenchTab){
+    const source=tab.browser_source,chat=sideTabs.find(t=>t.id===tab.conversation_id);
+    if(source){
+      const open=()=>tab.conversation_id?openSideTask(tab.conversation_id,true,undefined,undefined,source.agent_id):
+        change({selected:'agents',agentsOpen:true,agents:{...value.agents,section:'agents',agentId:source.agent_id,callId:undefined,runId:undefined}});
+      return <button className="browser-origin" title={'返回子代理 · '+source.name} onClick={open}><Users size={14}/><span>{source.name}</span></button>;
+    }
+    return chat&&<button className="browser-origin" title={'返回侧边聊天 · '+chat.title} onClick={()=>showSideTab(host,cid,chat)}><MessageSquare size={14}/><span>{chat.title}</span></button>;
+  }
   const showTasks = value.selected === 'tasks' && value.tasksPinned;
   const showAgents = value.selected === 'agents' && value.agentsOpen;
   useEffect(() => {
@@ -232,7 +253,7 @@ export default function Workspace(props: Props) {
     ...(value.libraryOpen ? [{id:'library',name:'资料库',icon:<BookOpen size={14}/>,select:()=>change({selected:'library'}),close:()=>change({libraryOpen:false,...(value.selected==='library'?returnToWorkspace:{})})}] : []),
     ...openReviews.map(item=>({id:'review:'+item.id,name:reviewTitle(item),detail:item.title,icon:item.kind==='task'?<Star size={14}/>:item.kind==='skill'?<Blocks size={14}/>:<FileText size={14}/>,select:()=>props.openReview(item.id),close:()=>change({reviewOpen:(value.reviewOpen||[]).filter(id=>id!==item.id),reviewClosed:[...new Set([...(value.reviewClosed||[]),item.id])],...(selectedReview===item.id?returnToWorkspace:{})})})),
     ...editors.map(editor=>({id:'file:'+editor.file.path,name:(multi ? folderLabel(editor.file.path, editors.map(item => item.file.path)) : editor.file.name)+(editor.text!==editor.saved ? ' •' : ''),detail:editor.file.path,icon:<FileText size={14}/>,select:()=>void props.selectFile(editor.file.path),close:()=>void props.closeFile(editor.file.path)})),
-    ...tabs.map(tab=>({id:'workbench:'+tab.id,name:tab.title,detail:tab.kind==='web'?tab.url:tab.cwd,icon:tab.kind==='web'?<Globe size={14}/>:<Terminal size={14}/>,select:()=>{change({selected:'workbench:'+tab.id});void call('workbench.activate',{conversation_id:tab.conversation_id||cid,tab_id:tab.id}).catch(failure=>error(failure.message));},close:()=>void closeNative(tab)})),
+    ...tabs.map(tab=>({id:'workbench:'+tab.id,name:tab.title,detail:tab.kind==='web'?tab.url:tab.cwd,icon:tab.kind!=='web'?<Terminal size={14}/>:tab.browser_source?<Users size={14}/>:tab.conversation_id?<MessageSquare size={14}/>:<Globe size={14}/>,select:()=>{change({selected:'workbench:'+tab.id});void call('workbench.activate',{conversation_id:tab.conversation_id||cid,tab_id:tab.id}).catch(failure=>error(failure.message));},close:()=>void closeNative(tab)})),
   ];
   const fallbackTab = contentTabs[0];
   const previousTab = useRef(value.selected);
@@ -375,12 +396,12 @@ export default function Workspace(props: Props) {
         {loadError && <div className="inline-error" role="alert">{loadError}<button onClick={() => {setSideRetry(n=>n+1);void refresh()}}>重试</button></div>}
         {sideTab ? <SideChat key={sideTab.id} owner={conversation} tab={sideTab} controls={props.sideControls} openFile={props.openFile} confirm={props.confirm} error={error}
           onMain={()=>{if(expanded)change({selected:'conversation'});else props.sideControls.focusMain()}}
-          onTask={(id,agent,callId,runId)=>change({selected:'side-detail',sideDetail:{id,title:sideTab?.title,section:agent?'agents':'calls',callId,runId}})}
+          onTask={openSideTask}
           onReview={id=>openSideReview(sideTab.id,id)}/>
-          : value.selected==='side-detail'&&value.sideDetail ? <SideTask key={value.sideDetail.id+value.sideDetail.section} detail={value.sideDetail} error={error} openFile={props.openFile}/>
+          : value.selected==='side-detail'&&value.sideDetail ? <SideTask key={value.sideDetail.id+value.sideDetail.section} detail={{...value.sideDetail,drafts:value.agents?.drafts}} change={changeSideTask} error={error} openFile={props.openFile}/>
           : sideReview ? <ReviewWorkspace key={sideReview.cid+sideReview.id} cid={sideReview.cid} id={sideReview.id} conversation={host.get<Conversation|null>(host.sessionKey('current',sideReview.cid),null)||{id:sideReview.cid,title:'侧边聊天',meta:{},updated_at:0}} edit={value.reviewEdits?.[sideReview.id]} change={edit=>change({reviewEdits:{...value.reviewEdits,[sideReview.id]:edit}})} openReview={id=>openSideReview(sideReview.cid,id)} openFile={props.openFile} register={props.registerEditorFlush} confirm={props.confirm} saved={()=>void props.refreshFiles()}/>
           : value.selected==='team-file'&&value.teamFile?<TeamPreview key={JSON.stringify(value.teamFile)} file={value.teamFile} />
-          : selectedReview ? <ReviewWorkspace key={cid + ':' + selectedReview} cid={cid} id={selectedReview} conversation={conversation} edit={value.reviewEdits?.[selectedReview]} change={edit=>change({reviewEdits:{...value.reviewEdits,[selectedReview]:edit}})} openReview={props.openReview} openFile={props.openFile} register={props.registerEditorFlush} confirm={props.confirm} saved={()=>void props.refreshFiles()}/> : value.selected === 'file-history' && value.fileHistory ? props.historyContent : value.selected === 'library'  && value.libraryOpen ? <div className="workspace-library">{props.libraryContent}</div> : showAgents ? agentContent : showTasks ? taskContent : value.selected === 'changes' && value.changesOpen ? props.changesContent : fileSelected ? props.fileContent : selectedTab?.kind === 'terminal' ? <PluginSlot kind="panel" target="terminal" scope={{conversationId:selectedTab.conversation_id||cid,tabId:selectedTab.id}}><div className="terminal-profile-bar"><button aria-expanded={shellMenu} onClick={()=>setShellMenu(!shellMenu)}>使用其他 Shell 新建</button>{shellMenu&&profiles.map(p=><button key={p.id} onClick={()=>{setShellMenu(false);void openNative('terminal',p.id)}}>{p.name}</button>)}</div><TerminalWorkspace key={selectedTab.id} cid={selectedTab.conversation_id||cid} tab={selectedTab} dark={props.dark} error={error} refresh={refresh}/></PluginSlot> : selectedTab?.kind === 'web' ? <PluginSlot kind="panel" target="browser" scope={{conversationId:selectedTab.conversation_id||cid,tabId:selectedTab.id}}><BrowserWorkspace key={selectedTab.id} cid={selectedTab.conversation_id||cid} tab={selectedTab} obscured={props.obscured || floating} navigatorSide={navigatorSide} error={error} refresh={refresh}/></PluginSlot> : <div className="workspace-start">
+          : selectedReview ? <ReviewWorkspace key={cid + ':' + selectedReview} cid={cid} id={selectedReview} conversation={conversation} edit={value.reviewEdits?.[selectedReview]} change={edit=>change({reviewEdits:{...value.reviewEdits,[selectedReview]:edit}})} openReview={props.openReview} openFile={props.openFile} register={props.registerEditorFlush} confirm={props.confirm} saved={()=>void props.refreshFiles()}/> : value.selected === 'file-history' && value.fileHistory ? props.historyContent : value.selected === 'library'  && value.libraryOpen ? <div className="workspace-library">{props.libraryContent}</div> : showAgents ? agentContent : showTasks ? taskContent : value.selected === 'changes' && value.changesOpen ? props.changesContent : fileSelected ? props.fileContent : selectedTab?.kind === 'terminal' ? <PluginSlot kind="panel" target="terminal" scope={{conversationId:selectedTab.conversation_id||cid,tabId:selectedTab.id}}><div className="terminal-profile-bar"><button aria-expanded={shellMenu} onClick={()=>setShellMenu(!shellMenu)}>使用其他 Shell 新建</button>{shellMenu&&profiles.map(p=><button key={p.id} onClick={()=>{setShellMenu(false);void openNative('terminal',p.id)}}>{p.name}</button>)}</div><TerminalWorkspace key={selectedTab.id} cid={selectedTab.conversation_id||cid} tab={selectedTab} dark={props.dark} error={error} refresh={refresh}/></PluginSlot> : selectedTab?.kind === 'web' ? <PluginSlot kind="panel" target="browser" scope={{conversationId:selectedTab.conversation_id||cid,tabId:selectedTab.id}}><BrowserWorkspace source={browserSource(selectedTab)} key={selectedTab.id} cid={selectedTab.conversation_id||cid} tab={selectedTab} obscured={props.obscured || floating} navigatorSide={navigatorSide} error={error} refresh={refresh}/></PluginSlot> : <div className="workspace-start">
           <div className="workspace-dock">
             <button disabled={!!conversation.meta.team_space_required} title={conversation.meta.team_space_required?'团队空间暂不支持侧边聊天':'侧边聊天'} onClick={()=>newSideTab(host,cid)}><MessageSquare/><span>侧边聊天</span></button>
             <button aria-label="打开运行详情" onClick={()=>openTaskTab()}><ListChecks/><span>运行详情</span></button>
@@ -408,9 +429,8 @@ function SideTabIcon({id,drafts,running}:{id:string;drafts:SideControls['drafts'
   return <Icon size={14} className={running?'spin':undefined} role="img" aria-label={status}><title>{status}</title></Icon>;
 }
 
-function SideTask({detail,error,openFile}:{detail:NonNullable<WorkspaceView['sideDetail']>;error:(message:string)=>void;openFile:(path:string)=>Promise<void>}){
-  const [conversation,setConversation]=useState<Conversation|null>(null),[task,setTask]=useState<TaskView>(detail);
+function SideTask({detail,change,error,openFile}:{detail:NonNullable<WorkspaceView['sideDetail']>;change:(patch:Partial<TaskView>)=>void;error:(message:string)=>void;openFile:(path:string)=>Promise<void>}){
+  const [conversation,setConversation]=useState<Conversation|null>(null);
   useEffect(()=>{let active=true;call<Conversation>('conversation.get',{conversation_id:detail.id,display_window:true}).then(c=>{if(active)setConversation(c)}).catch(e=>{if(active)error(e.message)});return()=>{active=false}},[detail.id,error]);
-  useEffect(()=>setTask(detail),[detail]);
-  return conversation?<TaskWorkspace cid={detail.id} conversation={conversation} value={task} change={p=>setTask(t=>({...t,...p}))} openFile={openFile} error={error}/>:<div className="loading">正在打开…</div>;
+  return conversation?<TaskWorkspace cid={detail.id} conversation={conversation} value={detail} change={change} openFile={openFile} error={error}/>:<div className="loading">正在打开…</div>;
 }
